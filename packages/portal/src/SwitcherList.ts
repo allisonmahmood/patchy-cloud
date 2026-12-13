@@ -80,7 +80,7 @@ const answer = Effect.fn("SwitcherList.answer")(
     const body: SwitcherList = {
       viewer: { id: viewer.user.id, companyId: viewer.company.id, role: viewer.role },
       company: { handle: viewer.company.handle, name: viewer.company.name },
-      whatsNewUnseen: WhatsNew.changesSince(viewer.whatsNewSeen).length,
+      whatsNewUnseen: WhatsNew.changesSince(viewer.whatsNew, viewer.whatsNewSeen).length,
       patches: rows.map(({ patch, tier }) => {
         const open = opens.get(patch.id);
         return {

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { patchChangesBetween, releases } from "./whatsNew.js";
+import {
+  type Change,
+  type Line,
+  type Need,
+  patchChangesBetween,
+  type Release,
+  releases,
+  shownBy
+} from "./whatsNew.js";
 
 // The deploying agent edits the release list by hand; these are the rules a seen marker relies on.
 describe("What's new releases", () => {
@@ -31,9 +39,47 @@ describe("What's new releases", () => {
         expect(change.prs.length).toBeGreaterThan(0);
         for (const pr of change.prs) expect(Number.isSafeInteger(pr) && pr > 0).toBe(true);
       }
-      for (const line of release.behindTheScenes) expect(line.trim()).not.toBe("");
+      for (const line of release.behindTheScenes)
+        expect((typeof line === "string" ? line : line.text).trim()).not.toBe("");
       for (const line of release.patchChanges) expect(line.trim()).not.toBe("");
     }
+  });
+
+  it("show a deployment only what it meets the needs of, each change at its own place", () => {
+    const change = (title: string, needs?: ReadonlyArray<Need>): Change => ({
+      kind: "New",
+      title,
+      detail: title,
+      prs: [1],
+      ...(needs === undefined ? {} : { needs })
+    });
+    const release = (
+      id: number,
+      changes: ReadonlyArray<Change>,
+      behindTheScenes: ReadonlyArray<Line> = []
+    ): Release => ({
+      id,
+      date: "2026-12-01",
+      through: String(id).repeat(40),
+      changes,
+      behindTheScenes,
+      patchChanges: []
+    });
+    const everyone = change("Everyone's");
+    const list = [
+      release(3, [change("Clerk's", ["allowsClerk"]), everyone]),
+      release(
+        2,
+        [change("Clerk's", ["allowsClerk"])],
+        [{ text: "Clerk's", needs: ["allowsClerk"] }]
+      ),
+      release(1, [], ["Everyone's", { text: "Patchy's team's", needs: ["reachesPatchysTeam"] }])
+    ];
+    expect(shownBy(list, (need) => need !== "allowsClerk")).toEqual([
+      { id: 3, date: "2026-12-01", changes: [{ n: 1, change: everyone }], behindTheScenes: [] },
+      { id: 1, date: "2026-12-01", changes: [], behindTheScenes: ["Everyone's", "Patchy's team's"] }
+    ]);
+    expect(shownBy(list, () => true).map(({ id }) => id)).toEqual([3, 2, 1]);
   });
 
   it("give a refresh the patch changes of the releases it crosses, oldest first", () => {

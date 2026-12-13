@@ -15,7 +15,8 @@
  * naming its admins while it is off. `find_patches` and `open_patch` are the catalogue's;
  * `read_patch` runs a patch's read tool through the host's invocation, and `change_patch` a
  * change tool under its change key, each once the host's admission lets it in (`Admission`).
- * `tell_patchy` sends Feedback's service a request or feedback as the person (`Tell`).
+ * `tell_patchy` sends Feedback's service a request or feedback as the person (`Tell`), offered
+ * only where the deployment reaches Patchy's team.
  *
  * The request's wide event, opened by the server around every route, gains the connection, the
  * revision and method, the door's tool, the patch's tool a call named, the `Origin` and each
@@ -54,7 +55,7 @@ import * as RequestTrust from "./RequestTrust.js";
 import * as Revisions from "./Revisions.js";
 import * as Tell from "./Tell.js";
 import * as Tools from "./Tools.js";
-import { Cryptography } from "@patchy/core";
+import { Cryptography, Deployment } from "@patchy/core";
 import type { Feedback } from "@patchy/feedback";
 
 /** Who answers, on every revision. */
@@ -99,6 +100,7 @@ export const layer: Layer.Layer<
   Config.ConfigError | DeploymentConfig.InvalidLimit,
   | HttpRouter.HttpRouter
   | CompanyAdmission.CompanyAdmission
+  | Deployment.Deployment
   | Limits.Limits
   | OperatingLimits.OperatingLimits
   | HttpRouter.Request.From<
@@ -123,6 +125,10 @@ export const layer: Layer.Layer<
     const admit = yield* Admission.make;
     // The host's invocation runs patch code; a host without one answers that it runs none.
     const invocation = yield* Effect.serviceOption(Invocation.Invocation);
+    // `tell_patchy` only where what is sent to Patchy reaches Patchy's team.
+    const { reachesPatchysTeam } = yield* Deployment.Deployment;
+    const tools = Tools.offered(reachesPatchysTeam);
+    const offers = (name: string): name is Tools.Name => tools.some((tool) => tool.name === name);
     const cors: Record<string, string> = dev ? {} : OAuthMetadata.cors;
     const challengeBase = `Bearer resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="${OAuthMetadata.SCOPE}"`;
 
@@ -302,13 +308,13 @@ export const layer: Layer.Layer<
           { code: -32602, message: "tools/call needs params.name, the tool to call." },
           "invalid_params"
         );
-      if (!Tools.isName(name))
+      if (!offers(name))
         return rpcError(
           200,
           request.id,
           {
             code: -32602,
-            message: `Patchy MCP has no tool ${name}; its tools are ${Tools.NAMES.join(", ")}.`
+            message: `Patchy MCP has no tool ${name}; its tools are ${tools.map((tool) => tool.name).join(", ")}.`
           },
           "unknown_tool"
         );
@@ -343,7 +349,7 @@ export const layer: Layer.Layer<
               protocolVersion: Revisions.negotiate(request.version),
               capabilities,
               serverInfo,
-              instructions: Tools.instructions(identity)
+              instructions: Tools.instructions(identity, reachesPatchysTeam)
             })
           );
         case "legacy ping":
@@ -353,16 +359,16 @@ export const layer: Layer.Layer<
             result(era, id, {
               supportedVersions: Revisions.SUPPORTED,
               capabilities,
-              instructions: Tools.instructions(identity),
+              instructions: Tools.instructions(identity, reachesPatchysTeam),
               ttlMs: DISCOVER_TTL_MS,
               cacheScope: "private"
             })
           );
         case "legacy tools/list":
-          return Effect.succeed(result(era, id, { tools: Tools.tools }));
+          return Effect.succeed(result(era, id, { tools }));
         case "modern tools/list":
           return Effect.succeed(
-            result(era, id, { tools: Tools.tools, ttlMs: TOOLS_TTL_MS, cacheScope: "public" })
+            result(era, id, { tools, ttlMs: TOOLS_TTL_MS, cacheScope: "public" })
           );
         case "legacy tools/call":
         case "modern tools/call":
@@ -445,8 +451,7 @@ export const layer: Layer.Layer<
         const message = `You sent Patchy's MCP more than ${limited.value} requests in a minute; try again in ${limited.retryAfterSeconds} seconds.`;
         if (classified?.kind === "request" && classified.method === "tools/call") {
           const name = classified.params["name"];
-          if (typeof name === "string" && Tools.isName(name))
-            yield* WideEvents.enrich({ mcpTool: name });
+          if (typeof name === "string" && offers(name)) yield* WideEvents.enrich({ mcpTool: name });
           return yield* toolAnswer(
             classified.era,
             classified.id,

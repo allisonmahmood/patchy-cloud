@@ -23,7 +23,7 @@ import {
   SendFeedback,
   Unauthorized
 } from "@patchy/api";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import * as Testing from "@patchy/sql/testing";
 import * as Feedback from "./Feedback.js";
@@ -60,13 +60,18 @@ const bearer = Layer.effect(
   })
 );
 
-const layer = Layer.mergeAll(FeedbackApi.layer, HttpServer.layerServices).pipe(
-  Layer.provideMerge(bearer),
-  Layer.provideMerge(Feedback.layer),
-  Layer.provideMerge(Layer.mergeAll(Limits.layer, OperatingLimits.layer, Analytics.layerNoop)),
-  Layer.provideMerge(Layer.mergeAll(Testing.layer(), NodeFileSystem.layer, NodePath.layer)),
-  Layer.provideMerge(Layer.mergeAll(NodeCryptography.layer, NodeCrypto.layer))
-);
+/** The group over a migrated database, as `deployment` serves it. */
+const served = (deployment: Layer.Layer<Deployment.Deployment>) =>
+  Layer.mergeAll(FeedbackApi.layer, HttpServer.layerServices).pipe(
+    Layer.provideMerge(bearer),
+    Layer.provideMerge(Feedback.layer),
+    Layer.provideMerge(
+      Layer.mergeAll(Limits.layer, OperatingLimits.layer, Analytics.layerNoop, deployment)
+    ),
+    Layer.provideMerge(Layer.mergeAll(Testing.layer(), NodeFileSystem.layer, NodePath.layer)),
+    Layer.provideMerge(Layer.mergeAll(NodeCryptography.layer, NodeCrypto.layer))
+  );
+const layer = served(Deployment.layerDevelopment);
 
 /** A person at their own company, with a client that names its CLI as `header` says. */
 const person = Effect.fn("person")(function* (key: string, header?: string) {
@@ -270,3 +275,77 @@ it.layer(layer)("the feedback group", (it) => {
     })
   );
 });
+
+it.layer(served(Deployment.layerSelfHosted))(
+  "the feedback group on a self-hosted instance",
+  (it) => {
+    it.effect("refuses every route in one sentence and stores nothing", () =>
+      Effect.gen(function* () {
+        const ada = yield* person("self-hosted", "0.51.0 request claude-code");
+        const id = `req_${"0".repeat(24)}`;
+        const refusal = {
+          status: 404,
+          retryAfter: undefined,
+          body: {
+            ok: false,
+            error:
+              "Requests and feedback are turned off on this Patchy, so nothing sent from it reaches Patchy's team."
+          }
+        };
+        const responseMode = "response-only" as const;
+        // A query the route would refuse as malformed is refused as off, never decoded.
+        const malformed = yield* HttpApiTest.groups(PatchyApi, ["feedback"]).pipe(
+          Effect.provide(
+            HttpApiMiddleware.layerClient(Authorization, ({ next, request }) =>
+              next(
+                request.pipe(
+                  HttpClientRequest.bearerToken(ada.userId),
+                  HttpClientRequest.setUrlParam("kind", "bogus")
+                )
+              )
+            )
+          )
+        );
+        for (const response of [
+          ada.api.fileRequest({ payload: new FileRequest({ text: "Webhooks" }), responseMode }),
+          ada.api.sendFeedback({ payload: new SendFeedback({ text: "Odd" }), responseMode }),
+          ada.api.linkRequest({
+            params: { id },
+            payload: new LinkRequest({ to: "gen_webhooks" }),
+            responseMode
+          }),
+          ada.api.unlinkRequest({ params: { id }, responseMode }),
+          ada.api.listSubmissions({ query: {}, responseMode }),
+          malformed.listSubmissions({ query: {}, responseMode }),
+          ada.api.withdraw({ params: { id }, responseMode })
+        ])
+          assert.deepStrictEqual(yield* answer(response), refusal);
+        const sql = yield* SqlClient.SqlClient;
+        assert.deepStrictEqual(
+          yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM feedback.submissions`,
+          [{ count: 0 }]
+        );
+      })
+    );
+
+    it.effect("checks the token before it refuses", () =>
+      Effect.gen(function* () {
+        const stranger = yield* HttpApiTest.groups(PatchyApi, ["feedback"]).pipe(
+          Effect.provide(
+            HttpApiMiddleware.layerClient(Authorization, ({ next, request }) =>
+              next(HttpClientRequest.bearerToken(request, "usr_nobody"))
+            )
+          )
+        );
+        assert.deepStrictEqual(
+          yield* answer(stranger.listSubmissions({ query: {}, responseMode: "response-only" })),
+          {
+            status: 401,
+            retryAfter: undefined,
+            body: { ok: false, error: "Missing or invalid API token." }
+          }
+        );
+      })
+    );
+  }
+);

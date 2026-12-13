@@ -52,7 +52,8 @@ import {
   integrations,
   sharedTableId,
   sharedStoreId,
-  repoLimits
+  repoLimits,
+  feedbackSwitchOn
 } from "@patchy/api";
 import { Companies, Looks, Teams, Users } from "@patchy/companies";
 import { CompanyDatabases } from "@patchy/company-database";
@@ -202,6 +203,7 @@ const lifecycleEvents = (patchId: string) =>
 
 const layer = Layer.mergeAll(PatchesApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(Fixtures.authorization),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(Layer.mergeAll(Content.layer, Limits.layer)),
   Layer.provideMerge(
     Layer.mergeAll(GuestGrants.layer.pipe(Layer.provideMerge(Patches.layer)), looks, memoryStore)
@@ -541,6 +543,7 @@ const publishConfig = (
   );
 const publishLayer = Layer.mergeAll(PatchesApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(Fixtures.authorization),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(Layer.mergeAll(Content.layer, Limits.layer)),
   Layer.provideMerge(
     Layer.mergeAll(GuestGrants.layer.pipe(Layer.provideMerge(Patches.layer)), looks, memoryStore)
@@ -3373,6 +3376,7 @@ const agentBundle = (tools: string) =>
 /** Publishing with the host's Models switch on, over the same store, keys and database. */
 const modelsLayer = Layer.mergeAll(PatchesApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(Fixtures.authorization),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(Layer.mergeAll(Content.layer, Limits.layer)),
   Layer.provideMerge(
     Layer.mergeAll(GuestGrants.layer.pipe(Layer.provideMerge(Patches.layer)), looks, memoryStore)

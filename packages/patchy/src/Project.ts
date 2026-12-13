@@ -44,7 +44,7 @@ import {
 } from "./ManagedProject.js";
 import { activateStarter, starterFiles, writeInitialGeneration } from "./initProject.js";
 import { RELEASE } from "./release.js";
-import { requireCurrentCli } from "./ReleaseCheck.js";
+import { readRelease, requireCurrentCli } from "./ReleaseCheck.js";
 import { updateGlobalCli } from "./globalCli.js";
 import { processResult } from "./processResult.js";
 import { lookNotices } from "./lookNotices.js";
@@ -750,9 +750,7 @@ const refreshRepo = Effect.fn("Project.refreshRepo")(function* (
   const path = yield* Path.Path;
   const instance = yield* Instance.Instance;
   const client = yield* Api.client(token);
-  const release = yield* client
-    .release()
-    .pipe(Effect.catch((error) => Api.classify(error, "Could not read the instance release.")));
+  const release = yield* readRelease(client);
   const { warnings: syncWarnings } = yield* syncDescription(cwd, token);
   const pin = {
     ...release.package,

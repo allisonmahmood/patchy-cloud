@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SWITCHER_RELAY_SOURCE, switcherRelay, uiScriptTag } from "@patchy/core";
+import { SWITCHER_RELAY_SOURCE, switcherRelay, uiScriptTag, WhatsNew } from "@patchy/core";
 import { pageResponse } from "./page.js";
 
 const app = {
@@ -7,7 +7,9 @@ const app = {
     user: { id: "usr_sam", name: "Sam", email: "sam@northwind.example" },
     company: { id: "cmp_northwind", name: "Northwind" },
     whatsNewSeen: 0,
-    singleKeyShortcuts: true
+    singleKeyShortcuts: true,
+    tellPatchy: true,
+    whatsNew: WhatsNew.everything
   },
   section: "people"
 } as const;

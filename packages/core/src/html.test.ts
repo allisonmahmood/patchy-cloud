@@ -10,7 +10,7 @@ import {
   tellPatchyForm
 } from "./html.js";
 import { icon } from "./ui/icons.js";
-import { changesSince, latestRelease } from "./whatsNew.js";
+import { changesSince, everything, latestRelease } from "./whatsNew.js";
 import { entriesSince, permalink } from "./whatsNewLinks.js";
 
 describe("htmlPage app body", () => {
@@ -18,7 +18,9 @@ describe("htmlPage app body", () => {
     user: { id: "usr_sam", name: "Sam", email: "sam@northwind.example" },
     company: { id: "cmp_northwind", name: "Northwind" },
     whatsNewSeen: latestRelease,
-    singleKeyShortcuts: true
+    singleKeyShortcuts: true,
+    tellPatchy: true,
+    whatsNew: everything
   };
   const places = (html: string) =>
     [
@@ -191,7 +193,9 @@ describe("htmlPage app body", () => {
           },
           company: { id: "cmp_'<b>", name: "R&D <script>alert(2)</script>" },
           whatsNewSeen: latestRelease,
-          singleKeyShortcuts: true
+          singleKeyShortcuts: true,
+          tellPatchy: true,
+          whatsNew: everything
         },
         section: "people"
       },
@@ -229,7 +233,7 @@ describe("htmlPage app body", () => {
           /<li><a class="app-headline" href="([^"]+)"><span class="app-headline-kind">([^<]+)<\/span><span>([^<]*)/g
         )
       ].map(([, href, kind, title]) => [kind, title, href]);
-    const unseen = changesSince(0);
+    const unseen = changesSince(everything, 0);
     const behind = page(0);
     expect(behind).toContain('class="whats-new-dot"');
     expect(behind).toContain(
@@ -238,7 +242,7 @@ describe("htmlPage app body", () => {
     // Five headlines at most, the newest first, each its change's permalink; See all changes has
     // the rest. Opening the panel raises the marker, so its links carry the one it was drawn with.
     expect(headlines(behind)).toEqual(
-      entriesSince(0)
+      entriesSince(everything, 0)
         .slice(0, 5)
         .map(({ release, n, change }) => [
           change.kind,
@@ -254,7 +258,7 @@ describe("htmlPage app body", () => {
     expect(caughtUp).not.toContain('class="whats-new-dot"');
     expect(caughtUp).toContain("You’re all caught up");
     expect(headlines(caughtUp)).toEqual(
-      entriesSince(0)
+      entriesSince(everything, 0)
         .slice(0, 5)
         .map(({ release, n, change }) => [
           change.kind,
@@ -306,6 +310,19 @@ describe("htmlPage app body", () => {
     });
     expect(sent.slice(sent.indexOf("<body>"))).not.toContain('aria-current="page"');
     expect(sent).toContain("<title>What you sent – Northwind</title>");
+  });
+
+  it("leaves Tell Patchy, its panel, What you sent and its script out where it isn't offered", () => {
+    const html = htmlPage({
+      title: "Home",
+      app: { viewer: { ...viewer, tellPatchy: false }, section: "home" },
+      body: ""
+    });
+    const body = html.slice(html.indexOf("<body>"));
+    for (const gone of ["Tell Patchy", "tell-patchy", "/feedback"])
+      expect(body).not.toContain(gone);
+    expect(body).toContain('popovertarget="whats-new"');
+    expect(body).toContain('popovertarget="account-menu"');
   });
 
   it("draws a refused Tell Patchy form with the field's error and the kind as sent, never the text", () => {
