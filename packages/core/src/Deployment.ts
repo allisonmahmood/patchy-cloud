@@ -68,21 +68,23 @@ export const layerPatchyCloud = Layer.succeed(
 /**
  * Self-hosted: one company's own instance, from the image, on a machine the company runs. Any
  * origin, since HTTPS is the person's own proxy; files on the data volume; patch code in workerd
- * children in the server's own container; no dev personas and no Clerk; and, for now, nobody from
- * Patchy reading what is sent to it (#1762).
+ * children in the server's own container; and no dev personas and no Clerk. Whether what is sent
+ * to Patchy reaches Patchy's team is the entrypoint's to say, as it decides at start
+ * (`SelfHosted.requestsAndFeedback` in the server).
  */
-export const layerSelfHosted = Layer.succeed(
-  Deployment,
-  Deployment.of({
-    allowsPlainHttp: true,
-    requiresObjectStorage: false,
-    allowsLocalExecution: true,
-    allowsDevPersonas: false,
-    allowsClerk: false,
-    reachesPatchysTeam: false,
-    runByPatchy: false
-  })
-);
+export const layerSelfHosted = (settings: { readonly reachesPatchysTeam: boolean }) =>
+  Layer.succeed(
+    Deployment,
+    Deployment.of({
+      allowsPlainHttp: true,
+      requiresObjectStorage: false,
+      allowsLocalExecution: true,
+      allowsDevPersonas: false,
+      allowsClerk: false,
+      reachesPatchysTeam: settings.reachesPatchysTeam,
+      runByPatchy: false
+    })
+  );
 
 /**
  * Development: any origin, files on disk, patch code on this machine, dev personas or Clerk, and

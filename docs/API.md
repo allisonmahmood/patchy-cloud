@@ -501,7 +501,7 @@ Responses:
 
 ### `POST /api/requests`
 
-File a request for something Patchy can't do yet, as the token's person: `text` is its title, 3–200 characters on one line (whitespace runs collapse), and `why` the reason, at most 4,000. `patch` is the patch whose repo the CLI ran in; one outside the person's company is stored as none. The `Patchy-Cli` header names the agent, `unknown` without one, and the CLI release. Every request is stored, the same one sent twice included, and answers 201 with its `id` and `similar`: at most three requests sharing a word with the title, ranked, from the company's own and Patchy's general requests, never another company's. Each is `{ id, title, status, note? }`: a general request's status is its own and its `note` is public, such as how to use what shipped; a company request takes the status of the general request it links straight to, otherwise `open`. When one is the same need, link to it. Every free-text field is checked for credentials, such as Patchy, GitHub, AWS or OpenAI keys, private keys, JWTs and passwords in URLs: a hit answers 422 `contains_secret` with each `{ field, kind }`, never the value, and stores nothing; send it again with the credential removed or replaced by `<token>`. Emails pass. A field out of bounds or holding control characters answers 422 `invalid_text` naming the `field`. A person sends `feedback.sends.perMinute` (10) requests and feedback a minute together, over every surface, per host replica; past it, 429 `rate_limited` with `retryAfterSeconds`. After a lost reply, read the list before sending again. The JSON body is limited to 64 KiB. An instance with requests and feedback turned off reaches nobody on Patchy's team: once the token is checked, this route answers 404 with a sentence saying so, before reading anything of the request, and stores nothing.
+File a request for something Patchy can't do yet, as the token's person: `text` is its title, 3–200 characters on one line (whitespace runs collapse), and `why` the reason, at most 4,000. `patch` is the patch whose repo the CLI ran in; one outside the person's company is stored as none. The `Patchy-Cli` header names the agent, `unknown` without one, and the CLI release. Every request is stored, the same one sent twice included, and answers 201 with its `id` and `similar`: at most three requests sharing a word with the title, ranked, from the company's own and Patchy's general requests, never another company's. Each is `{ id, title, status, note? }`: a general request's status is its own and its `note` is public, such as how to use what shipped; a company request takes the status of the general request it links straight to, otherwise `open`. When one is the same need, link to it. Every free-text field is checked for credentials, such as Patchy, GitHub, AWS or OpenAI keys, private keys, JWTs and passwords in URLs: a hit answers 422 `contains_secret` with each `{ field, kind }`, never the value, and stores nothing; send it again with the credential removed or replaced by `<token>`. Emails pass. A field out of bounds or holding control characters answers 422 `invalid_text` naming the `field`. A person sends `feedback.sends.perMinute` (10) requests and feedback a minute together, over every surface, per host replica; past it, 429 `rate_limited` with `retryAfterSeconds`. After a lost reply, read the list before sending again. The JSON body is limited to 64 KiB. A self-hosted instance stores it, passes it on to Patchy's team and waits for the answer: the success adds `reachedPatchysTeam`, `"confirmed"` when Patchy's analytics answered that it stored the event, or `"unconfirmed"` when it is saved on the instance but not confirmed to have reached Patchy's team; nothing sends it again. Patchy Cloud leaves the field out. An instance with requests and feedback turned off reaches nobody on Patchy's team: once the token is checked, this route answers 404 with a sentence saying so, before reading anything of the request, and stores nothing.
 
 Request body: [FileRequest](#filerequest)
 
@@ -545,7 +545,7 @@ Responses:
 
 ### `POST /api/feedback`
 
-Send Patchy feedback about something it did wrong, strangely or made hard, as the token's person: `text` is the note, 1–4,000 characters. `patch` and the `Patchy-Cli` header are recorded as filing a request records them. Answers 201 with its `id`. The credential check, bounds, `feedback.sends.perMinute` and the 64 KiB body limit are filing's. An instance with requests and feedback turned off reaches nobody on Patchy's team: once the token is checked, this route answers 404 with a sentence saying so, before reading anything of the request, and stores nothing.
+Send Patchy feedback about something it did wrong, strangely or made hard, as the token's person: `text` is the note, 1–4,000 characters. `patch` and the `Patchy-Cli` header are recorded as filing a request records them. Answers 201 with its `id`. The credential check, bounds, `feedback.sends.perMinute` and the 64 KiB body limit are filing's. A self-hosted instance stores it, passes it on to Patchy's team and waits for the answer: the success adds `reachedPatchysTeam`, `"confirmed"` when Patchy's analytics answered that it stored the event, or `"unconfirmed"` when it is saved on the instance but not confirmed to have reached Patchy's team; nothing sends it again. Patchy Cloud leaves the field out. An instance with requests and feedback turned off reaches nobody on Patchy's team: once the token is checked, this route answers 404 with a sentence saying so, before reading anything of the request, and stores nothing.
 
 Request body: [SendFeedback](#sendfeedback)
 
@@ -573,7 +573,7 @@ Responses:
 
 ### `DELETE /api/submissions/:id`
 
-Withdraw one of the token's person's requests or feedback: it is deleted, and links other requests had to it are cleared with their reasons. Nothing else is deleted. The way out when something sensitive slipped through. Not the person's own answers 404 `not_found`. Spends no sends. An instance with requests and feedback turned off reaches nobody on Patchy's team: once the token is checked, this route answers 404 with a sentence saying so, before reading anything of the request, and stores nothing.
+Withdraw one of the token's person's requests or feedback: it is deleted, and links other requests had to it are cleared with their reasons. Nothing else is deleted. The way out when something sensitive slipped through. Not the person's own answers 404 `not_found`. Spends no sends. A self-hosted instance also asks Patchy's team to drop it, and waits for the answer; the team's query hides it once Patchy's analytics has the withdrawal, though Patchy's analytics keeps what it was sent. The success adds `reachedPatchysTeam`, `"confirmed"` when Patchy's analytics answered that it stored the withdrawal, or `"unconfirmed"` when the submission is deleted on the instance but Patchy's team isn't confirmed to have been asked to drop it. Patchy Cloud leaves the field out. An instance with requests and feedback turned off reaches nobody on Patchy's team: once the token is checked, this route answers 404 with a sentence saying so, before reading anything of the request, and stores nothing.
 
 Responses:
 
@@ -939,7 +939,8 @@ RuntimeSuccess | HandlerFailure
 ```
 {
   ok: true,
-  id: string
+  id: string,
+  reachedPatchysTeam?: "confirmed" | "unconfirmed"
 }
 ```
 
@@ -957,7 +958,8 @@ RuntimeSuccess | HandlerFailure
 ```
 {
   ok: true,
-  id: string
+  id: string,
+  reachedPatchysTeam?: "confirmed" | "unconfirmed"
 }
 ```
 
@@ -1010,7 +1012,8 @@ RuntimeSuccess | HandlerFailure
 {
   ok: true,
   id: string,
-  similar: { id: string, title: string, status: "open" | "planned" | "shipped" | "declined", note?: string }[]
+  similar: { id: string, title: string, status: "open" | "planned" | "shipped" | "declined", note?: string }[],
+  reachedPatchysTeam?: "confirmed" | "unconfirmed"
 }
 ```
 

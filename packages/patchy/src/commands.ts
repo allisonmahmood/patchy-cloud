@@ -114,8 +114,10 @@ import {
   outOfBounds,
   pastBound,
   requestText,
+  sentLine,
   type TextField,
-  whyText
+  whyText,
+  withdrawnLine
 } from "./submissions.js";
 
 /** The working directory the entrypoint started in; where the dev-env walk begins. */
@@ -1714,9 +1716,7 @@ const withdrawSubmission = (kind: SubmissionKind) =>
         const withdrawn = yield* client
           .withdraw({ params: { id: own } })
           .pipe(Effect.catchCause(submissionFailure(kind, "Withdrawing failed.")));
-        yield* Output.report(encodeWithdrawn(withdrawn), [
-          `Withdrew ${withdrawn.id}: it is deleted.`
-        ]);
+        yield* Output.report(encodeWithdrawn(withdrawn), [withdrawnLine(withdrawn)]);
       })
     )
   ).pipe(
@@ -1833,7 +1833,7 @@ const feedback = Command.make(
             Effect.catchCause(submissionFailure("feedback", "Sending the feedback failed.", true))
           );
         yield* Output.report(encodeFeedbackSent(sent), [
-          `Sent feedback ${sent.id} to Patchy's team.`
+          sentLine("feedback", sent.id, sent.reachedPatchysTeam)
         ]);
       })
     )
