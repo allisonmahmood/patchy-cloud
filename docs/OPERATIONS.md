@@ -2249,10 +2249,32 @@ during teardown. Keep the private state until teardown succeeds.
 
 A self-hosted instance is one company's own Patchy, run from the self-hosted image
 with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
-the server bound to loopback and run under an init process. Nothing documents it
-for use yet. Until its one company exists, every start prints the link to
-[first-run setup](#first-run-setup), which makes the company and its first admin;
-people then sign in with email and password.
+the server bound to loopback and run under an init process. For Linux x64 with
+Docker Compose 2.30 or newer, put `compose.yaml` and `install.sh` in a fresh folder
+and run `sh install.sh`. While the package is private, sign in to GHCR first or run
+`PATCHY_IMAGE=patchy-self-hosted:local sh install.sh` with [a local build](#the-image).
+
+The installer generates two different passwords, keeps them in a private `.env`,
+starts the services and prints the [first admin's setup link](#first-run-setup).
+Keep that link private. The installer refuses an existing project, volumes or
+`.env`. To restart, use `docker compose up -d`. Until setup finishes, retrieve the
+link with `docker compose logs patchy`. Keep this folder private and outside a checkout.
+
+### Integration settings
+
+The image contains no Patchy Cloud application credentials. Nothing copies a developer's
+environment into the server. To enable GitHub, register **your own** [GitHub App](#github-app)
+with the instance's public origin and the callback and setup paths above. Put its five
+settings in `.env.instance` beside `compose.yaml` (mode 600). Use one raw `NAME=value`
+per line without quotes, with literal `\n` for line breaks in the private key.
+Run `docker compose up -d` to apply changes. Only the server receives this file.
+GitHub stays hidden without these settings. Incomplete settings stop startup.
+
+Use this same runtime file for host settings such as `PATCHY_TRUST_PROXY` and
+`PATCHY_LIMITS_JSON`. Keep the database passwords and Compose settings in `.env`.
+For a new integration that needs host configuration, use the same settings on both
+deployments, test the unconfigured and configured cases and document the operator's
+registration steps here. Never set an integration credential in the image build.
 
 ### Its settings
 
@@ -2262,7 +2284,7 @@ Postgres makes, with the `PATCHY_DB_PASSWORD` it refuses to start without, and
 `PATCHY_PUBLIC_BASE_URL` from `PATCHY_PORT` (default 8470); `PATCHY_BIND_ADDRESS`
 (default `127.0.0.1`) is the address the port is published on.
 
-Behind an HTTPS proxy of your own, set `PATCHY_TRUST_PROXY` in `.env` to the proxy's
+Behind an HTTPS proxy of your own, set `PATCHY_TRUST_PROXY` in `.env.instance` to the proxy's
 address as the server sees it, comma-separated addresses or CIDR blocks: for a proxy
 on the same host, the gateway of the `patchy_default` network
 (`docker network inspect patchy_default`). The server then takes each request's
@@ -2273,7 +2295,7 @@ passes a caller's own header through unchanged lets the caller choose the addres
 it is counted under. Without the setting every request seems to come
 from the proxy, so `auth.signIn.failures.perAddress` counts the whole company as one
 address, and twenty wrong passwords from anyone stop everyone signing in for 15
-minutes. The compose file passes it through only when `.env` sets it: left out, the
+minutes. The compose file passes it through only when `.env.instance` sets it: left out, the
 server believes no `X-Forwarded-For`, as without a proxy; set but empty, it refuses
 to start, naming the setting.
 
@@ -2395,8 +2417,7 @@ no log. The server receives it in its three URLs.
 holds none of them, and nothing moves it onto them: no released image ever made one.
 The server's first connection is refused, and it stops at start with one message,
 `DatabaseLoginRefused`, saying to start from a new volume; compose starts it again, to
-the same message. `docker compose down --volumes` removes both of the compose file's
-volumes, and the next `docker compose up -d` makes them anew. The same refusal follows
+the same message. Preserve the old volumes. The same refusal follows
 a change to `PATCHY_DB_PASSWORD` in `.env` alone, as only Postgres's first start reads
 it: put it back, or change the password as below.
 

@@ -44,7 +44,7 @@
 //          [--artifacts DIR] [--client-document URL]
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -148,6 +148,8 @@ const childTemp = path.join(temp, "tmp");
 const browserHome = path.join(temp, "browser");
 for (const dir of [home, stateDir, work, childTemp, browserHome]) mkdirSync(dir);
 // Compose reads this in place of a .env beside the compose file, which may hold a person's settings.
+const composeFile = path.join(temp, "compose.yaml");
+copyFileSync(path.join(root, "self-hosted/compose.yaml"), composeFile);
 const composeEnvFile = path.join(temp, "compose.env");
 writeFileSync(composeEnvFile, "");
 /** The caller's settings of these names, where it has them; nothing else of its environment passes. */
@@ -199,7 +201,7 @@ const compose = (args, timeout) =>
       "--env-file",
       composeEnvFile,
       "--file",
-      "self-hosted/compose.yaml",
+      composeFile,
       ...args
     ],
     timeout
