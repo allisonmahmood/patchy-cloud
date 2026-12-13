@@ -80,6 +80,9 @@ const has = (noun: string, reached: ReachedPatchysTeam | undefined) =>
     ? `This Patchy saved this ${noun}, sent as the person you act for, but couldn't confirm it reached Patchy's team.`
     : `Patchy's team has this ${noun}, sent as the person you act for.`;
 
+const followUp = (url: string) =>
+  `If the person asked you to send this, tell them whether delivery was confirmed. If you initiated the feedback, you don’t need to interrupt them. They can see or withdraw it at ${url}.`;
+
 /** What the agent does with a request's answer: tell of a shipped match, and where it is. */
 const requestNext = (
   similar: ReadonlyArray<RequestBrief>,
@@ -90,10 +93,10 @@ const requestNext = (
     similar.some((match) => match.status === "shipped")
       ? " A similar request has shipped: tell the person, using its note."
       : ""
-  } They can see or withdraw it at ${url}.`;
+  } ${followUp(url)}`;
 
 const feedbackNext = (url: string, reached: ReachedPatchysTeam | undefined) =>
-  `${has("feedback", reached)} They can see or withdraw it at ${url}.`;
+  `${has("feedback", reached)} ${followUp(url)}`;
 
 /**
  * `tell_patchy { kind, text, why? }`: a request answers `{ id, similar, next, url }`, with up to
