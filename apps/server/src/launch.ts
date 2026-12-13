@@ -12,11 +12,12 @@
  * calls go are the entrypoint's: `start.ts` brings Patchy Cloud's deployment, Clerk, production's
  * network and each model provider's address; `selfhost.ts` the self-hosted deployment with its own
  * email and password sign-in, production's networks, and settings and a database check of its
- * own; `development.ts`
+ * own, which refuses a database a newer release has run; `development.ts`
  * development's deployment with production's networks; and the dev runner's entrypoint
  * development's deployment, its loopback mailboxes and its fake provider. Nothing a host reads
  * chooses between them. Only `selfhost.ts` brings the daily heartbeat, the relay that passes
- * requests and feedback on to Patchy's team, and first-run setup's line with its link.
+ * requests and feedback on to Patchy's team, first-run setup's line with its link, and the daily
+ * update check.
  */
 // @effect-diagnostics nodeBuiltinImport:off -- the Node server is Node's to create.
 import { createServer } from "node:http";
@@ -90,7 +91,7 @@ export const beforePostgres = <G>(
 ): SignIn<G> => Effect.map(Layer.build(layer), Layer.succeedContext);
 
 /** What an entrypoint brings to the server. Only the self-hosted one brings the optional parts. */
-export interface Entry<E, F, G, H = never, I = never, J = never, K = never, L = never> {
+export interface Entry<E, F, G, H = never, I = never, J = never, K = never, L = never, M = never> {
   /** Built once, before anything else is read, through the entrypoint's settings. */
   readonly deployment: Layer.Layer<Deployment.Deployment, Config.ConfigError>;
   readonly signIn: SignIn<G>;
@@ -98,7 +99,10 @@ export interface Entry<E, F, G, H = never, I = never, J = never, K = never, L = 
   readonly models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>;
   /** A config provider over the environment's, for settings the entrypoint fills in itself. */
   readonly settings?: Layer.Layer<never, H>;
-  /** What the entrypoint checks of the platform database once settings pass, before serving. */
+  /**
+   * What the entrypoint checks of the platform database once settings pass, before serving. The
+   * self-hosted one migrates it there too, refusing a database a newer release has run.
+   */
   readonly checkDatabase?: Effect.Effect<void, I>;
   /** The daily heartbeat, which starts once the server is built on its migrated database. */
   readonly heartbeat?: Layer.Layer<never, J, SqlClient.SqlClient>;
@@ -112,6 +116,12 @@ export interface Entry<E, F, G, H = never, I = never, J = never, K = never, L = 
    * heartbeat is: until the instance's one company exists, the link that makes it.
    */
   readonly firstRun?: Layer.Layer<never, L, SqlClient.SqlClient | Deployment.Deployment>;
+  /**
+   * The daily check for a newer release, which gives an admin's pages Update available
+   * (`RequireSession.UpdateShown`). None unless given: Patchy Cloud and development are updated
+   * by whoever runs them.
+   */
+  readonly updateCheck?: Layer.Layer<never, M, Deployment.Deployment>;
 }
 
 /** The line the packed-CLI e2e and the dev runner wait for, exactly as written. */
@@ -126,7 +136,7 @@ const httpServer = Layer.unwrap(
   )
 );
 
-const server = <E, F, G, J, K, L>(
+const server = <E, F, G, J, K, L, M>(
   signIn: Layer.Layer<
     Server.SignIn,
     G,
@@ -136,7 +146,8 @@ const server = <E, F, G, J, K, L>(
   models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>,
   heartbeat: Layer.Layer<never, J, SqlClient.SqlClient>,
   relay: Layer.Layer<never, K, Deployment.Deployment>,
-  firstRun: Layer.Layer<never, L, SqlClient.SqlClient | Deployment.Deployment>
+  firstRun: Layer.Layer<never, L, SqlClient.SqlClient | Deployment.Deployment>,
+  updateCheck: Layer.Layer<never, M, Deployment.Deployment> | undefined
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -168,6 +179,7 @@ const server = <E, F, G, J, K, L>(
     // Who signs people in reads and writes through the server's own pool.
     Layer.provide(signIn),
     Layer.provide([Sql.layer, ClientDocumentNetwork.layer, mail, models, relay]),
+    (layer) => (updateCheck === undefined ? layer : Layer.provide(layer, updateCheck)),
     Layer.provide(httpServer)
   );
 
@@ -178,7 +190,7 @@ const server = <E, F, G, J, K, L>(
  * entrypoint checks the database, if it does, and the server runs until a signal, with who signs
  * people in built on its SQL client.
  */
-export const launch = <E, F, G, H, I, J, K, L>(entry: Entry<E, F, G, H, I, J, K, L>) =>
+export const launch = <E, F, G, H, I, J, K, L, M>(entry: Entry<E, F, G, H, I, J, K, L, M>) =>
   NodeRuntime.runMain(
     Effect.gen(function* () {
       yield* Config.all([
@@ -207,7 +219,8 @@ export const launch = <E, F, G, H, I, J, K, L>(entry: Entry<E, F, G, H, I, J, K,
           entry.models,
           entry.heartbeat ?? Layer.empty,
           entry.relay ?? Layer.empty,
-          entry.firstRun ?? Layer.empty
+          entry.firstRun ?? Layer.empty,
+          entry.updateCheck
         )
       );
     }).pipe(

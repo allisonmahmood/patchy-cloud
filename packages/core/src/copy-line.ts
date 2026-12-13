@@ -15,10 +15,14 @@ export const copyLine = (line: string, label: string, target?: string) =>
  * Reveals each copy button and copies its line; a refused clipboard, or none, as on plain HTTP
  * away from localhost, asks the person to select the line instead. Where the browser has no
  * clipboard, a button with no line beside it to select, such as a menu's Copy link, stays hidden.
+ * A page may load it more than once, as when its sidebar and its body each show a line: a button
+ * is wired once.
  */
 export const copyScript = `(() => {
   for (const button of document.querySelectorAll("button[data-copy]")) {
     if (!navigator.clipboard && button.closest(".copy-line") === null) continue;
+    if (button.dataset.copyWired !== undefined) continue;
+    button.dataset.copyWired = "";
     const label = button.textContent;
     let reset;
     button.hidden = false;

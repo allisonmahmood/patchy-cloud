@@ -1,6 +1,8 @@
 # Run sh install.sh beside this file on a fresh machine. It creates a private .env
 # and prints the first admin's link. Use PATCHY_IMAGE=patchy-self-hosted:local
-# with the installer for a locally built image.
+# with the installer for a locally built image. For bundled Postgres, keep install.sh
+# and update.sh here and run sh update.sh for a backed-up upgrade. Set
+# PATCHY_UPDATE_CHECK=off in .env.instance to disable GitHub release checks.
 #
 # Patchy answers on http://127.0.0.1:8470 (PATCHY_PORT, PATCHY_BIND_ADDRESS). Put HTTPS in front
 # with a proxy of your own, set PATCHY_PUBLIC_BASE_URL to the address people use, and set
@@ -67,6 +69,16 @@ services:
       - path: .env.instance
         required: false
         format: raw
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - 'fetch("http://127.0.0.1:3000/healthz").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 10m
     ports:
       - "${PATCHY_BIND_ADDRESS:-127.0.0.1}:${PATCHY_PORT:-8470}:3000"
     volumes:

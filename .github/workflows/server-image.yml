@@ -15,6 +15,8 @@ concurrency:
 
 # Until the client document reaches main, stacked PRs use our CI branch's document.
 env:
+  # Switch to published after the first image is available and the next release advances.
+  UPGRADE_SOURCE: base
   JOURNEY_CLIENT: ${{ github.event_name == 'pull_request' && startsWith(github.base_ref, 'feat/self-hosted-') && 'https://raw.githubusercontent.com/allisonmahmood/patchy-cloud/ci/self-hosted-journey-client/scripts/self-hosted-stack-client.json' || '' }}
 
 jobs:
@@ -138,3 +140,79 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+
+  # PRs always use the merge base. Once bootstrapped, main requires a registry baseline.
+  self-hosted-update:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps: &self-hosted-update
+      # The commit before this one, for a base to build: a pull request's merge commit's first
+      # parent is its base.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: package.json
+      - name: Read the image-builder Node
+        run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.IMAGE_NODE }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned crane
+        env:
+          CRANE_VERSION: v0.22.1
+          CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+        run: |
+          mkdir -p "$RUNNER_TEMP/crane-bin"
+          curl --fail --location --silent --show-error \
+            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz" \
+            --output "$RUNNER_TEMP/crane.tar.gz"
+          echo "$CRANE_SHA256  $RUNNER_TEMP/crane.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane-bin" crane
+          echo "$RUNNER_TEMP/crane-bin" >> "$GITHUB_PATH"
+      - name: Build the self-hosted image
+        run: |
+          node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:ci --output "$RUNNER_TEMP/self-hosted.tar"
+          docker load --input "$RUNNER_TEMP/self-hosted.tar"
+      - name: Install Chromium
+        uses: ./.github/actions/playwright
+      - name: Sign in to read published releases
+        if: github.event_name != 'pull_request' && env.UPGRADE_SOURCE == 'published'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+      - name: Upgrade and restore an instance
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$UPGRADE_SOURCE" = base ]; then
+            set -- --base HEAD^
+          else
+            set -- --published "$(node scripts/self-hosted-publish.mjs repository)"
+          fi
+          if [ -n "$JOURNEY_CLIENT" ]; then set -- "$@" --client-document "$JOURNEY_CLIENT"; fi
+          node scripts/self-hosted-upgrade.mjs --image patchy-self-hosted:ci "$@"
+      - name: Keep what a failed journey saw
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: self-hosted-update
+          path: .local/self-hosted-journey/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The same on main and a dispatch, the only runs that may read the published releases.
+  self-hosted-update-published:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps: *self-hosted-update

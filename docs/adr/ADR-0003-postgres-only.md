@@ -38,7 +38,11 @@ belongs to the Neon branch selected by its endpoint, not to a global S3 namespac
    server, the dev runner and the test template apply. Ids are allocated in
    landing order, and that record's test fails on a duplicate or skipped id.
    Migrating refuses a ledger whose steps differ from the record's up to the
-   lower of their highest ids, such as a database from before the squash.
+   lower of their highest ids, such as a database from before the squash. Steps
+   above the record's highest pass, so Patchy Cloud can roll back past a
+   migration. A self-hosted image can't: it refuses a ledger with a step it
+   doesn't have, or a database a newer release has started on, which the
+   platform database records ([operations](../OPERATIONS.md#updating)).
 
    The patches baseline includes names, manifests, version stamps and publish
    recovery; `connection_snapshots` belongs to the integrations baseline.

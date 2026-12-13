@@ -10,8 +10,14 @@
 // restart, and the steps that only read run in new browsers: both people sign in, open both patches
 // and find the file, the admin reads the patch's log with `patchy logs`, and an MCP client reads a
 // row. They take the company's name, people, patches and what each holds from the record the making
-// steps return, but they run inside the same run, on its instance, its browser and the CLI it logged
-// in; nothing yet keeps that record and the CLI's state for a later run to start at them.
+// steps return.
+//
+// The two halves can run apart, as updating's check does (scripts/self-hosted-upgrade.mjs):
+// `--keep DIR` makes the company's things and stops there, leaving the instance running and keeping
+// in DIR what the steps that read need, `journey.json` with the record, the compose project and its
+// env file, and the CLI's throwaway home and state; `--resume DIR` starts at those steps on that
+// instance, whatever image it runs by then, which must be `--image`. Resuming reinstalls the CLI with
+// the instance's own installer first, as a person does after an update, then takes it all down.
 //
 // Each step prints one line. A failure names the step, what was expected and what came back, prints
 // the server's last log lines, and saves a screenshot of every open page and the whole server log
@@ -41,10 +47,18 @@
 // down, volumes included (scripts/self-hosted-compose.mjs). Every docker call has a timeout.
 //
 // Usage: node scripts/self-hosted-journey.mjs [--image patchy-self-hosted:ci] [--project PREFIX]
-//          [--artifacts DIR] [--client-document URL]
+//          [--artifacts DIR] [--client-document URL] [--keep DIR | --resume DIR]
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -72,10 +86,24 @@ const { values } = parseArgs({
       type: "string",
       default:
         "https://raw.githubusercontent.com/allisonmahmood/patchy-cloud/main/scripts/self-hosted-journey-client.json"
-    }
+    },
+    keep: { type: "string" },
+    resume: { type: "string" }
   }
 });
-const project = `${values.project}-${randomBytes(4).toString("hex")}`;
+if (values.keep !== undefined && values.resume !== undefined)
+  throw new Error("--keep and --resume are two halves of a journey: give one.");
+/** What `--keep` left for `--resume`: written once the making steps pass. */
+const KEPT_VERSION = 1;
+const kept =
+  values.resume === undefined
+    ? undefined
+    : JSON.parse(readFileSync(path.join(path.resolve(values.resume), "journey.json"), "utf8"));
+if (kept !== undefined && kept.journey !== KEPT_VERSION)
+  throw new Error(
+    `${values.resume} was kept by a journey this one can't resume (${kept.journey}).`
+  );
+const project = kept?.project ?? `${values.project}-${randomBytes(4).toString("hex")}`;
 if (!/^[a-z0-9][a-z0-9_-]*$/.test(project))
   throw new Error(
     `--project must be lowercase letters, digits, dashes and underscores: ${project}`
@@ -139,19 +167,28 @@ const freePort = () =>
 
 // --- What this run owns -------------------------------------------------------------------------
 
-// Everything a child writes, its temporary directories included, is under `temp`, removed at the end.
-const temp = mkdtempSync(path.join(tmpdir(), "patchy-selfhost-journey-"));
+// Everything a child writes, its temporary directories included, is under `temp`, removed at the end
+// unless `--keep` names it; `--resume` takes up the one it names.
+const temp =
+  values.keep !== undefined
+    ? path.resolve(values.keep)
+    : values.resume !== undefined
+      ? path.resolve(values.resume)
+      : mkdtempSync(path.join(tmpdir(), "patchy-selfhost-journey-"));
+// A kept folder holds the run's passwords, the Postgres one among them: only its owner reads it, as
+// mkdtemp's are.
+if (values.keep !== undefined) {
+  if (existsSync(temp))
+    throw new Error(`--keep ${values.keep} must name a folder that doesn't exist.`);
+  mkdirSync(temp, { recursive: true, mode: 0o700 });
+}
 const home = path.join(temp, "home");
 const stateDir = path.join(temp, "state");
 const work = path.join(temp, "work");
 const childTemp = path.join(temp, "tmp");
 const browserHome = path.join(temp, "browser");
-for (const dir of [home, stateDir, work, childTemp, browserHome]) mkdirSync(dir);
-// Compose reads this in place of a .env beside the compose file, which may hold a person's settings.
-const composeFile = path.join(temp, "compose.yaml");
-copyFileSync(path.join(root, "self-hosted/compose.yaml"), composeFile);
-const composeEnvFile = path.join(temp, "compose.env");
-writeFileSync(composeEnvFile, "");
+if (kept === undefined)
+  for (const dir of [home, stateDir, work, childTemp, browserHome]) mkdirSync(dir);
 /** The caller's settings of these names, where it has them; nothing else of its environment passes. */
 const passed = (...names) =>
   Object.fromEntries(
@@ -160,10 +197,29 @@ const passed = (...names) =>
 
 // --- The instance -------------------------------------------------------------------------------
 
-const port = await freePort();
+const port = kept?.port ?? (await freePort());
 const base = `http://127.0.0.1:${port}`;
-// Docker's own connection settings, and the compose file's: telemetry and requests are off, so a run
-// against an image built with a receiver key sends Patchy nothing either.
+// Compose reads this in place of a .env beside the compose file, which may hold a person's settings:
+// the compose file's settings for this run, kept with it, so update.sh can run on its project too.
+// The stock image has no receiver. Disable the GitHub update check in this throwaway instance.
+const composeFile = path.join(temp, "compose.yaml");
+copyFileSync(path.join(root, "self-hosted/compose.yaml"), composeFile);
+writeFileSync(path.join(temp, ".env.instance"), "PATCHY_UPDATE_CHECK=off\n", { mode: 0o600 });
+const composeEnvFile = path.join(temp, "compose.env");
+if (kept === undefined)
+  writeFileSync(
+    composeEnvFile,
+    [
+      `POSTGRES_PASSWORD=${randomBytes(24).toString("hex")}`,
+      `PATCHY_DB_PASSWORD=${randomBytes(24).toString("hex")}`,
+      `PATCHY_PORT=${port}`,
+      ""
+    ].join("\n"),
+    { mode: 0o600 }
+  );
+secret(/^PATCHY_DB_PASSWORD=(.+)$/m.exec(readFileSync(composeEnvFile, "utf8"))?.[1]);
+secret(/^POSTGRES_PASSWORD=(.+)$/m.exec(readFileSync(composeEnvFile, "utf8"))?.[1]);
+// Docker's own connection settings, and the image this run starts.
 const composeEnv = {
   ...passed(
     "PATH",
@@ -175,12 +231,7 @@ const composeEnv = {
     "DOCKER_CERT_PATH",
     "DOCKER_TLS_VERIFY"
   ),
-  POSTGRES_PASSWORD: secret(randomBytes(24).toString("hex")),
-  PATCHY_DB_PASSWORD: secret(randomBytes(24).toString("hex")),
-  PATCHY_IMAGE: values.image,
-  PATCHY_PORT: String(port),
-  PATCHY_TELEMETRY: "off",
-  PATCHY_FEEDBACK: "off"
+  PATCHY_IMAGE: values.image
 };
 const docker = (args, timeout = 60_000) =>
   execFileSync("docker", args, {
@@ -253,13 +304,19 @@ const healthy = async () => {
 
 const COMPANY = "Acme Tools";
 const password = () => secret(randomBytes(12).toString("base64url"));
-const admin = { label: "admin", name: "Ada Admin", email: "ada@example.com", password: password() };
-const teammate = {
+const admin = kept?.record.admin ?? {
+  label: "admin",
+  name: "Ada Admin",
+  email: "ada@example.com",
+  password: password()
+};
+const teammate = kept?.record.teammate ?? {
   label: "teammate",
   name: "Sam Teammate",
   email: "sam@example.com",
   password: password()
 };
+for (const person of [admin, teammate]) secret(person.password);
 let browser;
 /** Every page opened, by whose it is, for a failure's screenshots. */
 const pages = [];
@@ -494,7 +551,10 @@ const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
  * `--setup` when Home's setup line carried a value.
  */
 const installLine = (instance, setup) =>
-  `work=$(mktemp -d) && curl -fsS ${quoted(`${instance}/install.mjs`)} -o "$work/install.mjs" && node "$work/install.mjs" && patchy login --api-url ${quoted(instance)}${setup === undefined ? "" : ` --setup ${quoted(setup)}`} --json`;
+  `${installerLine(instance)} && patchy login --api-url ${quoted(instance)}${setup === undefined ? "" : ` --setup ${quoted(setup)}`} --json`;
+/** The installer alone, as `installLine` runs it before logging in. */
+const installerLine = (instance) =>
+  `work=$(mktemp -d) && curl -fsS ${quoted(`${instance}/install.mjs`)} -o "$work/install.mjs" && node "$work/install.mjs"`;
 /**
  * Why `line` may not run, or undefined when it is exactly `installLine(instance, setup)`. It runs
  * in a shell, so any other line is refused before anything runs, however close it comes. The
@@ -1288,10 +1348,45 @@ const reads = async (record, { documentUrl }) => {
   });
 };
 
+/**
+ * After an update, as llms.txt says: the instance's installer again, the line its Updating section
+ * gives for macOS and Linux, with no login, over the CLI an earlier release installed, which keeps
+ * its login.
+ */
+const updateCli = () =>
+  step("update the CLI", async () => {
+    const llms = await (await get(`${base}/llms.txt`)).text();
+    const updating = llms.slice(Math.max(0, llms.indexOf("\n## Updating\n")));
+    const line = /^macOS and Linux:\n+```sh\n(.+)\n```/m.exec(updating)?.[1];
+    const installer = installerLine(base);
+    // It runs in a shell, so only exactly the line expected runs.
+    check(
+      llms.includes("\n## Updating\n") && line === installer,
+      `llms.txt's Updating section to give exactly \`${installer}\` for macOS and Linux`,
+      llms.slice(-1500)
+    );
+    const stdout = await run("sh", ["-c", installer]);
+    const release = (await (await get(`${base}/api/release`)).json()).release;
+    check(
+      stdout.includes(`Installed patchy ${release} from ${base}.`),
+      `the installer to install ${release} from ${base}`,
+      stdout.slice(-800)
+    );
+    const status = document(await run(patchyBin, ["status"]));
+    check(
+      status.instanceUrl === base && status.hasToken === true && status.cliVersion === release,
+      `patchy status to name ${base}, still logged in, on ${release}`,
+      status
+    );
+    return `ran the installer from llms.txt's line again: patchy ${release} replaced the earlier release, still logged in at ${base}`;
+  });
+
 // --- Running it ---------------------------------------------------------------------------------
 
 let failure;
 let started = false;
+/** Whether the instance and `temp` outlive this run, for `--resume`. */
+let keeping = false;
 /** Ends the CLI's process groups still running and takes down this run's compose project. */
 const takeDownAll = async () => {
   await Promise.all([...running.keys()].map(stop));
@@ -1353,8 +1448,11 @@ try {
     '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
     values.image
   ]);
-  if (leftovers(docker, project) !== "")
+  const present = leftovers(docker, project) !== "";
+  if (kept === undefined && present)
     throw new Error(`Compose project ${project} already exists; this run makes its own.`);
+  if (kept !== undefined && !present)
+    throw new Error(`Compose project ${project}, which ${values.resume} kept, isn't there.`);
   started = true;
   // Playwright's own handlers would exit on a signal before the project is taken down.
   browser = await chromium.launch({
@@ -1364,13 +1462,33 @@ try {
     handleSIGHUP: false,
     env: { HOME: browserHome, TMPDIR: childTemp }
   });
-  const record = await make();
-  await step("restart", async () => {
-    compose(["restart"], 180_000);
-    const ms = await healthy();
-    return `both containers restarted; /healthz/deep answered ${ms} ms later`;
-  });
-  await reads(record, { documentUrl: values["client-document"] });
+  if (kept !== undefined) {
+    await step("resume", async () => {
+      const ms = await healthy();
+      return `${project}, kept by an earlier run, answers /healthz/deep with ${values.image}'s revision ${revision.slice(0, 12)} after ${ms} ms`;
+    });
+    // Restoring the original image keeps its matching CLI and saved login.
+    if (kept.image !== values.image) await updateCli();
+    await reads(kept.record, { documentUrl: values["client-document"] });
+  } else {
+    const record = await make();
+    if (values.keep !== undefined) {
+      writeFileSync(
+        path.join(temp, "journey.json"),
+        `${JSON.stringify({ journey: KEPT_VERSION, project, port, image: values.image, record }, null, 2)}\n`,
+        { mode: 0o600 }
+      );
+      keeping = true;
+      say(`kept ${project} running, and what the steps that read need in ${temp}`);
+    } else {
+      await step("restart", async () => {
+        compose(["restart"], 180_000);
+        const ms = await healthy();
+        return `both containers restarted; /healthz/deep answered ${ms} ms later`;
+      });
+      await reads(record, { documentUrl: values["client-document"] });
+    }
+  }
   say(`passed in ${((Date.now() - began) / 1000).toFixed(0)} s`);
 } catch (error) {
   failure = error;
@@ -1389,12 +1507,15 @@ try {
   shout(`screenshots and the server's log, credentials masked, are in ${artifacts}`);
 } finally {
   await browser?.close().catch(() => {});
-  try {
-    await takeDownAll();
-  } catch (error) {
-    shout(`taking down ${project} failed: ${error.message ?? error}`);
-    failure ??= error;
+  if (keeping) await Promise.all([...running.keys()].map(stop));
+  else {
+    try {
+      await takeDownAll();
+    } catch (error) {
+      shout(`taking down ${project} failed: ${error.message ?? error}`);
+      failure ??= error;
+    }
+    rmSync(temp, { recursive: true, force: true });
   }
-  rmSync(temp, { recursive: true, force: true });
 }
 if (failure !== undefined) process.exit(1);
