@@ -45,6 +45,17 @@ export const uiScript = `(() => {
   };
   const linksTo = (href) => [...document.querySelectorAll("a[href]")].filter((link) => link.getAttribute("href") === href);
 
+  // Browsers only restore focus for the outermost popover. In the folded sidebar,
+  // keep Escape inside Menu unless the person has already moved focus elsewhere.
+  const sidebar = document.getElementById("app-menu");
+  for (const button of sidebar?.querySelectorAll("button[popovertarget]") ?? []) {
+    const panel = button.popoverTargetElement;
+    panel?.addEventListener("beforetoggle", (event) => {
+      if (event.newState === "closed" && sidebar.matches(":popover-open") && panel.contains(document.activeElement))
+        button.focus({ preventScroll: true });
+    });
+  }
+
   for (const button of document.querySelectorAll("button[data-show]")) {
     const field = document.getElementById(button.dataset.show ?? "");
     if (!(field instanceof HTMLInputElement)) continue;
