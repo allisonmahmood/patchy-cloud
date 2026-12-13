@@ -226,7 +226,7 @@ it.layer(services)("dev personas", (it) => {
       const { browserSignIn } = yield* Session.Session;
       assert.isDefined(browserSignIn);
       const app = yield* HttpRouter.toHttpEffect(routes).pipe(
-        Effect.provide([settings, NodeCryptography.layer])
+        Effect.provide([settings, NodeCryptography.layer, Deployment.layerDevelopment])
       );
       const open = (address: string, cookie?: string) =>
         app.pipe(
