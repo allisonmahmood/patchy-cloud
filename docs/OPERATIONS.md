@@ -2494,16 +2494,4 @@ server exiting against Postgres 16 with the message naming the minimum. Each run
 uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
 image the compose file runs.
 
-Two build inputs give the image [the heartbeat](#the-heartbeat)'s receiver, read from the build's
-environment: `PATCHY_RECEIVER_KEY`, the project key of Patchy's PostHog, and `PATCHY_RECEIVER_HOST`,
-its address, `https://us.i.posthog.com` unless set. The address is an http or https URL, under a
-path if a proxy's has one, with no credentials, query or fragment: the build refuses those without
-printing the value, and prints only the address's origin. The image carries both in its environment
-under the same names, so `docker inspect` shows them: a PostHog project key is the public kind,
-which sends events and reads none. Its value is never committed to this repository. A key or
-address set when the container starts wins over the image's, which is how Patchy points its own
-test instances at another project; such an address follows the same rule, and a start that breaks
-it names the setting, never its value. Built without the key, the image sends Patchy nothing, and
-both the build and every start say so; an address without a key stops the build. A hosted build
-never reads either. Patchy Cloud's image runs none of this, though it carries the compiled
-`Receiver` module and the recording receiver with the rest of `@patchy/analytics`, unused.
+The image includes no receiver credentials. Only a test instance configured with its own receiver at runtime sends a heartbeat.
