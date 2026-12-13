@@ -442,7 +442,7 @@ export type RequestsAndFeedback =
   { readonly on: true } | { readonly on: false; readonly by: "PATCHY_FEEDBACK" | "image" };
 
 /**
- * On unless `PATCHY_FEEDBACK=off`, or configured at runtimeout a receiver key
+ * On unless `PATCHY_FEEDBACK=off`, or the instance has no receiver key
  * (`Receiver.configuredKey`), with no way to send any. A value other than `on` or `off` stops the
  * start, naming the setting.
  */

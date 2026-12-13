@@ -65,6 +65,14 @@ jobs:
           node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:release --output "$RUNNER_TEMP/self-hosted.tar"
           docker load --input "$RUNNER_TEMP/self-hosted.tar"
           node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:release
+          node scripts/whats-new-json.mjs > "$RUNNER_TEMP/whats-new.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: self-hosted-notes
+          path: ${{ runner.temp }}/whats-new.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       - uses: actions/upload-artifact@v7
         with:
           name: self-hosted-image
@@ -110,3 +118,56 @@ jobs:
           RELEASE: ${{ needs.build.outputs.release }}
         run: |
           node scripts/self-hosted-publish.mjs push "$COMMIT" "$RELEASE" "$RUNNER_TEMP/artifact/self-hosted.tar" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # A separate token can announce an image but cannot update its registry tags.
+  announce:
+    needs: [build, push]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: announce-self-hosted-image
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.IMAGE_NODE }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: self-hosted-notes
+          path: ${{ runner.temp }}/notes
+      - name: Announce the published version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.build.outputs.release }}
+        run: |
+          tag="v$RELEASE"
+          repo="repos/$GITHUB_REPOSITORY"
+          if sha=$(gh api "$repo/commits/$tag" --jq .sha 2>"$RUNNER_TEMP/tag.err"); then
+            [[ "$sha" == "$COMMIT" ]] || { echo "::error::$tag names a different commit"; exit 1; }
+            if gh api "$repo/releases/tags/$tag" --silent 2>"$RUNNER_TEMP/release.err"; then
+              echo "Already announced $tag at $sha." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            grep -q 'HTTP 404' "$RUNNER_TEMP/release.err" || { cat "$RUNNER_TEMP/release.err"; exit 1; }
+          elif ! grep -Eq 'HTTP (404|422)' "$RUNNER_TEMP/tag.err"; then
+            cat "$RUNNER_TEMP/tag.err"; exit 1
+          fi
+          repository=$(node scripts/self-hosted-publish.mjs repository)
+          node scripts/self-hosted-release-notes.mjs body --release "$RELEASE" --image "$repository:$RELEASE" \
+            --whats-new "$RUNNER_TEMP/notes/whats-new.json" > "$RUNNER_TEMP/notes.md"
+          if ! current=$(gh api "$repo/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest.err"); then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/latest.err" || { cat "$RUNNER_TEMP/latest.err"; exit 1; }
+            current=""
+          fi
+          latest=$(node scripts/self-hosted-release-notes.mjs newer --release "$RELEASE" --than "$current")
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "Patchy $RELEASE" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest="$latest"
+          echo "Announced $tag at $COMMIT." >> "$GITHUB_STEP_SUMMARY"

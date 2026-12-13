@@ -2438,8 +2438,7 @@ docker compose exec postgres psql -U postgres -AtX -c "SELECT rolname FROM pg_au
 All three means the logins are whole and `.env` holds another password. Without
 `patchy_platform`, the first start never finished, so no server has signed in to the
 volume, or the volume is from before the logins: either way, start from new volumes,
-as above. The
-Postgres container's log of that start, `docker compose logs postgres`, says what
+as above. The Postgres container's log of that start, `docker compose logs postgres`, says what
 stopped it, unless the container has been recreated since.
 
 **Changing a password.** Set the logins' new password in Postgres first, the same value
@@ -3206,6 +3205,11 @@ and checks its revision, release and bundled Postgres setup. A serialized writer
 uses the trusted workflow revision, verifies the archive labels and publishes
 the tested bytes to the Compose repository. A numbered tag can only be reused
 with its original digest. An older rerun cannot move `latest` back.
+
+Only after a successful push, a separate job creates the GitHub release at
+that SHA. Its notes come from the build's What's new, including the machine-readable
+changes that instances check. A rerun accepts an existing tag only at the same
+commit and never marks an older announcement as the latest.
 
 A publication failure leaves production alone. Open the failed publish run and
 rerun its failed jobs, or all jobs if its artifact expired. This reuses the
