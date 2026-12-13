@@ -42,6 +42,9 @@ it.layer(frontDoor(Deployment.layerPatchyCloud))("the front door", (it) => {
       assert.include(text, "Node.js 22.22.0");
       assert.include(text, "~/.agents/skills/patchy/SKILL.md");
       assert.include(text, waitlist);
+      // Patchy updates Patchy Cloud.
+      assert.notInclude(text, "## Updating");
+      assert.notInclude(text, "update.sh");
     })
   );
 
@@ -76,6 +79,38 @@ it.layer(frontDoor(Deployment.layerSelfHosted({ reachesPatchysTeam: false })))(
           url.replace(/\.$/, "")
         );
         assert.deepStrictEqual([...new Set(named)], ["https://patchy.example"]);
+      })
+    );
+
+    it.effect("says how to update the instance, the global CLI and a patch repo", () =>
+      Effect.gen(function* () {
+        const text = yield* (yield* HttpClient.HttpClient)
+          .get("/llms.txt")
+          .pipe(Effect.flatMap((response) => response.text));
+        const updating = text.slice(text.indexOf("\n## Updating\n"));
+        assert.isAbove(text.indexOf("\n## Updating\n"), text.indexOf("## Finish setup"));
+        assert.include(
+          updating,
+          "in the folder with its `compose.yaml`:\n\n```sh\nsh update.sh\n```"
+        );
+        assert.include(updating, "`sh update.sh --restore backups/<folder>`");
+        assert.include(updating, "a new Compose project with fresh volumes");
+        // Any other install than compose.yaml's is updated by hand.
+        assert.include(updating, "under Updating by hand");
+        assert.notInclude(updating, "--yes");
+        assert.include(updating, "people's password hashes among them");
+        // The installer alone: no login, and no setup value a live line would carry.
+        assert.include(
+          updating,
+          `macOS and Linux:\n\n\`\`\`sh\n${installCommand("https://patchy.example", "posix")}\n\`\`\``
+        );
+        assert.include(
+          updating,
+          `Windows PowerShell:\n\n\`\`\`powershell\n${installCommand("https://patchy.example", "powershell")}\n\`\`\``
+        );
+        assert.notInclude(updating, "patchy login");
+        assert.notInclude(updating, "--setup");
+        assert.isTrue(text.endsWith("Then run `pnpm patchy refresh` in each patch repo.\n"));
       })
     );
   }

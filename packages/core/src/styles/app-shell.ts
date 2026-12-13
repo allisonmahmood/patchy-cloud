@@ -1,8 +1,9 @@
 /**
  * The signed-in frame: a sidebar beside the page, with the brand, the patch search, New patch, the
- * places and a foot of What's new and the account. Below 1024px the sidebar folds into a top bar
- * of the brand, the search (an icon until it has focus) and Menu, whose popover is the rest of the
- * same markup, so there is one nav and no script. The page's anchors land below that bar.
+ * places and a foot of What's new, Update available while there is one, Tell Patchy and the
+ * account. Below 1024px the sidebar folds into a top bar of the brand, the search (an icon until it
+ * has focus) and Menu, whose popover is the rest of the same markup, so there is one nav and no
+ * script. The page's anchors land below that bar.
  */
 export const appShell = `
     .app { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 100vh; }
@@ -59,10 +60,11 @@ export const appShell = `
 
     .app-foot { display: grid; gap: 2px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
     .app-place > .whats-new-dot { margin-left: auto; }
-    /* While its panel is open, What's new takes a current place's look; the account, a hovered one's. */
-    .whats-new-bell:has(+ .app-whats-new:popover-open) { border-color: var(--ink); background: var(--selected); color: var(--ink); }
+    /* While its panel is open, What's new or Update available takes a current place's look; the account, a hovered one's. */
+    .whats-new-bell:has(+ .app-whats-new:popover-open), .app-update-button:has(+ .app-update:popover-open) { border-color: var(--ink); background: var(--selected); color: var(--ink); }
     .app-account:has(+ .app-account-menu:popover-open) { background: var(--hover); color: var(--ink); }
     .whats-new-bell { anchor-name: --whats-new; }
+    .app-update-button { anchor-name: --update; }
     .app-account { min-height: var(--h-control); anchor-name: --account; color: var(--ink); }
     .app-account .avatar { width: 26px; height: 26px; font-size: 10px; }
     .app-account-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -70,17 +72,23 @@ export const appShell = `
     @supports (position-area: bottom) {
       .app-foot-menu { margin: 0 0 6px; position-area: top span-right; position-try-fallbacks: flip-block; }
       .app-whats-new { position-anchor: --whats-new; }
+      .app-update { position-anchor: --update; }
       .app-account-menu { position-anchor: --account; }
     }
     /* Wide enough for its switch's label on one line. */
     .app-account-menu { width: 248px; }
-    .app-whats-new { width: min(360px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
-    /* Headlines only: the kind in muted text, then the change's title. */
+    .app-whats-new, .app-update { width: min(360px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
+    /* Headlines only: the kind in muted text, then the change's title, a link in What's new and text in Update available. */
     .app-headlines { display: grid; margin: 0; padding: 0; list-style: none; }
     .app-headline { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--space-2); align-items: baseline; align-content: center; min-height: var(--h-sm); padding: 6px 10px; border-radius: var(--r-control); color: var(--ink); font: var(--text-meta); text-decoration: none; }
-    @media (hover: hover) { .app-headline:hover { background: var(--hover); } }
+    @media (hover: hover) { a.app-headline:hover { background: var(--hover); } }
     .app-headline-kind { color: var(--muted); font: var(--text-badge); font-weight: var(--weight-regular); }
     .app-whats-new .menu-item > svg { width: 14px; height: 14px; }
+    /* Update available's titles are text from the internet: a long unbroken one wraps. Then its line
+       for the changes it leaves out, and the command that takes it. */
+    .app-update .app-headline { overflow-wrap: anywhere; }
+    .app-update-more { margin: 0; padding: 6px 10px; color: var(--muted); font: var(--text-meta); }
+    .app-update-command { padding: 6px 10px 10px; }
     /* Tell Patchy: the same frame, beside whichever button opened it, its form, then the answer
        to a send: the receipt and, for a request, its similar requests stacked under it. */
     .app-side-inner:has(> .app-tell-patchy:popover-open) .tell-patchy-button { border-color: var(--ink); background: var(--selected); color: var(--ink); }

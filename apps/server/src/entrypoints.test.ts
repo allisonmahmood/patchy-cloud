@@ -126,7 +126,7 @@ const served = <A>(
 const reaches = (modules: ReadonlyArray<string>, name: string) =>
   modules.some((url) => url.includes(`/node_modules/${name}/`));
 
-it("Patchy Cloud's entrypoint never loads better-auth or the heartbeat, even once Clerk signs people in", () => {
+it("Patchy Cloud's entrypoint never loads better-auth, the heartbeat or the update check, even once Clerk signs people in", () => {
   // Every setting it checks, so it builds Clerk before the unreachable Postgres stops it.
   const modules = loaded("./start.ts", {
     ...clerkEnv(),
@@ -144,6 +144,7 @@ it("Patchy Cloud's entrypoint never loads better-auth or the heartbeat, even onc
   expect(reaches(modules, "@clerk/backend")).toBe(true);
   expect(reaches(modules, "better-auth")).toBe(false);
   expect(modules.some((url) => url.endsWith("/apps/server/src/Heartbeat.ts"))).toBe(false);
+  expect(modules.some((url) => url.endsWith("/apps/server/src/UpdateCheck.ts"))).toBe(false);
 }, 75_000);
 
 it.effect(

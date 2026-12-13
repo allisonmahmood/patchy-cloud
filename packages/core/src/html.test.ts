@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { copyLine, copyScriptPath } from "./copy-line.js";
 import {
   type AppShell,
+  type AvailableUpdate,
   escapeHtml,
   htmlPage,
   SWITCHER_RELAY_SOURCE,
@@ -339,6 +341,82 @@ describe("htmlPage app body", () => {
       expect(body).not.toContain(gone);
     expect(body).toContain('popovertarget="whats-new"');
     expect(body).toContain('popovertarget="account-menu"');
+  });
+
+  describe("Update available", () => {
+    /** An update from 0.51.0 to 0.53.0 whose newest release holds the first three of `titles`. */
+    const update = (titles: ReadonlyArray<string>, complete = true): AvailableUpdate => ({
+      running: "0.51.0",
+      latest: "0.53.0",
+      releases: [titles.slice(0, 3), titles.slice(3)]
+        .filter((part) => part.length > 0)
+        .map((part) => ({ changes: part.map((title) => ({ kind: "New" as const, title })) })),
+      complete,
+      command: "sh update.sh"
+    });
+    const page = (available?: AvailableUpdate) =>
+      htmlPage({
+        title: "Home",
+        app: { viewer: { ...viewer, update: available }, section: "home" },
+        body: ""
+      });
+    /** The button, its panel and the script it loads: everything between What's new and Tell Patchy. */
+    const drawn = (html: string) =>
+      html.slice(
+        html.indexOf('<button type="button" class="app-place app-update-button"'),
+        html.indexOf('<button type="button" class="app-place tell-patchy-button"')
+      );
+    const headlines = (html: string) =>
+      [...drawn(html).matchAll(/<span class="app-headline-kind">New<\/span><span>([^<]*)</g)].map(
+        ([, title]) => title
+      );
+    const more = (html: string) => /<p class="app-update-more">([^<]*)<\/p>/.exec(html)?.[1];
+
+    it("sits below What's new and above Tell Patchy, its panel in What's new's frame", () => {
+      const html = page(
+        update([
+          "Links to other sites open from a tool",
+          "A failed email or Notion change says whether it went through",
+          "Connect Notion"
+        ])
+      );
+      const menu = html.slice(html.indexOf('id="app-menu"'), html.indexOf('id="tell-patchy"'));
+      expect(menu.indexOf('id="whats-new"')).toBeLessThan(menu.indexOf('id="update-available"'));
+      // Plain text, not links: the instance has no page for a change it doesn't run yet.
+      expect(drawn(html)).toBe(
+        `<button type="button" class="app-place app-update-button" popovertarget="update-available">${icon("arrowUp")}Update available</button><div id="update-available" class="menu app-foot-menu app-update" popover role="dialog" aria-labelledby="update-available-heading"><p class="menu-head"><strong id="update-available-heading">Update available</strong>0.51.0 → 0.53.0</p><ul class="app-headlines"><li><span class="app-headline"><span class="app-headline-kind">New</span><span>Links to other sites open from a tool</span></span></li><li><span class="app-headline"><span class="app-headline-kind">New</span><span>A failed email or Notion change says whether it went through</span></span></li><li><span class="app-headline"><span class="app-headline-kind">New</span><span>Connect Notion</span></span></li></ul><div class="app-update-command">${copyLine("sh update.sh", "Update command", "the update command")}</div></div><script defer src="${copyScriptPath}"></script>`
+      );
+    });
+
+    it("lists five changes, newest first, then how many more, or that earlier releases are left out", () => {
+      const titles = Array.from({ length: 7 }, (_, n) => `Change ${n + 1}`);
+      expect(headlines(page(update(titles)))).toEqual(titles.slice(0, 5));
+      expect(more(page(update(titles)))).toBe("And 2 more changes");
+      expect(more(page(update(titles.slice(0, 6))))).toBe("And 1 more change");
+      expect(more(page(update(titles.slice(0, 5))))).toBeUndefined();
+      expect(more(page(update(titles.slice(0, 2), false)))).toBe("And more from earlier releases");
+      expect(more(page(update(titles, false)))).toBe("And more from earlier releases");
+    });
+
+    it("is the heading, the releases and the command when no release's changes could be read", () => {
+      expect(drawn(page(update([], false)))).toContain(
+        `0.51.0 → 0.53.0</p><div class="app-update-command">`
+      );
+    });
+
+    it("escapes the update's text, which comes from the internet", () => {
+      const title = '<img src=x onerror="alert(1)">Connect Notion';
+      const html = page({ ...update([title]), running: "<b>0.51.0</b>", latest: "0.53.0" });
+      expect(headlines(html)).toEqual([escapeHtml(title)]);
+      expect(drawn(html)).toContain(`${escapeHtml("<b>0.51.0</b>")} → 0.53.0`);
+      expect(html).not.toContain("<img");
+      expect(html).not.toContain("<b>");
+    });
+
+    it("changes nothing else on the page", () => {
+      const html = page(update(["Connect Notion"]));
+      expect(html.replace(drawn(html), "")).toBe(page());
+    });
   });
 
   it("draws a refused Tell Patchy form with the field's error and the kind as sent, never the text", () => {
