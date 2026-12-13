@@ -16,8 +16,8 @@
  * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
  *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
  *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
- * - One email rule and one password length (`isEmail`, `passwordLength`) hold where accounts are
- *   made and where people sign in, so every account made is one that can sign in.
+ * - One email rule and one password length (core's `isAccountEmail`, `passwordLength`) hold where
+ *   accounts are made and where people sign in, so every account made is one that can sign in.
  * - A new session is settled under the person's row lock, the one deactivation takes: a
  *   deactivated person keeps none, whichever commits first.
  * - better-auth's failures other than a wrong email or password are logged as Patchy's typed
@@ -47,7 +47,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { capBody } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { button, Cryptography, field, input, refusalNotice, secretInput } from "@patchy/core";
+import {
+  button,
+  Cryptography,
+  field,
+  input,
+  InvalidEmail,
+  isAccountEmail,
+  refusalNotice,
+  secretInput
+} from "@patchy/core";
 import { DeploymentConfig, Limits } from "@patchy/limits";
 import * as RequireSession from "./RequireSession.js";
 import * as Session from "./Session.js";
@@ -103,15 +112,6 @@ export class AccountExists extends Schema.TaggedError<AccountExists>()("AccountE
   }
 }
 
-/** The email isn't one sign-in accepts (`isEmail`), so no account is made for it. */
-export class InvalidEmail extends Schema.TaggedError<InvalidEmail>()("InvalidEmail", {
-  email: Schema.String
-}) {
-  override get message() {
-    return "Enter a full email address, such as name@example.com.";
-  }
-}
-
 /** The password is shorter or longer than sign-in accepts (`passwordLength`). */
 export class InvalidPasswordLength extends Schema.TaggedError<InvalidPasswordLength>()(
   "InvalidPasswordLength",
@@ -142,19 +142,6 @@ const passwordLength = { minimum: 8, maximum: 128 } as const;
 const fitsLength = (password: string) =>
   password.length >= passwordLength.minimum && password.length <= passwordLength.maximum;
 
-/**
- * An email Patchy makes an account for and signs in, once trimmed and lower-cased: the pattern
- * better-auth's sign-in checks (zod's `z.email()`), within 254 characters. Its domain needs a dot
- * and a top-level name of two letters or more, so `sam@intranet` is not one.
- */
-const isEmail = Schema.is(
-  Schema.String.check(
-    Schema.isMaxLength(254),
-    Schema.isPattern(
-      /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
-    )
-  )
-);
 const normalized = (email: string) => email.trim().toLowerCase();
 
 /**
@@ -428,7 +415,7 @@ export const make = Effect.gen(function* () {
     readonly password: Redacted.Redacted<string>;
   }) {
     const email = normalized(account.email);
-    if (!isEmail(email)) return yield* new InvalidEmail({ email });
+    if (!isAccountEmail(email)) return yield* new InvalidEmail({ email });
     const password = Redacted.value(account.password);
     if (!fitsLength(password)) return yield* new InvalidPasswordLength(passwordLength);
     const hash = yield* Effect.promise(() => context.password.hash(password));
@@ -475,7 +462,7 @@ export const make = Effect.gen(function* () {
   ) {
     const plain = Redacted.value(password);
     // Neither could be an account's: answered as a wrong password, with nothing checked.
-    if (!isEmail(email) || !fitsLength(plain)) return yield* new SignInRefused();
+    if (!isAccountEmail(email) || !fitsLength(plain)) return yield* new SignInRefused();
     // A session better-auth makes is always settled, even if the request goes away meanwhile.
     const { signedIn, person } = yield* Effect.uninterruptible(
       Effect.gen(function* () {

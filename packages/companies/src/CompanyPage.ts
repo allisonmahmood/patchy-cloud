@@ -2,6 +2,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as UrlParams from "effect/http/UrlParams";
@@ -16,14 +17,18 @@ import {
   card,
   choiceGroup,
   type Column,
+  copyLine,
+  copyScriptPath,
   dateLabel,
   dialog,
   emptyState,
   escapeAttribute,
   escapeHtml,
+  facts,
   field,
   idFor,
   indexPage,
+  input,
   linkButton,
   menu,
   type MenuItem,
@@ -47,6 +52,7 @@ import { registry } from "@patchy/limits/registry";
 import { withReportedCommit } from "@patchy/sql";
 import * as Companies from "./Companies.js";
 import * as Invitations from "./Invitations.js";
+import * as InviteLinks from "./InviteLinks.js";
 import * as Users from "./Users.js";
 
 interface Viewer {
@@ -56,7 +62,8 @@ interface Viewer {
 }
 /**
  * `view` reads People and `view-agent-access` reads Agent access; the rest are admins' own: their
- * forms, and `view-guest-removal`, the confirmation before `remove-guest`.
+ * forms, `view-guest-removal`, the confirmation before `remove-guest`, and, where invitations are
+ * links (`InviteLinks`), `view-new-link`, the confirmation before `new-link`.
  */
 export type Action =
   | { readonly kind: "view" }
@@ -64,7 +71,14 @@ export type Action =
   | { readonly kind: "invite" }
   | { readonly kind: "agent-access" }
   | {
-      readonly kind: "revoke" | "resend" | "role" | "view-guest-removal" | "remove-guest";
+      readonly kind:
+        | "revoke"
+        | "resend"
+        | "role"
+        | "view-guest-removal"
+        | "remove-guest"
+        | "view-new-link"
+        | "new-link";
       readonly id: string;
     };
 
@@ -179,6 +193,10 @@ interface View {
   readonly draft?: Draft;
   /** The guest an admin is about to remove, confirmed in a dialog over Guests. */
   readonly removing?: Guest;
+  /** The pending invite an admin is about to make a new link for, confirmed in a dialog. */
+  readonly renewing?: Companies.Invite;
+  /** The link an invite form just made, shown this once in a dialog over the list. */
+  readonly made?: InviteLinks.Made;
 }
 
 const inviteBatch = registry["invites.batch"].default;
@@ -265,15 +283,27 @@ const patchLink = (viewer: Viewer, patch: GuestPatch) => {
   return `<a href="${escapeAttribute(href)}">${title}</a>`;
 };
 
-/** People narrowed to `show` and `query`; `invite` opens Invite people over it. */
-const peopleHref = (show: Show, query: string, invite = false) => {
+/** The query keeping a list narrowed to `show` and `query`, with `extra` after it. */
+const filterQuery = (show: Show, query: string, extra: Record<string, string> = {}) => {
   const params = new URLSearchParams();
   if (show !== "all") params.set("show", show);
   if (query) params.set("q", query);
-  if (invite) params.set("invite", "1");
+  for (const [name, value] of Object.entries(extra)) params.set(name, value);
   const search = params.toString();
-  return search ? `/settings/people?${search}` : "/settings/people";
+  return search ? `?${search}` : "";
 };
+
+/** People narrowed to `show` and `query`; `invite` opens Invite people over it. */
+const peopleHref = (show: Show, query: string, invite = false) =>
+  `/settings/people${filterQuery(show, query, invite ? { invite: "1" } : {})}`;
+
+/** A pending invite's New link confirmation, over People narrowed to `filter`. */
+const newLinkHref = (inviteId: string, filter: Filter) =>
+  `/settings/people/invites/${encodeURIComponent(inviteId)}/link${filterQuery(filter.show, filter.query)}`;
+
+/** The hidden fields carrying `filter` through a form, so its answer draws the same list. */
+const filterFields = (filter: Filter) =>
+  `<input type="hidden" name="show" value="${filter.show}"><input type="hidden" name="q" value="${escapeAttribute(filter.query)}">`;
 
 /** A filter as a GET or the invite form gives it: an unknown `show` is All, `q` trimmed and cut. */
 const filterOf = (show: string | null | undefined, query: string | null | undefined): Filter => ({
@@ -331,6 +361,26 @@ const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
   return { title: "Agent access", ...page, ...(refused ? { status: refused.status } : {}) };
 });
 
+/** The role choice an invite form carries, Member unless the draft chose otherwise. */
+const roleChoice = (draft: Draft | undefined, hint?: string) =>
+  choiceGroup({
+    id: "invite-role",
+    legend: "Role",
+    ...(hint === undefined ? {} : { hint }),
+    choices: (aria) =>
+      Users.Role.literals
+        .map((role) =>
+          radio({
+            name: "role",
+            value: role,
+            label: roleLabel(role),
+            checked: (draft?.role ?? "member") === role,
+            aria
+          })
+        )
+        .join("")
+  });
+
 /**
  * Invite people, over People narrowed by `filter`, which the form carries so a refusal draws the
  * same list behind it: the emails, the role, and Send invites. A refusal draws it again with what
@@ -343,10 +393,7 @@ const inviteDialog = (draft: Draft | undefined, filter: Filter) =>
     title: "Invite people",
     size: "lg",
     closeHref: peopleHref(filter.show, filter.query),
-    form: {
-      action: "/settings/people/invites",
-      fields: `<input type="hidden" name="show" value="${filter.show}"><input type="hidden" name="q" value="${escapeAttribute(filter.query)}">`
-    },
+    form: { action: "/settings/people/invites", fields: filterFields(filter) },
     body: `${field({
       id: "invite-email",
       label: "Emails",
@@ -360,25 +407,79 @@ const inviteDialog = (draft: Draft | undefined, filter: Filter) =>
           autofocus: draft?.outcome === undefined,
           ...(draft === undefined ? {} : { value: draft.text })
         })
-    })}${choiceGroup({
-      id: "invite-role",
-      legend: "Role",
-      hint: "Admins also invite people and change settings.",
-      choices: (aria) =>
-        Users.Role.literals
-          .map((role) =>
-            radio({
-              name: "role",
-              value: role,
-              label: roleLabel(role),
-              checked: (draft?.role ?? "member") === role,
-              aria
-            })
-          )
-          .join("")
-    })}${noticeHtml(draft?.outcome)}`,
+    })}${roleChoice(draft, "Admins also invite people and change settings.")}${noticeHtml(draft?.outcome)}`,
     foot: `<span class="meta dialog-foot-start">Invites expire after ${lifetimeDays} days</span>${linkButton("Cancel", peopleHref(filter.show, filter.query), { kind: "quiet" })}${button("Send invites", { kind: "primary" })}`
   });
+
+/**
+ * Create invite link, where invitations are links (`InviteLinks`): one email and the role, over
+ * People narrowed by `filter`. A refusal draws it again with what was typed, its problem under the
+ * field, which takes the focus, or its outcome above the buttons, which does. A refusal stands at
+ * the dialog's own address, so a reload opens it afresh.
+ */
+const linkDialog = (draft: Draft | undefined, filter: Filter) =>
+  dialog({
+    id: "invite",
+    title: "Create invite link",
+    closeHref: peopleHref(filter.show, filter.query),
+    address: peopleHref(filter.show, filter.query, true),
+    form: { action: "/settings/people/invites", fields: filterFields(filter) },
+    body: `${field({
+      id: "invite-email",
+      label: "Email",
+      ...(draft?.problem === undefined ? {} : { error: draft.problem }),
+      control: (aria) =>
+        input(aria, {
+          name: "email",
+          type: "email",
+          required: true,
+          autocomplete: "off",
+          exact: true,
+          autofocus: draft?.outcome === undefined,
+          ...(draft === undefined ? {} : { value: draft.text })
+        })
+    })}${roleChoice(draft)}${noticeHtml(draft?.outcome)}`,
+    foot: `${linkButton("Cancel", peopleHref(filter.show, filter.query), { kind: "quiet" })}${button("Create invite link", { kind: "primary", pendingLabel: "Creating…" })}`
+  });
+
+/**
+ * The link an invite form just made, shown this once: selectable whole, with a Copy button where
+ * the browser lets the page copy, and who it lets in, for how long. It stands at the list under
+ * it, so a reload shows People with the invite and never the link again.
+ */
+const madeDialog = ({ invite, link }: InviteLinks.Made, filter: Filter) => {
+  const close = peopleHref(filter.show, filter.query);
+  return dialog({
+    id: "invite-link",
+    title: `Invite link for ${invite.email}`,
+    closeHref: close,
+    address: close,
+    body: `${copyLine(Redacted.value(link), "Invite link", "the invite link")}${facts([
+      ["Joins as", escapeHtml(roleLabel(invite.role))],
+      ["Works", `Once, until ${time(invite.expiresAt)}`]
+    ])}<script defer src="${copyScriptPath}"></script>`,
+    foot: linkButton("Done", close, { kind: "primary", autofocus: true })
+  });
+};
+
+/**
+ * New link for a pending invite, confirmed over People narrowed by `filter`: it says the earlier
+ * link stops working. The form carries the expiry it showed, so a repeat of it makes no other.
+ */
+const newLinkDialog = (invite: Companies.Invite, filter: Filter) => {
+  const close = peopleHref(filter.show, filter.query);
+  return dialog({
+    id: "new-link",
+    title: `New link for ${invite.email}?`,
+    closeHref: close,
+    form: {
+      action: `/settings/people/invites/${encodeURIComponent(invite.id)}/link`,
+      fields: `${filterFields(filter)}<input type="hidden" name="expires" value="${invite.expiresAt.getTime()}">`
+    },
+    body: '<p class="prose">The earlier link stops working.</p>',
+    foot: `${linkButton("Cancel", close, { kind: "quiet", autofocus: true })}${button("Make new link", { kind: "primary", pendingLabel: "Making…" })}`
+  });
+};
 
 /** Removing a guest from every patch here, confirmed over Guests, naming each patch they lose. */
 const guestRemoval = (viewer: Viewer, guest: Guest) => {
@@ -407,6 +508,8 @@ const guestRemoval = (viewer: Viewer, guest: Guest) => {
  * narrowed by a segmented filter and a search. Admins invite from the header and manage each row
  * from its menu; members read the same list. Where the instance holds one company
  * (`Companies.holdsManyCompanies`), the header names it and there are no guests, nor their filter.
+ * Where invitations are links (`InviteLinks`), nothing says an email was or will be sent: the
+ * header makes a link, a pending invite's menu makes a new one, and no invite is ever unsent.
  */
 const render = Effect.fn("CompanyPage.render")(function* (
   viewer: Viewer,
@@ -425,6 +528,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
       ? undefined
       : yield* ownedPatches({ companyId: viewer.company.id, userId: viewer.user.id });
   const now = yield* Clock.currentTimeMillis;
+  const links = Option.isSome(yield* Effect.serviceOption(InviteLinks.InviteLinks));
   const admin = viewer.role === "admin";
   const filtered = view.filter ?? { show: "all", query: "" };
   const { query } = filtered;
@@ -436,12 +540,13 @@ const render = Effect.fn("CompanyPage.render")(function* (
   const deactivated = users.filter((user) => user.deactivatedAt !== null).sort(byName);
   const admins = active.filter((user) => user.role === "admin");
   const names = new Map(users.map((user) => [user.id, displayName(user)]));
+  // A link is made with its invite, so a link's invite is never unsent.
   const inviteState = (invite: Companies.Invite) =>
     invite.expiresAt.getTime() <= now
       ? "expired"
-      : invite.clerkInvitationId === null
-        ? "unsent"
-        : "waiting";
+      : links || invite.clerkInvitationId !== null
+        ? "waiting"
+        : "unsent";
   // Invitations that need an admin come first: their email never went out, or they ran out.
   const openInvites = [...invites].sort(
     (a, b) => Number(inviteState(a) === "waiting") - Number(inviteState(b) === "waiting")
@@ -466,6 +571,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
     deactivated: people(deactivated)
   };
   const needle = query.toLowerCase();
+  const inviteLabel = links ? "Create invite link…" : "Invite people…";
   const searched = (entry: Entry) => {
     switch (entry.kind) {
       case "invite":
@@ -567,6 +673,9 @@ const render = Effect.fn("CompanyPage.render")(function* (
           : badge("Invited");
     // Resend hands back the expiry it showed, so a second press of the same form sends nothing.
     const shown = `<input type="hidden" name="expires" value="${invite.expiresAt.getTime()}">`;
+    const deliver: MenuItem = links
+      ? { kind: "link", label: "New link…", href: newLinkHref(invite.id, { show, query }) }
+      : { kind: "post", label: "Resend", action: `${path}/resend`, fields: shown };
     return [
       personCell({
         mark: avatar(invite.id, invite.email, "waiting"),
@@ -584,7 +693,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
               id: idFor("invite", invite.id),
               label: invite.email,
               items: [
-                { kind: "post", label: "Resend", action: `${path}/resend`, fields: shown },
+                deliver,
                 { kind: "rule" },
                 { kind: "post", label: "Revoke", action: `${path}/revoke`, danger: true }
               ]
@@ -665,7 +774,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
             title: "No open invitations",
             ...(admin
               ? {
-                  action: linkButton("Invite people…", peopleHref(show, "", true), { size: "sm" })
+                  action: linkButton(inviteLabel, peopleHref(show, "", true), { size: "sm" })
                 }
               : {})
           }
@@ -701,9 +810,13 @@ const render = Effect.fn("CompanyPage.render")(function* (
   const overlay =
     view.removing !== undefined
       ? guestRemoval(viewer, view.removing)
-      : admin && (view.inviting === true || draft !== undefined)
-        ? inviteDialog(draft, { show, query })
-        : undefined;
+      : view.made !== undefined
+        ? madeDialog(view.made, { show, query })
+        : view.renewing !== undefined
+          ? newLinkDialog(view.renewing, { show, query })
+          : admin && (view.inviting === true || draft !== undefined)
+            ? (links ? linkDialog : inviteDialog)(draft, { show, query })
+            : undefined;
   const status =
     view.notice?.status ?? draft?.outcome?.status ?? (draft?.problem ? 422 : undefined);
   return {
@@ -720,7 +833,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
       ],
       ...(admin
         ? {
-            actions: linkButton("Invite people…", peopleHref(show, query, true), {
+            actions: linkButton(inviteLabel, peopleHref(show, query, true), {
               kind: "primary",
               icon: "plus"
             })
@@ -744,6 +857,91 @@ const done = (receipt: string, redirect = "/settings/people"): Page => ({
   body: "",
   redirect,
   receipt
+});
+
+/**
+ * Create invite link's answer, where invitations are links: the link, shown once in a dialog over
+ * the list the form came from, or the form again with why not under its field. A reload of
+ * either loads its dialog's address; a repeat of the form, such as a reload without script,
+ * finds the address invited and makes nothing, so the link it showed keeps working.
+ */
+const createLink = Effect.fn("CompanyPage.createLink")(function* (
+  viewer: Viewer,
+  links: InviteLinks.InviteLinks["Service"],
+  form: { readonly text: string; readonly role: Users.Role; readonly filter: Filter }
+) {
+  const { text, role, filter } = form;
+  const email = text.trim().toLowerCase();
+  const analytics = yield* Analytics.Analytics;
+  const outcome = yield* links
+    .create({ email, role, companyId: viewer.company.id, invitedBy: viewer.user.id })
+    .pipe(
+      Effect.tap(({ invite }) =>
+        analytics.track({
+          name: "invite.sent",
+          principalId: viewer.user.id,
+          companyId: viewer.company.id,
+          properties: { inviteId: invite.id, role: invite.role, emailed: false }
+        })
+      ),
+      Effect.map((made) => ({ made })),
+      Effect.catchTags({
+        InvalidEmail: (refused) => Effect.succeed({ problem: refused.message }),
+        AlreadyInCompany: () =>
+          Effect.succeed({ problem: `${email} is already in ${viewer.company.name}.` }),
+        AlreadyInvited: () =>
+          Effect.succeed({
+            problem: `${email} already has an invite. Make a new link from the list instead.`
+          })
+      })
+    );
+  return yield* "made" in outcome
+    ? render(viewer, { filter, made: outcome.made })
+    : render(viewer, { filter, draft: { text, role, problem: outcome.problem } });
+});
+
+/**
+ * New link's answer: the new link, shown once in a dialog over the list the confirmation came
+ * from, where a reload loads that list. A repeat of the confirmation, such as a reload without
+ * script, finds the expiry it showed moved, makes nothing and says a new link was made, so that
+ * one keeps working.
+ * A form without the expiry it showed makes nothing either: there is nothing to compare.
+ */
+const renewLink = Effect.fn("CompanyPage.renewLink")(function* (
+  viewer: Viewer,
+  links: InviteLinks.InviteLinks["Service"],
+  inviteId: string
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const form = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
+  const sent = (name: string) => Option.getOrUndefined(UrlParams.getFirst(form, name));
+  const filter = filterOf(sent("show"), sent("q"));
+  const expires = sent("expires") ?? "";
+  const shownExpiry = /^\d{1,15}$/.test(expires) ? Number(expires) : undefined;
+  if (shownExpiry === undefined)
+    return yield* render(viewer, {
+      filter,
+      notice: { message: "Choose New link from the list again.", status: 400 }
+    });
+  const analytics = yield* Analytics.Analytics;
+  const renewed = yield* links.renew({ companyId: viewer.company.id, inviteId, shownExpiry }).pipe(
+    Effect.tap((renewed) =>
+      renewed.repeated
+        ? Effect.void
+        : analytics.track({
+            name: "invite.resent",
+            principalId: viewer.user.id,
+            companyId: viewer.company.id,
+            properties: { inviteId: renewed.invite.id, emailed: false }
+          })
+    )
+  );
+  if (renewed.repeated)
+    return done(
+      `A new link was already made for ${renewed.invite.email}`,
+      peopleHref(filter.show, filter.query)
+    );
+  return yield* render(viewer, { filter, made: renewed });
 });
 
 /** Turns agent access on or off; a refusal re-renders Agent access, which the form sat on. */
@@ -826,6 +1024,10 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
             outcome: { message: "Choose Member or Admin.", status: 422 }
           }
         });
+      // Where invitations are links, the form makes one link for one address.
+      const links = yield* Effect.serviceOption(InviteLinks.InviteLinks);
+      if (Option.isSome(links))
+        return yield* createLink(viewer, links.value, { text, role, filter });
       const list = addresses(text);
       const invalid = list.filter((entry) => !isEmail(entry));
       const problem =
@@ -957,6 +1159,19 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
           502
         );
       return done(`Sent a new invite to ${result.invite.email}`);
+    }
+    if (act.kind === "view-new-link" || act.kind === "new-link") {
+      // Only where invitations are links, which are the only invitations with one.
+      const links = yield* Effect.serviceOption(InviteLinks.InviteLinks);
+      if (Option.isNone(links)) return yield* new Companies.InviteUnavailable({ inviteId: act.id });
+      if (act.kind === "new-link") return yield* renewLink(viewer, links.value, act.id);
+      const params = new URL(request.url, "http://company.invalid").searchParams;
+      const filter = filterOf(params.get("show"), params.get("q"));
+      const invite = (yield* (yield* Companies.Companies).listInvites(viewer.company.id)).find(
+        ({ id }) => id === act.id
+      );
+      if (invite === undefined) return yield* new Companies.InviteUnavailable({ inviteId: act.id });
+      return yield* render(viewer, { filter, renewing: invite });
     }
     if (act.kind === "view-guest-removal" || act.kind === "remove-guest") {
       const guests = yield* Guests;

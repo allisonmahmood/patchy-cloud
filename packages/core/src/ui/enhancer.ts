@@ -14,6 +14,10 @@ export const uiScriptTag = `<script defer src="${uiScriptPath}"></script>`;
  *   nor Back revisits it, and Back from one goes there too, whether the browser gave the redrawn
  *   dialog a history entry of its own or not; loaded any other way, it goes to its own page. A dialog without `data-close`, such as the Final step, closes only by its
  *   own actions. Without script it is a page and its close link does the same.
+ * - **A dialog's address**: a form's answer whose dialog names a `data-address` moves to it, so a
+ *   reload, Forward or a copied address loads that page. Without one, recording the dialog's
+ *   place in history makes the browser drop the posted form from the entry, and a reload asks
+ *   the form's action for a page.
  * - **Focus return**: closing a dialog puts focus back on the link that opened it, or on the
  *   button of the menu that link sits in.
  * - **Show** for a secret field reveals its button and toggles the mask.
@@ -166,6 +170,9 @@ export const uiScript = `(() => {
   const CHAIN = "patchy:dialog";
   const dialog = document.querySelector("[data-dialog]");
   if (!(dialog instanceof HTMLElement)) return write(CHAIN, null);
+  // A form's answer that names where it stands moves there, off the form's action, before
+  // anything below reads the address.
+  if (dialog.dataset.address !== undefined) history.replaceState(history.state, "", dialog.dataset.address);
   if (!dialog.contains(document.activeElement))
     (dialog.querySelector("[autofocus]") ??
       dialog.querySelector(".dialog-body :is(input:not([type=hidden]), select, textarea, button, a[href]):not(:disabled)") ??
