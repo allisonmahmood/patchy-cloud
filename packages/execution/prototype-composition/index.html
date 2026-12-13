@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Prototype · Patches calling patches</title>
+  <style>
+    body {
+      font: 16px/1.5 system-ui;
+      color: #172b28;
+      background: #f5f7f4;
+      max-width: 960px;
+      margin: 40px auto;
+      padding: 0 24px;
+    }
+    section {
+      background: white;
+      padding: 24px;
+      border: 1px solid #ccd7d0;
+      border-radius: 10px;
+      margin: 20px 0;
+    }
+    h1,
+    h2 {
+      line-height: 1.2;
+    }
+    label {
+      display: inline-block;
+      margin: 8px 18px 8px 0;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      padding: 8px;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 3px solid #308264;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 13px;
+    }
+    output {
+      font-size: 24px;
+      display: block;
+      margin-top: 18px;
+    }
+    .tag {
+      color: #316b54;
+    }
+    textarea {
+      width: 95%;
+      min-height: 60px;
+      font: inherit;
+    }
+    summary {
+      cursor: pointer;
+    }
+  </style>
+  <p class="tag">Throwaway prototype · #1689 · synthetic data</p>
+  <h1>One patch uses another patch’s answer</h1>
+  <p>
+    Can Orders ask an independently running Shipping patch for a quote and use its result, without
+    opening Shipping? Both handlers run in separate real workerd processes. Local controls simulate
+    source access and publishing; this is not the production permission system.
+  </p>
+  <section>
+    <h2>Orders · caller</h2>
+    <form id="order">
+      <label
+        >Destination
+        <select id="zone">
+          <option value="local">Local</option>
+          <option value="national">National</option>
+        </select></label
+      ><label>Items · $25 each <input id="items" type="number" value="2" min="0" max="100" /></label
+      ><button>Calculate total</button>
+    </form>
+    <output id="result" aria-live="polite">Ready for a quote</output>
+    <pre id="answer"></pre>
+    <label
+      >Order notes · stay here through updates and failures<textarea
+        placeholder="Try typing here, then update the source"
+      ></textarea>
+    </label>
+  </section>
+  <section>
+    <h2>Shipping · independent source</h2>
+    <p>
+      The source owns its rates and calculation. The caller has only a stable patch id and one
+      exposed function: <code>shipping.quote</code>.
+    </p>
+    <label
+      >Served version
+      <select id="version">
+        <option value="1">v1 · local $4 + $0.75/item</option>
+        <option value="2">v2 · local $6 + $0.75/item</option>
+      </select></label
+    >
+    <label><input type="checkbox" id="callsEnabled" checked /> Calls enabled</label
+    ><label><input type="checkbox" id="sourceAccess" checked /> Reader can use source</label
+    ><label><input type="checkbox" id="exposed" checked /> Quote exposed</label>
+  </section>
+  <section>
+    <h2>Try it</h2>
+    <ol>
+      <li>Calculate for two local items: $55.50, including a real source quote of $5.50.</li>
+      <li>Switch to v2 and calculate: $57.50. Your notes and caller stay in place.</li>
+      <li>
+        Turn calls off, remove reader access, or unexpose the function. Calculate again: only the
+        quote operation fails. Restore the control and retry.
+      </li>
+      <li>
+        Use zero items to make the source handler fail. Restore two, then switch to v1 to try
+        rollback.
+      </li>
+    </ol>
+  </section>
+  <details open>
+    <summary>Full runtime state and latest call trace</summary>
+    <pre id="state"></pre>
+  </details>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const show = (state) => ($("state").textContent = JSON.stringify(state, null, 2));
+    fetch("/state")
+      .then((r) => r.json())
+      .then(show);
+    for (const key of ["version", "callsEnabled", "sourceAccess", "exposed"])
+      $(key).onchange = async () => {
+        const value = key === "version" ? Number($(key).value) : $(key).checked;
+        show(
+          await (
+            await fetch("/controls", { method: "POST", body: JSON.stringify({ [key]: value }) })
+          ).json()
+        );
+      };
+    $("order").onsubmit = async (e) => {
+      e.preventDefault();
+      const button = e.submitter;
+      button.disabled = true;
+      $("result").textContent = "Calculating…";
+      try {
+        const data = await (
+          await fetch("/order", {
+            method: "POST",
+            body: JSON.stringify({ zone: $("zone").value, items: Number($("items").value) })
+          })
+        ).json();
+        const value = data.reply.value;
+        $("result").textContent =
+          value?.total !== undefined
+            ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(
+                value.total / 100
+              )
+            : "Quote unavailable · " +
+              (value?.dependency?.code || data.reply.code || "execution failed");
+        $("answer").textContent = JSON.stringify(data.reply, null, 2);
+        show(data.state);
+      } finally {
+        button.disabled = false;
+      }
+    };
+  </script>
+</html>
