@@ -32,6 +32,7 @@ const session = (offers: boolean) =>
     clerk: undefined,
     signInUrl: (path) => path,
     waitlistUrl: undefined,
+    changePasswordPath: undefined,
     authenticate: () => Effect.die("unused"),
     isActive: () => Effect.succeed(true),
     revoke: () => Effect.void,

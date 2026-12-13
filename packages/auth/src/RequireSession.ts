@@ -32,6 +32,8 @@ export class Viewer extends Context.Service<
     readonly tellPatchy: boolean;
     /** What's new as their pages show it, as `WhatsNewShown` answers for everyone alike. */
     readonly whatsNew: ReadonlyArray<WhatsNew.Shown>;
+    /** Where they change their own password, as the session answers for everyone alike. */
+    readonly changePasswordPath?: string | undefined;
     /** Their pinned patches, for the sidebar; absent where no page is drawn, as under `withoutPins`. */
     readonly pins?: ReadonlyArray<PinnedPatch>;
     /** What their last form did, shown once on this page; see `Receipt`. */
@@ -232,7 +234,11 @@ export const resolveViewer = Effect.gen(function* () {
     whatsNewSeen: user.whatsNewSeen,
     singleKeyShortcuts: user.singleKeyShortcuts,
     tellPatchy: yield* TellPatchy,
-    whatsNew: yield* WhatsNewShown
+    whatsNew: yield* WhatsNewShown,
+    // Only where the session holds passwords, so everywhere else the viewer is as it was.
+    ...(session.changePasswordPath === undefined
+      ? {}
+      : { changePasswordPath: session.changePasswordPath })
   });
 });
 

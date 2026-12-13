@@ -63,6 +63,7 @@ import {
   secretInput
 } from "@patchy/core";
 import { DeploymentConfig, Limits } from "@patchy/limits";
+import * as FirstRun from "./FirstRun.js";
 import * as SetupPage from "./SetupPage.js";
 
 /** The cookie a link's token is exchanged for, and how long it lasts: time to fill in the form. */
@@ -307,7 +308,7 @@ export const make = Effect.gen(function* () {
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const params = new URL(request.url, "http://invite.invalid").searchParams;
+    const params = FirstRun.queryOf(request.url);
     const token = params.get("token");
     if (token !== null)
       return yield* exchange(token, addressOf(request)).pipe(

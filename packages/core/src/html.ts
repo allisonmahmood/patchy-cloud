@@ -64,6 +64,8 @@ export interface AppShell {
     readonly singleKeyShortcuts: boolean;
     /** Whether the sidebar's foot offers Tell Patchy, which reaches Patchy's team. */
     readonly tellPatchy: boolean;
+    /** Where they change their own password, where the instance holds it: the account menu offers it. */
+    readonly changePasswordPath?: string | undefined;
     readonly pins?: ReadonlyArray<PinnedPatch>;
     /** One line naming what their last form did, shown once at the top of the page it lands on. */
     readonly receipt?: string | undefined;
@@ -198,10 +200,10 @@ const tellPatchy = () =>
   `<div id="${tellPatchyPanel}" class="menu app-foot-menu app-tell-patchy" popover role="dialog" aria-labelledby="tell-patchy-heading"><p class="menu-head"><strong id="tell-patchy-heading">Tell Patchy</strong></p><div class="app-tell-body">${tellPatchyForm()}<div class="app-tell-answer" data-tell="answer" tabindex="-1" hidden></div><div data-tell="unsure" aria-live="assertive"></div><template data-tell="unsure-note">${notice({ tone: "warning", title: "Patchy couldn’t confirm that", body: '<p>It may have gone through. Check <a href="/feedback">What you sent</a> before you try again.</p>' })}</template></div><hr class="menu-rule"><a class="menu-item" href="/feedback">What you sent${icon("chevronRight")}</a></div><script defer src="${tellPatchyScriptPath}"></script>`;
 
 /**
- * The signed-in person: their name opens a menu with who they are, Your agents, the single-key
- * shortcut switch and Sign out. The switch is a form, so it needs no script. It posts the value it
- * switches to, never a flip, to `POST /api/me/shortcuts`, which brings the person back here with a
- * receipt.
+ * The signed-in person: their name opens a menu with who they are, Your agents, Change password
+ * where the instance holds their password, the single-key shortcut switch and Sign out. The switch
+ * is a form, so it needs no script. It posts the value it switches to, never a flip, to
+ * `POST /api/me/shortcuts`, which brings the person back here with a receipt.
  */
 function account(viewer: AppShell["viewer"]): string {
   const { user, singleKeyShortcuts: on } = viewer;
@@ -209,8 +211,12 @@ function account(viewer: AppShell["viewer"]): string {
     viewer.page === undefined
       ? ""
       : `<input type="hidden" name="return" value="${escapeAttribute(viewer.page)}">`;
+  const password =
+    viewer.changePasswordPath === undefined
+      ? ""
+      : `<a class="menu-item" href="${escapeAttribute(viewer.changePasswordPath)}">${icon("lock")}Change password</a>`;
   const shortcuts = `<form method="post" action="/api/me/shortcuts"><input type="hidden" name="value" value="${on ? "off" : "on"}">${back}<button class="menu-item" type="submit" role="switch" aria-checked="${on}">${icon("keyboard")}Single-key shortcuts<span class="switch" aria-hidden="true"></span></button></form>`;
-  return `<button type="button" class="app-place app-account" popovertarget="account-menu">${avatar(user.email, user.name)}<span class="app-account-name">${escapeHtml(user.name)}</span>${icon("chevronUpDown")}</button><div class="menu app-foot-menu app-account-menu" id="account-menu" popover aria-label="Account"><p class="menu-head"><strong>${escapeHtml(user.name)}</strong>${escapeHtml(user.email)}</p><hr class="menu-rule"><a class="menu-item" href="/agents">${icon("bot")}Your agents</a>${shortcuts}<hr class="menu-rule"><form method="post" action="/logout"><button class="menu-item" type="submit">${icon("logout")}Sign out</button></form></div>`;
+  return `<button type="button" class="app-place app-account" popovertarget="account-menu">${avatar(user.email, user.name)}<span class="app-account-name">${escapeHtml(user.name)}</span>${icon("chevronUpDown")}</button><div class="menu app-foot-menu app-account-menu" id="account-menu" popover aria-label="Account"><p class="menu-head"><strong>${escapeHtml(user.name)}</strong>${escapeHtml(user.email)}</p><hr class="menu-rule"><a class="menu-item" href="/agents">${icon("bot")}Your agents</a>${password}${shortcuts}<hr class="menu-rule"><form method="post" action="/logout"><button class="menu-item" type="submit">${icon("logout")}Sign out</button></form></div>`;
 }
 
 /** The icon each of the sidebar's places wears. */
