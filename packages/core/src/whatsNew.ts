@@ -60,6 +60,16 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 53,
+    date: "2026-12-13",
+    through: "3f281f81af9447d12acc2a3a82ba0f0475acac01",
+    changes: [],
+    behindTheScenes: [
+      "Patchy can sign the desktop app in through your own browser and give its window a sign-in of its own, ready for the app's next build."
+    ],
+    patchChanges: []
+  },
+  {
     id: 52,
     date: "2026-12-12",
     through: "f4756edfcfc0b7c54b249f26c96e92dfaef1a7c5",
