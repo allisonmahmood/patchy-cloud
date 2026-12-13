@@ -49,6 +49,9 @@ services:
       # it. PATCHY_TELEMETRY=off or DO_NOT_TRACK=1, in .env or the shell, turns that off.
       PATCHY_TELEMETRY:
       DO_NOT_TRACK:
+      # What people and their agents send to Patchy's team, with Tell Patchy, patchy request,
+      # patchy feedback or tell_patchy, goes to Patchy's team. PATCHY_FEEDBACK=off turns that off.
+      PATCHY_FEEDBACK:
     ports:
       - "${PATCHY_BIND_ADDRESS:-127.0.0.1}:${PATCHY_PORT:-8470}:3000"
     volumes:

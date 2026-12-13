@@ -1,6 +1,6 @@
 /**
  * Patchy's receiver, as a self-hosted instance reaches it: Patchy's analytics (PostHog), at the
- * address and with the project key the self-hosted image was built with
+ * address and with the project key configured at runtime
  * (`scripts/build-server-image.mjs --target self-hosted`). Nothing else connects a self-hosted
  * instance to Patchy, so what it tells Patchy goes here: the daily heartbeat, and what people
  * send to Patchy's team.
@@ -60,7 +60,7 @@ export interface Event {
   readonly fields: Fields;
 }
 
-/** The project key the image was built with. Unset, nothing is ever sent. */
+/** The project key configured at runtime. Unset, nothing is ever sent. */
 export const key = Config.Redacted("PATCHY_RECEIVER_KEY");
 
 /** The key the instance has, if any: one set to nothing but spaces is no key. */
@@ -89,7 +89,7 @@ const Address = Schema.String.check(
 );
 
 /**
- * Where the receiver answers: PostHog's US cloud unless the image was built with another. It is the
+ * Where the receiver answers: PostHog's US cloud unless another is configured. It is the
  * address as its parsed URL gives it, origin and path with no trailing slash, so `send` and Patchy
  * Cloud's reporting client under `full` build their paths on the same base.
  */

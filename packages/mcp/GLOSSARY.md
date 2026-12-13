@@ -5,7 +5,7 @@ How a person's own agent uses their company's patches: one door, its fixed tools
 ## Language
 
 **Patchy MCP**:
-The one MCP server an instance offers at `/mcp`, through which worker agents find, read and change their company's patches as their person. Everyone on an instance connects to the same door with the same tools, so a new patch needs no new connection: four patch tools on every instance, and `tell_patchy` where the deployment reaches Patchy's team.
+The one MCP server an instance offers at `/mcp`, through which worker agents find, read and change their company's patches as their person. Everyone on an instance connects to the same door with the same tools, so a new patch needs no new connection: four patch tools on every instance, and `tell_patchy` where the deployment reaches Patchy's team, whose answer on a self-hosted instance says whether the team was confirmed to have what was sent.
 _Avoid_: a patch's MCP server (a patch has none), connector (a client's word for its side), per-patch server
 
 **Worker agent**:

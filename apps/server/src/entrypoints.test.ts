@@ -177,6 +177,9 @@ it.effect(
       expect(output).toContain(
         "Telemetry is on: once a day this instance tells Patchy its release and how much it is used, never who uses it. Set PATCHY_TELEMETRY=off or DO_NOT_TRACK=1 to turn it off."
       );
+      expect(output).toContain(
+        "Requests and feedback are on: what people and their agents send to Patchy goes to Patchy's team. Set PATCHY_FEEDBACK=off to turn them off."
+      );
       expect(receiver.received).toHaveLength(1);
       expect(receiver.received[0]).toMatchObject({
         path: "/i/v1/analytics/events",
