@@ -1,0 +1,32 @@
+{
+  "manifestVersion": 1,
+  "release": "0.51.0",
+  "name": "personal-brain-prototype",
+  "description": "PROTOTYPE: private personal memory for Srikar’s agents. Record scoped lessons, inspect evidence, correct and forget. Invented evidence only until verified.",
+  "tier": 2,
+  "tables": {
+    "memory": {
+      "description": "PROTOTYPE: one private aggregate, including lessons, revisions, evidence and opaque suppression ids. Never shared.",
+      "columns": {
+        "key": {
+          "kind": "text"
+        },
+        "state": {
+          "kind": "json"
+        }
+      },
+      "indexes": {
+        "byKey": {
+          "columns": [
+            "key"
+          ],
+          "unique": true
+        }
+      },
+      "shared": false
+    }
+  },
+  "files": {},
+  "uses": {},
+  "shortcutSetting": 1
+}

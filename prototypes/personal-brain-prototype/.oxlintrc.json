@@ -1,0 +1,38 @@
+{
+  "plugins": [
+    "eslint",
+    "react"
+  ],
+  "categories": {
+    "correctness": "off"
+  },
+  "ignorePatterns": [
+    "patchy/_generated/**",
+    "dist/**"
+  ],
+  "overrides": [
+    {
+      "files": [
+        "src/**",
+        "helpers/**",
+        "server/**",
+        "agent/**"
+      ],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "error",
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(?:react|react-dom|preact)(?:/|$)",
+                "message": "Import Preact with compat semantics from patchy/preact."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
