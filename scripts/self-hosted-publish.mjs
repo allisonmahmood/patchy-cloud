@@ -62,9 +62,12 @@ export const publish = (repo, commit, release, archive) => {
     !config.Env.includes(`PATCHY_DEPLOYMENT_REVISION=${commit}`)
   )
     throw new Error("The image does not match the deployed commit and release.");
+  // The pinned Bun base and our three runtime settings are the entire public environment.
   if (
-    config.Env.some((pair) =>
-      /^(PATCHY_(?!DEPLOYMENT_REVISION=)|CLERK_|AWS_|DATABASE_URL=|POSTGRES_)/.test(pair)
+    config.Env.some(
+      (pair) =>
+        !/^(PATH|BUN_INSTALL_BIN|BUN_RUNTIME_TRANSPILER_CACHE_PATH)=/.test(pair) &&
+        !["NODE_ENV=production", "PORT=3000", `PATCHY_DEPLOYMENT_REVISION=${commit}`].includes(pair)
     )
   )
     throw new Error("Refusing to publish an image with instance settings.");

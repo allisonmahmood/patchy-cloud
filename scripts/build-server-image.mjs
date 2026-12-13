@@ -123,7 +123,19 @@ const metadata = {
   // Only a self-hosted image says so, so a hosted image's record reads as it always has.
   ...(selfHosted ? { target: "self-hosted" } : {})
 };
-const buildEnv = { ...process.env, SOURCE_DATE_EPOCH: String(epoch), TZ: "UTC", LC_ALL: "C" };
+// Self-hosted builds need the toolchain and its caches, never cloud application settings.
+const buildEnv = {
+  ...(selfHosted
+    ? Object.fromEntries(
+        Object.entries(process.env).filter(([key]) =>
+          ["PATH", "HOME", "XDG_CACHE_HOME", "TMPDIR", "PNPM_HOME", "CI"].includes(key)
+        )
+      )
+    : process.env),
+  SOURCE_DATE_EPOCH: String(epoch),
+  TZ: "UTC",
+  LC_ALL: "C"
+};
 // The display font isn't in the repo (docs/OPERATIONS.md › The display font). A production deploy
 // puts it in core's fonts/ before building; elsewhere, as in CI, it is absent and so is the face.
 // Present, it must be the pinned bytes, and pnpm's package files carry it into a hosted image beside
