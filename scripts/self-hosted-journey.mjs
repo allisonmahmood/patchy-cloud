@@ -174,6 +174,7 @@ const composeEnv = {
     "DOCKER_TLS_VERIFY"
   ),
   POSTGRES_PASSWORD: secret(randomBytes(24).toString("hex")),
+  PATCHY_DB_PASSWORD: secret(randomBytes(24).toString("hex")),
   PATCHY_IMAGE: values.image,
   PATCHY_PORT: String(port),
   PATCHY_TELEMETRY: "off",
