@@ -5,11 +5,12 @@
  * patch: a grant outlives its patch going public and back, so a shared patch drops out while it
  * is public.
  *
- * Only a script on a Patchy page asks for it, with the browser's session; it is not part of the
- * agents' API. Anything else, a machine token included, is refused before authentication, and
- * every refusal is JSON the script can act on, never a page or a redirect. Once Clerk has read
- * the session, every answer carries the cookies it set, as a page's does, so a session it
- * refreshed on the way stays refreshed.
+ * Only a script on a Patchy page asks for it, with the browser's session and the viewer the page
+ * was rendered for as its principal (`X-Patchy-Principal`); it is not part of the agents' API.
+ * Anything not from one of this instance's pages (`PageRequests`), a machine token included, is
+ * refused before authentication, and every refusal is JSON the script can act on, never a page or
+ * a redirect. Once Clerk has read the session, every answer carries the cookies it set, as a
+ * page's does, so a session it refreshed on the way stays refreshed.
  */
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -20,7 +21,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { RequireSession, Session, withCookies } from "@patchy/auth";
+import { PageRequests, RequireSession, Session, withCookies } from "@patchy/auth";
 import type { Companies, Users } from "@patchy/companies";
 import { WhatsNew } from "@patchy/core";
 import type { SwitcherList } from "@patchy/core/switcher";
@@ -110,25 +111,23 @@ const answer = Effect.fn("SwitcherList.answer")(
   })
 );
 
-const list = Effect.gen(function* () {
-  const request = yield* HttpServerRequest.HttpServerRequest;
-  // Before authentication, which could start a handshake: only this origin's scripts ask.
-  if (
-    request.headers.authorization !== undefined ||
-    request.headers["sec-fetch-site"] !== "same-origin"
-  )
-    return refuse("access_denied");
-  const session = yield* Session.Session;
-  const result = yield* session.authenticate(
-    new Request(new URL(request.url, session.publicBaseUrl), {
-      method: request.method,
-      headers: request.headers
-    })
-  );
-  // A script can't follow Clerk's handshake: it refreshes the session and asks again.
-  if (result.status === "handshake") return refuse("session_refresh_required");
-  return withCookies(yield* answer(result), result.cookies);
-}).pipe(Effect.catchTags({ SessionError: () => Effect.succeed(refuse("unavailable")) }));
+const list = (pageRequests: (typeof PageRequests.PageRequests)["Service"]) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    // Before authentication, which could start a handshake: only this origin's scripts ask.
+    if (request.headers.authorization !== undefined || !pageRequests.fromOwnPage(request.headers))
+      return refuse("access_denied");
+    const session = yield* Session.Session;
+    const result = yield* session.authenticate(
+      new Request(new URL(request.url, session.publicBaseUrl), {
+        method: request.method,
+        headers: request.headers
+      })
+    );
+    // A script can't follow Clerk's handshake: it refreshes the session and asks again.
+    if (result.status === "handshake") return refuse("session_refresh_required");
+    return withCookies(yield* answer(result), result.cookies);
+  }).pipe(Effect.catchTags({ SessionError: () => Effect.succeed(refuse("unavailable")) }));
 
 export const layer: Layer.Layer<
   never,
@@ -143,4 +142,8 @@ export const layer: Layer.Layer<
       | GuestGrants.GuestGrants
       | SqlClient.SqlClient
     >
-> = HttpRouter.use((router) => router.add("GET", "/switcher.json", list));
+> = HttpRouter.use((router) =>
+  Effect.flatMap(PageRequests.PageRequests, (pageRequests) =>
+    router.add("GET", "/switcher.json", list(pageRequests))
+  )
+);

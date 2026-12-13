@@ -22,6 +22,7 @@ import {
   type FileBody
 } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
+import { PageRequests } from "@patchy/auth";
 import { Cryptography } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
 import { registry, type LimitScope } from "@patchy/limits/registry";
@@ -547,6 +548,7 @@ export const make = (
     const limits = yield* Limits.Limits;
     const settings = yield* config;
     const origin = options.origin;
+    const pageRequests = yield* PageRequests.PageRequests;
     let draining = false;
     const bodyLimit = (op: string) => runtimeBodyLimit(op, settings);
     const widest = runtimeBodyBounds(settings).reduce((largest, next) =>
@@ -623,7 +625,8 @@ export const make = (
             if (request.headers["x-patchy-principal"] === undefined || wire !== input.wire)
               return yield* new InvalidRequest({});
             // A constrained SELECT can invoke functions: integrations require the same
-            // exact Origin as mutations, never a Sec-Fetch-Site fallback.
+            // exact Origin as mutations, never a Sec-Fetch-Site fallback. A GET carries no
+            // Origin from this origin's own pages, so it asks how they show themselves.
             if (
               ((input.op === "server.call" ||
                 input.op === "files.discard" ||
@@ -631,7 +634,7 @@ export const make = (
                 integration ||
                 request.method === "PUT") &&
                 request.headers.origin !== origin) ||
-              (request.method === "GET" && request.headers["sec-fetch-site"] !== "same-origin")
+              (request.method === "GET" && !pageRequests.fromOwnPage(request.headers))
             )
               return yield* new AccessDenied({});
             return wire;

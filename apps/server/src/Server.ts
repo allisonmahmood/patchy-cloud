@@ -44,6 +44,7 @@ import {
   MachineTokens,
   OAuthEndpoints,
   OAuthMetadata,
+  PageRequests,
   RequireSession,
   Session,
   ViewerApi
@@ -638,7 +639,8 @@ const app = Layer.mergeAll(
 /**
  * The server: serving the app, with the pages of whoever signs people in beside its own, sweeping,
  * and closing both with the scope. Its runtime and guest grants are the ones a test drives besides
- * the socket.
+ * the socket. How a request shows it comes from one of its own pages is decided once, from the
+ * deployment and the address, for the runtime and the portal alike.
  */
 export const layer = Layer.mergeAll(
   HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
@@ -655,4 +657,4 @@ export const layer = Layer.mergeAll(
   Layer.effectContext(
     Effect.context<Runtime.Runtime | RuntimeStream.RuntimeStream | GuestGrants.GuestGrants>()
   )
-).pipe(Layer.provide(services));
+).pipe(Layer.provide(services), Layer.provide(PageRequests.layer));
