@@ -32,7 +32,7 @@
  * - Opening the page reads the link without a lock. Setting the password is one transaction: the
  *   person and their link locked, the ticket checked under those locks against the link's hash and
  *   its own end, then the password set and every session the person has ended
- *   (`PasswordSignIn.setPassword`), and the link deleted. Then they are sent to sign in with it;
+ *   (`PasswordSignIn.setPassword`), computers and agents disconnected, and the link deleted. Then they are sent to sign in with it;
  *   nothing signs them in.
  */
 import * as Clock from "effect/Clock";
@@ -50,7 +50,13 @@ import * as UrlParams from "effect/http/UrlParams";
 import * as SqlClient from "effect/sql/SqlClient";
 import { capBody } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { doorResponse, RequireSession, Session, unavailableDoor } from "@patchy/auth";
+import {
+  doorResponse,
+  MachineTokens,
+  RequireSession,
+  Session,
+  unavailableDoor
+} from "@patchy/auth";
 import * as PasswordSignIn from "@patchy/auth/password-sign-in";
 import { Companies, InviteLinks, ResetLinks } from "@patchy/companies";
 import {
@@ -135,6 +141,7 @@ const form = (opened: ResetLinks.Opened, shown: string, refused?: { readonly mes
       {
         id: "password",
         label: "New password",
+        hint: "This signs you out everywhere. Reconnect your computers and agents after signing in.",
         ...(refused === undefined ? {} : { error: refused.message }),
         control: (aria) =>
           secretInput(aria, {
@@ -159,6 +166,7 @@ export const make = Effect.gen(function* () {
   const earlierPages = yield* Session.Pages;
   const invites = yield* InviteLinks.InviteLinks;
   const resets = yield* ResetLinks.ResetLinks;
+  const machines = yield* MachineTokens.MachineTokens;
   const cryptography = yield* Cryptography.Cryptography;
   const limits = yield* Limits.Limits;
   const deployment = yield* DeploymentConfig.load;
@@ -341,6 +349,7 @@ export const make = Effect.gen(function* () {
         if (verdict === "dead") return yield* new ResetLinks.ResetLinkUnavailable();
         if (verdict === "ended") return yield* new ResetTicketEnded();
         yield* passwords.setPassword({ accountId: held.accountId, password });
+        yield* machines.revokeAll(held.userId);
         yield* resets.consume(held.userId);
       })
     );
@@ -420,6 +429,6 @@ const redactedUrlNames = Layer.succeed(UrlParams.CurrentRedactedNames, [
  * the names of those links' secrets redacted from the URLs Effect records.
  */
 export const layer = Layer.effectContext(make).pipe(
-  Layer.provide([InvitePage.layer, ResetLinks.layer, Limits.layer]),
+  Layer.provide([InvitePage.layer, ResetLinks.layer, MachineTokens.layer, Limits.layer]),
   Layer.merge(redactedUrlNames)
 );

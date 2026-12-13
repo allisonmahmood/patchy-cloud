@@ -23,7 +23,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock, TestConsole } from "effect/testing";
 import { inject } from "vitest";
-import { MachineTokens, Session } from "@patchy/auth";
+import { AgentConnections, MachineTokens, Session } from "@patchy/auth";
 import { clientDocumentFixtures, layerClientDocumentNetwork } from "@patchy/auth/testing";
 import { InviteMail, ResetLinks, Users } from "@patchy/companies";
 import { Deployment, NodeCryptography } from "@patchy/core";
@@ -73,7 +73,7 @@ const instance = (settings: Record<string, string> = {}, traced = false) =>
           ModelsSource.refusing
         ]),
         Layer.provideMerge(Layer.merge(ResetPage.layer, InviteMail.layerFailing)),
-        Layer.provideMerge(MachineTokens.layer),
+        Layer.provideMerge([MachineTokens.layer, AgentConnections.layer]),
         Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
         Layer.provideMerge(NodeHttpServer.layerTest),
         Layer.provideMerge(Testing.emptyLayer(migrations))
@@ -372,6 +372,21 @@ const reopenPage = (answer: { readonly status: number; readonly body: string }, 
   assert.notInclude(answer.body, 'name="password"');
 };
 
+/** Both ways a person's agents can act for them, independent of their browser. */
+const connected = Effect.fnUntraced(function* (userId: string) {
+  const machines = yield* MachineTokens.MachineTokens;
+  const agents = yield* AgentConnections.AgentConnections;
+  yield* machines.mint({ userId, name: "Laptop" });
+  yield* agents.create({
+    userId,
+    clientName: "Agent",
+    clientId: "https://agent.example/client.json"
+  });
+  return Effect.all([machines.list(userId), agents.list(userId)]).pipe(
+    Effect.map(([logins, clients]) => [logins.length, clients.length])
+  );
+});
+
 /** How many sessions the account of the person with `email` holds. */
 const sessionsOf = (email: string) =>
   Effect.gen(function* () {
@@ -471,7 +486,8 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
     "changes your own password with your current one, keeping only this session",
     () =>
       Effect.gen(function* () {
-        const { cookie } = yield* person("cy@example.com", "Cy Twombly");
+        const { cookie, id } = yield* person("cy@example.com", "Cy Twombly");
+        const access = yield* connected(id);
         const elsewhere = (yield* signIn("cy@example.com")) ?? assert.fail("No second session");
         // The account menu leads to the change page, a door of its own.
         const home = yield* load("/", cookie);
@@ -497,6 +513,7 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.include(after.body, "Changed your password and signed you out of other browsers");
         assert.isFalse(yield* signedIn(elsewhere));
         assert.strictEqual(yield* sessionsOf("cy@example.com"), 1);
+        assert.deepStrictEqual(yield* access, [1, 1]);
         // The new password signs in, and the old one doesn't.
         assert.isUndefined(yield* signIn("cy@example.com"));
         assert.isDefined(yield* signIn("cy@example.com", changed));
@@ -764,6 +781,7 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
       Effect.gen(function* () {
         const cookie = yield* admin;
         const dee = yield* person("dee@example.com", "Dee Dee");
+        const access = yield* connected(dee.id);
         const elsewhere = (yield* signIn("dee@example.com")) ?? assert.fail("No second session");
         const { path, token } = yield* madeReset(cookie, dee.id);
         // Opening it exchanges the token at once for a ticket, sent only to /reset.
@@ -792,6 +810,7 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.strictEqual(short.status, 422);
         assert.include(short.body, "Use a password of 8 to 128 characters.");
         assert.isTrue(yield* signedIn(elsewhere));
+        assert.deepStrictEqual(yield* access, [1, 1]);
         // Setting it ends every session the person has and signs nobody in.
         const set = yield* setPassword(opened.cookie, reset);
         assert.deepStrictEqual([set.status, set.location], [303, "/sign-in"]);
@@ -805,6 +824,7 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.isFalse(yield* signedIn(elsewhere));
         assert.strictEqual(yield* sessionsOf("dee@example.com"), 0);
         assert.isUndefined(yield* resetRow(dee.id));
+        assert.deepStrictEqual(yield* access, [0, 0]);
         assert.isUndefined(yield* signIn("dee@example.com"));
         assert.isDefined(yield* signIn("dee@example.com", reset));
         // It worked once.

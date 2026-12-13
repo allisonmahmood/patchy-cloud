@@ -23,8 +23,8 @@
  * - Changing a password ends the person's other browser sessions and keeps the one they changed
  *   it from, under the person's row lock, and writes nothing once they are deactivated or that
  *   session has ended; setting one from a reset link (`setPassword`) ends every browser session,
- *   in the transaction that uses the link. Neither ends a CLI login or an agent connection: the
- *   person ends those on Your agents, and deactivation ends them all.
+ *   in the transaction that uses the link. The reset page also disconnects every computer
+ *   and agent in that transaction. Changing a password leaves them connected.
  * - One email rule and one password length (core's `isAccountEmail`, `passwordLength`) hold where
  *   accounts are made and where people sign in, so every account made is one that can sign in.
  * - A new session is settled under the person's row lock, the one deactivation takes, and the
@@ -55,6 +55,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as UrlParams from "effect/http/UrlParams";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlSchema from "effect/sql/SqlSchema";
 import type { SqlError } from "effect/sql/SqlError";
 import { capBody } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
@@ -223,6 +224,10 @@ const dropQuotedValues = (error: SqlError) =>
     }
   });
 
+const dieOnSchemaError = { SchemaError: Effect.die } as const;
+const PasswordRow = Schema.Struct({ password: Schema.NullOr(Schema.String) });
+const CountRow = Schema.Struct({ count: Schema.Int });
+
 /** better-auth's fields as `0052_password_sign_in` names their columns. */
 const columns = {
   user: {
@@ -382,11 +387,14 @@ const adapter = (
         ),
       count: ({ model, where }) =>
         run(
-          Effect.map(
-            sql<{
-              readonly count: number;
-            }>`SELECT count(*)::int AS count FROM ${sql(model)} ${whereClause(where)}`,
-            ([counted]) => counted?.count ?? 0
+          SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: CountRow,
+            execute: () =>
+              sql`SELECT count(*)::int AS count FROM ${sql(model)} ${whereClause(where)}`
+          })(undefined).pipe(
+            Effect.catchTags(dieOnSchemaError),
+            Effect.map(([counted]) => counted?.count ?? 0)
           )
         )
     })
@@ -525,11 +533,38 @@ export const make = Effect.gen(function* () {
    * The stored hash of the password of the account with `email`, read before better-auth reads
    * the one it checks, so `settle` can tell whether that one is still the account's.
    */
-  const storedHash = (email: string) =>
-    sql<{ readonly password: string | null }>`
+  const byEmail = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: PasswordRow,
+    execute: (email) => sql`
       SELECT c.password FROM auth_accounts c JOIN auth_users a ON a.id = c.user_id
-      WHERE a.email = ${email} AND c.provider_id = 'credential'`.pipe(
-      Effect.map(([found]) => found?.password ?? null),
+      WHERE a.email = ${email} AND c.provider_id = 'credential'`
+  });
+  const signInPerson = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ deactivated: Schema.Boolean, company: Schema.String }),
+    execute: (accountId) => sql`
+      SELECT u.deactivated_at IS NOT NULL AS deactivated, c.name AS company
+      FROM users u JOIN companies c ON c.id = u.company_id
+      WHERE u.clerk_user_id = ${accountId} FOR SHARE OF u`
+  });
+  const changingPerson = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ deactivated: Schema.Boolean }),
+    execute: (accountId) => sql`SELECT deactivated_at IS NOT NULL AS deactivated FROM users
+      WHERE clerk_user_id = ${accountId} FOR NO KEY UPDATE`
+  });
+  const lockedPassword = SqlSchema.findOneOption({
+    Request: Schema.Struct({ accountId: Schema.String, change: Schema.Boolean }),
+    Result: PasswordRow,
+    execute: ({ accountId, change }) => sql`
+      SELECT password FROM auth_accounts WHERE user_id = ${accountId} AND provider_id = 'credential'
+      ${change ? sql`FOR UPDATE` : sql`FOR SHARE`}`
+  });
+  const storedHash = (email: string) =>
+    byEmail(email).pipe(
+      Effect.catchTags(dieOnSchemaError),
+      Effect.map((found) => Option.getOrNull(found)?.password ?? null),
       Effect.tapError(dropQuotedValues),
       Effect.mapError((cause) => new PasswordSignInFailed({ operation: "sign-in", cause }))
     );
@@ -548,13 +583,14 @@ export const make = Effect.gen(function* () {
     sql
       .withTransaction(
         Effect.gen(function* () {
-          const [person] = yield* sql<{ readonly deactivated: boolean; readonly company: string }>`
-            SELECT u.deactivated_at IS NOT NULL AS deactivated, c.name AS company
-            FROM users u JOIN companies c ON c.id = u.company_id
-            WHERE u.clerk_user_id = ${accountId} FOR SHARE OF u`;
-          const [stored] = yield* sql<{ readonly password: string | null }>`
-            SELECT password FROM auth_accounts
-            WHERE user_id = ${accountId} AND provider_id = 'credential' FOR SHARE`;
+          const person = yield* signInPerson(accountId).pipe(
+            Effect.catchTags(dieOnSchemaError),
+            Effect.map(Option.getOrUndefined)
+          );
+          const stored = yield* lockedPassword({ accountId, change: false }).pipe(
+            Effect.catchTags(dieOnSchemaError),
+            Effect.map(Option.getOrUndefined)
+          );
           const current = checked !== null && stored?.password === checked;
           if (person === undefined || person.deactivated || !current)
             yield* sql`DELETE FROM auth_sessions WHERE token = ${token}`;
@@ -698,21 +734,21 @@ export const make = Effect.gen(function* () {
     const changed = Effect.gen(function* () {
       // The person first, as deactivation, a reset and sign-in's settling lock them, so the
       // change waits for a deactivation or a reset under way and then sees what it did.
-      const [person] = yield* sql<{ readonly deactivated: boolean }>`
-        SELECT deactivated_at IS NOT NULL AS deactivated FROM users
-        WHERE clerk_user_id = ${input.accountId} FOR NO KEY UPDATE`;
-      if (person === undefined || person.deactivated) return yield* new ChangeDeactivated();
+      const person = yield* changingPerson(input.accountId).pipe(
+        Effect.catchTags(dieOnSchemaError)
+      );
+      if (Option.isNone(person) || person.value.deactivated) return yield* new ChangeDeactivated();
       // The session it was made from, held so a sign-out waits for the change, unless it went first.
       const session = yield* sql`SELECT 1 FROM auth_sessions
         WHERE id = ${input.sessionId} AND user_id = ${input.accountId} FOR KEY SHARE`;
       if (session.length === 0) return yield* new ChangeSessionEnded();
       // Checked under the account's lock, so two changes, or a change and a reset, never both
       // pass against the same current password.
-      const [stored] = yield* sql<{ readonly password: string | null }>`
-        SELECT password FROM auth_accounts
-        WHERE user_id = ${input.accountId} AND provider_id = 'credential' FOR UPDATE`;
+      const stored = yield* lockedPassword({ accountId: input.accountId, change: true }).pipe(
+        Effect.catchTags(dieOnSchemaError)
+      );
       const current = Redacted.value(input.current);
-      const hashed = stored?.password ?? null;
+      const hashed = Option.getOrNull(stored)?.password ?? null;
       // A current password no account could have is answered as a wrong one, with nothing checked.
       const right =
         hashed !== null &&
@@ -790,9 +826,13 @@ export const make = Effect.gen(function* () {
    * The instance's company, once it has one, as a self-hosted instance holds one, made at first-run
    * setup. A failed read leaves it unnamed.
    */
-  const company = sql<{ readonly name: string }>`
-    SELECT name FROM companies ORDER BY created_at, id LIMIT 1`.pipe(
-    Effect.map(([found]) => found?.name),
+  const company = SqlSchema.findOneOption({
+    Request: Schema.Void,
+    Result: Schema.Struct({ name: Schema.String }),
+    execute: () => sql`SELECT name FROM companies ORDER BY created_at, id LIMIT 1`
+  })(undefined).pipe(
+    Effect.catchTags(dieOnSchemaError),
+    Effect.map((found) => Option.getOrUndefined(found)?.name),
     Effect.catchTags({ SqlError: () => Effect.succeed(undefined) })
   );
   /** The sign-in page's title, naming the company. */

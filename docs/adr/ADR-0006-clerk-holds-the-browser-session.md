@@ -97,8 +97,8 @@ request or runtime call finds none, so reactivation revives none. Changing a
 password deletes the person's other sessions in the transaction that sets it,
 keeping the one it was changed from, under the person's row lock, and changes
 nothing once they are deactivated or that session has ended; setting one from a
-reset link deletes them
-all in the transaction that uses the link. A sign-in checks
+reset link deletes them all and disconnects the person’s computers and agents
+in the transaction that uses the link. A sign-in checks
 the session it makes under the person's row lock, which deactivation holds from
 before its delete until it commits, and deletes it if they are deactivated: a
 deactivated person keeps no session, whichever commits first, and their right
