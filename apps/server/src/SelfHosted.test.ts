@@ -1,6 +1,8 @@
 import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { Receiver, WideEvents, WideEventsPostHog } from "@patchy/analytics";
+import * as RecordingReceiver from "@patchy/analytics/testing";
 import { NodeCryptography } from "@patchy/core";
 import { CredentialKeys } from "@patchy/integrations";
 import * as DeploymentConfig from "@patchy/limits/deployment-config";
@@ -8,6 +10,8 @@ import { registry } from "@patchy/limits/registry";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Cause from "effect/Cause";
+import * as Console from "effect/Console";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -25,9 +29,9 @@ const isLimitSetting = Schema.is(DeploymentConfig.LimitSetting);
 const databaseUrl = "postgres://patchy:secret@postgres:5432/patchy";
 
 /** Runs `read` through the self-hosted settings over `environment`, with a scratch data dir. */
-const throughSettings = <A, E>(
+const throughSettings = <A, E, R>(
   environment: Record<string, string>,
-  read: Effect.Effect<A, E>,
+  read: Effect.Effect<A, E, R>,
   cgroups: SelfHosted.Cgroups = { root: "/nonexistent", self: "/nonexistent" }
 ) =>
   read.pipe(
@@ -106,9 +110,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
         yield* fs.writeFileString(`${data}/secrets/session-secret`, `${before}\n`, {
           mode: 0o600
         });
-        expect(yield* SelfHosted.keptSecret(data, SelfHosted.keptSecrets.sessionSecret)).toBe(
-          before
-        );
+        expect(yield* SelfHosted.keep(data, SelfHosted.kept.sessionSecret)).toBe(before);
       })
     );
 
@@ -117,13 +119,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
         const fs = yield* FileSystem.FileSystem;
         const data = yield* scratch;
         const values = yield* Effect.all(
-          Array.from({ length: 16 }, () =>
-            SelfHosted.keptSecret(data, SelfHosted.keptSecrets.sessionSecret)
-          ),
+          Array.from({ length: 16 }, () => SelfHosted.keep(data, SelfHosted.kept.sessionSecret)),
           { concurrency: "unbounded" }
         );
         expect(new Set(values).size).toBe(1);
-        expect(values[0]).toMatch(SelfHosted.keptSecrets.sessionSecret.shape);
+        expect(values[0]).toMatch(SelfHosted.kept.sessionSecret.shape);
         // No temporary file outlives its start.
         expect(yield* fs.readDirectory(`${data}/secrets`)).toEqual(["session-secret"]);
       })
@@ -136,7 +136,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
         yield* fs.makeDirectory(`${data}/secrets`, { mode: 0o700 });
         yield* fs.writeFileString(`${data}/secrets/credential-keys`, "", { mode: 0o600 });
         const refused = yield* throughSettings({ PATCHY_DATA_DIR: data }, kept).pipe(Effect.flip);
-        expect(refused).toBeInstanceOf(SelfHosted.KeptSecretMalformed);
+        expect(refused).toBeInstanceOf(SelfHosted.KeptFileMalformed);
         expect(refused.message).toContain(`${data}/secrets/credential-keys`);
       })
     );
@@ -198,6 +198,187 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           Option.some(1024 * MiB)
         );
       })
+    );
+
+    it.effect(
+      "sends under the install id it keeps beside the secrets, whatever the environment says",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const data = yield* scratch;
+          const receiver = yield* RecordingReceiver.make("accept");
+          // Two starts, each sending one event, with an install id in the environment that is ignored.
+          const start = throughSettings(
+            {
+              PATCHY_DATA_DIR: data,
+              PATCHY_INSTALL_ID: "admin@example.com",
+              PATCHY_RECEIVER_KEY: "phc_test",
+              PATCHY_RECEIVER_HOST: receiver.url
+            },
+            Effect.flatMap(Receiver.Receiver, (sender) =>
+              sender.send({
+                event: "instance.heartbeat",
+                key: "2026-12-01",
+                timestamp: DateTime.makeUnsafe("2026-12-01T00:00:00Z"),
+                fields: {}
+              })
+            ).pipe(Effect.provide(SelfHosted.receiver))
+          );
+          yield* start;
+          yield* start;
+          const installId = (yield* fs.readFileString(`${data}/install-id`)).trim();
+          expect(installId).toMatch(SelfHosted.kept.installId.shape);
+          expect(receiver.received.map(({ distinctId }) => distinctId)).toEqual([
+            installId,
+            installId
+          ]);
+          expect((yield* fs.stat(`${data}/install-id`)).mode & 0o777).toBe(0o644);
+        })
+    );
+
+    it.effect(
+      "says at start whether telemetry is on, and DO_NOT_TRACK or PATCHY_TELEMETRY=off win",
+      () =>
+        Effect.gen(function* () {
+          const data = yield* scratch;
+          const key = { PATCHY_RECEIVER_KEY: "phc_test" };
+          /** The telemetry line start-up logs with `environment` set. */
+          const line = (environment: Record<string, string>) =>
+            Effect.gen(function* () {
+              const lines: Array<string> = [];
+              const stdout = yield* Console.Console;
+              yield* throughSettings({ PATCHY_DATA_DIR: data, ...environment }, Effect.void).pipe(
+                Effect.provideService(Console.Console, {
+                  ...stdout,
+                  log: (text: string) => {
+                    lines.push(text);
+                  }
+                })
+              );
+              return lines.filter((text) => text.startsWith("Telemetry"));
+            });
+          const off = "Set PATCHY_TELEMETRY=off or DO_NOT_TRACK=1 to turn it off.";
+
+          expect(yield* line(key)).toEqual([
+            expect.stringMatching(/^Telemetry is on: .* never who uses it\./)
+          ]);
+          expect(yield* line(key)).toEqual([expect.stringContaining(off)]);
+          expect(yield* line({ ...key, PATCHY_TELEMETRY: "full" })).toEqual([
+            expect.stringMatching(
+              /^Telemetry is full: .* business events, with the ids of people, .* Set PATCHY_TELEMETRY=off/
+            )
+          ]);
+          for (const doNotTrack of ["1", "true"])
+            for (const setting of ["on", "full", "neither"])
+              expect(
+                yield* line({ ...key, DO_NOT_TRACK: doNotTrack, PATCHY_TELEMETRY: setting })
+              ).toEqual([
+                "Telemetry is off, as DO_NOT_TRACK is set: this instance sends Patchy no heartbeat."
+              ]);
+          expect(yield* line({ ...key, PATCHY_TELEMETRY: "off", DO_NOT_TRACK: "0" })).toEqual([
+            "Telemetry is off, as PATCHY_TELEMETRY=off: this instance sends Patchy no heartbeat."
+          ]);
+          const keyless: ReadonlyArray<Record<string, string>> = [{}, { PATCHY_TELEMETRY: "full" }];
+          for (const setting of keyless)
+            expect(yield* line(setting)).toEqual([
+              "Telemetry is off, as this instance has no receiver key: it sends Patchy nothing."
+            ]);
+          // A value it doesn't know stops the start, naming the setting, rather than guess.
+          const refused = yield* Effect.flip(line({ ...key, PATCHY_TELEMETRY: "of" }));
+          expect(String(refused)).toContain("PATCHY_TELEMETRY");
+        })
+    );
+
+    it.effect(
+      "reports wide events to the receiver only under full, never by the environment's PostHog settings, and to the log under every setting",
+      () =>
+        Effect.gen(function* () {
+          const data = yield* scratch;
+          const key = { PATCHY_RECEIVER_KEY: "phc_test" };
+          const settings: ReadonlyArray<Record<string, string>> = [
+            key,
+            { ...key, PATCHY_TELEMETRY: "off" },
+            { ...key, PATCHY_TELEMETRY: "full", DO_NOT_TRACK: "1" },
+            { PATCHY_TELEMETRY: "full" },
+            { ...key, PATCHY_TELEMETRY: "full" }
+          ];
+          const seen = yield* Effect.forEach(settings, (setting) =>
+            Effect.gen(function* () {
+              const receiver = yield* RecordingReceiver.make("accept");
+              // Where Patchy Cloud's own reporting settings point, set in every environment here.
+              const elsewhere = yield* RecordingReceiver.make("accept");
+              const lines: Array<string> = [];
+              const stdout = yield* Console.Console;
+              const logged = () => lines.filter((text) => text.includes('"type":"request"'));
+              // One request event. Its delivery is detached, so the scope stays open until the log
+              // has it; closing the scope then runs PostHog's shutdown flush.
+              yield* throughSettings(
+                {
+                  PATCHY_DATA_DIR: data,
+                  PATCHY_RECEIVER_HOST: receiver.url,
+                  PATCHY_POSTHOG_API_KEY: "phc_elsewhere",
+                  PATCHY_POSTHOG_HOST: elsewhere.url,
+                  ...setting
+                },
+                Effect.gen(function* () {
+                  const events = yield* WideEvents.WideEvents;
+                  yield* events.withEvent(
+                    { type: "request", viewerId: "usr_1", companyId: "cmp_1" },
+                    Effect.void
+                  );
+                  yield* TestClock.withLive(
+                    Effect.sleep("10 millis").pipe(
+                      Effect.repeat({ until: () => logged().length > 0 }),
+                      Effect.timeout("5 seconds"),
+                      Effect.andThen(Effect.sleep("50 millis"))
+                    )
+                  );
+                }).pipe(Effect.provide(WideEventsPostHog.layer))
+              ).pipe(
+                Effect.provideService(Console.Console, {
+                  ...stdout,
+                  log: (text: string) => {
+                    lines.push(text);
+                  }
+                })
+              );
+              return {
+                logged: logged().length,
+                received: receiver.received.map(
+                  ({ key, event, distinctId, properties, answer }) => ({
+                    key,
+                    event,
+                    distinctId,
+                    companyId: properties.companyId,
+                    answer
+                  })
+                ),
+                elsewhere: elsewhere.received.length
+              };
+            })
+          );
+          const nothing = { logged: 1, received: [], elsewhere: 0 };
+          expect(seen).toEqual([
+            nothing,
+            nothing,
+            nothing,
+            nothing,
+            {
+              logged: 1,
+              received: [
+                {
+                  key: "phc_test",
+                  event: "wide.request",
+                  distinctId: "usr_1",
+                  companyId: "cmp_1",
+                  answer: "accept"
+                }
+              ],
+              elsewhere: 0
+            }
+          ]);
+        }),
+      30_000
     );
   }
 );

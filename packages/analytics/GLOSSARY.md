@@ -1,12 +1,12 @@
 # Analytics
 
-The business moments and runtime work the instance reports about itself. [Patches](../patches/GLOSSARY.md), [Auth](../auth/GLOSSARY.md), [Companies](../companies/GLOSSARY.md), [Portal](../portal/GLOSSARY.md), [Integrations](../integrations/GLOSSARY.md) and, for a colleague's first open alone, [Serving](../serving/GLOSSARY.md) decide which business moments matter; Analytics owns their reporting vocabulary and wide events.
+The business moments and runtime work the instance reports about itself, and what a self-hosted instance tells Patchy. [Patches](../patches/GLOSSARY.md), [Auth](../auth/GLOSSARY.md), [Companies](../companies/GLOSSARY.md), [Portal](../portal/GLOSSARY.md), [Integrations](../integrations/GLOSSARY.md) and, for a colleague's first open alone, [Serving](../serving/GLOSSARY.md) decide which business moments matter; Analytics owns their reporting vocabulary and wide events.
 
 ## Language
 
 **Analytics event**:
 A server-side business moment, such as a patch published or a machine token minted. The catalogue in `src/Analytics.ts` names each event and the properties it carries. Every event names the company it happened in, and a patch event names the patch's owner at that moment. It carries ids, sizes, counts and states, and the identifiers a patch's manifest declares, never a person's or company's name, an email address, page content, a filename, source address, URL or free text; reporting is optional and its failure never fails the caller's request.
-_Avoid_: telemetry, tracking, pageview, metric (an analytics event names what happened in the domain, not what the process measured)
+_Avoid_: telemetry (a self-hosted instance's switch), tracking, pageview, metric (an analytics event names what happened in the domain, not what the process measured)
 
 **Activation**:
 A person's patch, other than their welcome page, that another member of their company opened within 7 days of the person joining. PostHog reads it over `user.joined` and `patch.first_opened`, matching the joined user to the opened patch's `ownerUserId`. Serving a page is otherwise never an analytics event; `patch.first_opened` is the one exception, sent once per member and patch after their first open is recorded. Public patches record no member's opens, so one never counts.
@@ -95,3 +95,19 @@ _Avoid_: configuration revision (the limits setting, not the host build)
 **Shutdown flush**:
 The bounded final opportunity for queued analytics events to be sent when the instance stops. An unavailable analytics backend must not hold shutdown open.
 _Avoid_: graceful drain
+
+**Heartbeat**:
+The one event a UTC day, `instance.heartbeat`, that a self-hosted instance sends Patchy through the receiver, since nothing else connects it to Patchy: its release, and exact counts of people who can sign in, live patches by tier, agent connections and connected integrations by kind and, as orders of magnitude, the handler calls pages and agents started in the day before. Never a name, an email, a host name, an id of a person, a patch or the company, or anything from a patch. One the receiver didn't accept is sent again within the hour as the same event, with the day's uuid and timestamp, so the receiver keeps one however often it goes. Patchy Cloud and development never send one.
+_Avoid_: ping, phone home, usage report
+
+**Install id**:
+A self-hosted instance's random UUID, made the first time it is needed and kept in `install-id` on the data volume beside its secrets, though it is none. It is no setting either: nothing in the environment replaces it. It is the sender of everything the instance tells Patchy, so instances can be counted and one instance's events read together, and the namespace its events' uuids are made in; losing it only counts the instance as a new one.
+_Avoid_: instance id, company id (neither is ever sent)
+
+**Receiver**:
+Patchy's analytics as a self-hosted instance reaches it: the PostHog address and project key the self-hosted image was built with. `Receiver.send` sends one event with exactly the fields it is given, under the install id, to PostHog's capture v1, and answers whether PostHog stored it within a few seconds; every send of one event carries the same uuid and timestamp. It is not the client analytics events go through, which names the person and the company, and telemetry doesn't switch it. An image built without the key sends nothing.
+_Avoid_: collector, sink (a wide event's delivery)
+
+**Telemetry**:
+Whether a self-hosted instance sends its heartbeat, as start-up says in one line: `on` by default; `off` by `PATCHY_TELEMETRY=off` or by `DO_NOT_TRACK`, which wins over every other value, or in an image built without the receiver's key; or `full`, for Patchy's own test instances, which also send the receiver everything Patchy Cloud's own reporting sends, analytics events and wide events, with the ids of people, the company, patches, machine tokens and more. Only `full` lets that reporting send anything; the environment's PostHog settings never do. Wide events reach the instance's own log whatever it says.
+_Avoid_: tracking, analytics (Patchy Cloud's own reporting)
