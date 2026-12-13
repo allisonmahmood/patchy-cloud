@@ -664,6 +664,66 @@ describe("on a self-hosted instance", () => {
     }
   });
 
+  it("says whether Patchy's team has what it sent and withdrew, or that it couldn't confirm it", async () => {
+    let reached: "confirmed" | "unconfirmed" = "confirmed";
+    const instance = await stubInstance((request, respond) => {
+      if (request.method === "POST" && request.url === "/api/requests")
+        return respond(201, { ...filed, similar: [], reachedPatchysTeam: reached });
+      if (request.method === "POST" && request.url === "/api/feedback")
+        return respond(201, { ok: true, id: odd, reachedPatchysTeam: reached });
+      if (request.method === "DELETE" && request.url === `/api/submissions/${odd}`)
+        return respond(200, { ok: true, id: odd, reachedPatchysTeam: reached });
+      respond(404, unknownRoute);
+    });
+    const run = (args: ReadonlyArray<string>) => runCli(args, { env: env(instance.url) });
+    const lines = async (args: ReadonlyArray<string>) =>
+      (await run(args)).stdout.trim().split("\n");
+
+    // Confirmed, a send says what Patchy Cloud's does; a withdrawal says the team was told.
+    expect((await lines(["request", "Gmail integration"]))[0]).toBe(
+      `Sent request ${rsa} to Patchy's team.`
+    );
+    expect(await lines(["feedback", "It broke"])).toEqual([
+      `Sent feedback ${odd} to Patchy's team.`
+    ]);
+    expect(await lines(["feedback", "withdraw", odd])).toEqual([
+      `Withdrew ${odd}: it is deleted here, and Patchy's team has been asked to drop it.`
+    ]);
+    expect(JSON.parse((await run(["feedback", "withdraw", odd, "--json"])).stdout)).toEqual({
+      ok: true,
+      id: odd,
+      reachedPatchysTeam: "confirmed"
+    });
+
+    reached = "unconfirmed";
+    const request = await run(["request", "Gmail integration"]);
+    expect(request, request.stderr).toMatchObject({ status: 0, stderr: "" });
+    expect(request.stdout.trim().split("\n")).toEqual([
+      `Saved request ${rsa} here. This Patchy couldn't confirm it reached Patchy's team.`,
+      "Nothing else is required."
+    ]);
+    expect(JSON.parse((await run(["request", "Gmail integration", "--json"])).stdout)).toEqual({
+      ok: true,
+      id: rsa,
+      reachedPatchysTeam: "unconfirmed",
+      similar: [],
+      next: "Nothing else is required."
+    });
+    expect(await lines(["feedback", "It broke"])).toEqual([
+      `Saved feedback ${odd} here. This Patchy couldn't confirm it reached Patchy's team.`
+    ]);
+    expect(JSON.parse((await run(["feedback", "It broke", "--json"])).stdout)).toEqual({
+      ok: true,
+      id: odd,
+      reachedPatchysTeam: "unconfirmed"
+    });
+    expect(await lines(["feedback", "withdraw", odd])).toEqual([
+      `Withdrew ${odd}: it is deleted here. This Patchy couldn't confirm Patchy's team was asked to drop it.`
+    ]);
+    // Sent once each: the CLI never sends again on its own.
+    expect(posts(instance.requests, "/api/feedback")).toHaveLength(3);
+  });
+
   it("a failure after its release says it takes no feedback offers no patchy feedback", async () => {
     const look = path.join(tempDir(), "look");
     cpSync(lookFixtureDir("patchy"), look, { recursive: true });

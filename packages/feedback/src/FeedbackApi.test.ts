@@ -276,7 +276,7 @@ it.layer(layer)("the feedback group", (it) => {
   );
 });
 
-it.layer(served(Deployment.layerSelfHosted))(
+it.layer(served(Deployment.layerSelfHosted({ reachesPatchysTeam: false })))(
   "the feedback group on a self-hosted instance",
   (it) => {
     it.effect("refuses every route in one sentence and stores nothing", () =>

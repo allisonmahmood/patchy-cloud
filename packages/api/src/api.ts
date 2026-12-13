@@ -841,6 +841,13 @@ export const feedbackSwitchOn = Layer.succeed(
   FeedbackSwitch.of((httpEffect) => httpEffect)
 );
 
+/** What a send's answer adds on a self-hosted instance, which passes each one on to Patchy's team. */
+const passedOn =
+  " A self-hosted instance stores it, passes it on to Patchy's team and waits for the answer: " +
+  'the success adds `reachedPatchysTeam`, `"confirmed"` when Patchy\'s analytics answered that ' +
+  'it stored the event, or `"unconfirmed"` when it is saved on the instance but not confirmed ' +
+  "to have reached Patchy's team; nothing sends it again. Patchy Cloud leaves the field out.";
+
 /** How every requests-and-feedback route answers where they are turned off, said on each. */
 const turnedOff =
   " An instance with requests and feedback turned off reaches nobody on Patchy's team: once the " +
@@ -875,6 +882,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "over every surface, per host replica; past it, 429 `rate_limited` with " +
           "`retryAfterSeconds`. After a lost reply, read the list before sending again. The " +
           "JSON body is limited to 64 KiB." +
+          passedOn +
           turnedOff
       )
     ),
@@ -927,6 +935,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "header are recorded as filing a request records them. Answers 201 with its `id`. " +
           "The credential check, bounds, `feedback.sends.perMinute` and the 64 KiB body limit " +
           "are filing's." +
+          passedOn +
           turnedOff
       )
     ),
@@ -958,7 +967,13 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
         "Withdraw one of the token's person's requests or feedback: it is deleted, and links " +
           "other requests had to it are cleared with their reasons. Nothing else is deleted. " +
           "The way out when something sensitive slipped through. Not the person's own answers " +
-          "404 `not_found`. Spends no sends." +
+          "404 `not_found`. Spends no sends. A self-hosted instance also asks Patchy's team to " +
+          "drop it, and waits for the answer; the team's query hides it once Patchy's analytics " +
+          "has the withdrawal, though Patchy's analytics keeps what it was sent. The success adds " +
+          '`reachedPatchysTeam`, `"confirmed"` when Patchy\'s analytics answered that it stored ' +
+          'the withdrawal, or `"unconfirmed"` when the submission is deleted on the instance but ' +
+          "Patchy's team isn't confirmed to have been asked to drop it. Patchy Cloud leaves the " +
+          "field out." +
           turnedOff
       )
     )
