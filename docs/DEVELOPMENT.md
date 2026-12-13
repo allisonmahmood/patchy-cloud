@@ -224,13 +224,12 @@ status`, given no address, must find the instance in the state the login saved.
 Every child gets a small environment of its own instead of yours: the CLI, pnpm and
 the install line a throwaway home, state directory, npm prefix and temporary
 directory, all inside one directory the run removes, and none of your `PATCHY_`,
-npm, pnpm, Node, proxy or curl settings; compose reads an empty env file in place of
-any `.env`. Playwright runs in the journey's own process, so your `DEBUG`,
+npm, pnpm, Node, proxy or curl settings; Compose reads its own private env file and a copy of the
+shipped configuration, away from any local operator settings. Playwright runs in the journey's own process, so your `DEBUG`,
 `DEBUG_FILE`, `PWDEBUG` and `SELENIUM_REMOTE_URL` are cleared before it loads. The
 compose project gets a random name and is taken down with its volumes, tried again
 after a takedown that fails or times out even when nothing is left right after it,
-and the instance runs with telemetry and requests off, so even an image built with a
-receiver key sends Patchy nothing. Setup and login codes, invite and setup line
+and the stock instance has no receiver. The journey disables update checks. Setup and login codes, invite and setup line
 secrets, OAuth codes and tokens and passwords are masked in everything it prints or
 saves, and a page that shows one gets no screenshot.
 
@@ -242,12 +241,32 @@ GitHub: a change to it reaches the journey once it lands there, and
 `--client-document <url>` presents another public document, one listing a
 `http://127.0.0.1` redirect.
 
-The steps after the restart read the company's name, people, patches and what each
-holds from the record the earlier steps return, but they can't run on their own yet:
-they use the run's own instance, browser and logged-in CLI. Running them against an
-instance an older image made, as updating's CI (#1750) needs, takes keeping that
-record and the CLI's state directory between runs and a way to start the journey at
-those steps.
+While the stack is open, its PR jobs pass `--client-document` with the first-party
+document on `ci/self-hosted-journey-client`. Keep that branch through the final
+stack checks. Once the main document is live, remove the temporary document and
+the `JOURNEY_CLIENT` override together.
+
+### Upgrading and restoring a self-hosted instance
+
+```sh
+node scripts/self-hosted-upgrade.mjs --image patchy-self-hosted:local --base HEAD^
+```
+
+This runs the journey in two halves. `--keep` leaves both patches, a file,
+two users and a logged-in CLI. The updater runs on that install. `--resume`
+checks the new image revision, upgrades the CLI and repeats the browser,
+file, log and MCP reads. The test restores the backup into another project
+and repeats the reads with the original image and CLI. It refuses a corrupt
+archive and an existing restore target.
+
+Use `--previous IMAGE` instead of `--base REF` for a prebuilt baseline.
+Before the first published image, CI builds the first parent. When that
+commit predates the split journey, the candidate supplies the journey and
+updater. The two builds can have the same release number. For the first
+upgrade between published versions, set `UPGRADE_SOURCE` to `published` in
+`server-image.yml` once an older numbered image exists. That makes main and
+manual runs require the registry. A listing, login or pull failure fails
+the job. PRs keep using their base without package access.
 
 ## The local instance: `pnpm dev`
 

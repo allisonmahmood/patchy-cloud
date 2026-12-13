@@ -2253,7 +2253,7 @@ during teardown. Keep the private state until teardown succeeds.
 A self-hosted instance is one company's own Patchy, run from the self-hosted image
 with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
 the server bound to loopback and run under an init process. For Linux x64 with
-Docker Compose 2.30 or newer, put `compose.yaml` and `install.sh` in a fresh folder
+Docker Compose 2.30 or newer, put `compose.yaml`, `install.sh` and `update.sh` in a fresh folder
 and run `sh install.sh`. While the package is private, sign in to GHCR first or run
 `PATCHY_IMAGE=patchy-self-hosted:local sh install.sh` with [a local build](#the-image).
 
@@ -3216,3 +3216,73 @@ rerun its failed jobs, or all jobs if its artifact expired. This reuses the
 original Deploy event and commit. Never redeploy production just to retry.
 `node scripts/self-hosted-publish-rules.mjs` exercises the rules against a
 throwaway registry bound to loopback. It never writes to GHCR.
+
+### Updating
+
+Admins see **Update available** under What's new when a newer GitHub release
+exists. The check runs once per UTC day. GitHub sees the caller's IP address.
+Set `PATCHY_UPDATE_CHECK=off` in `.env.instance` to disable it, or use
+`PATCHY_UPDATE_CHECK_URL` for a mirror of the latest release API.
+
+From the installation folder on the Linux Docker host, run the following
+with both services running. The update needs local Docker, Compose, standard
+Linux utilities including `flock`, and room for both databases and a copy of
+the data volume. Keep other writers and Docker operations off the project
+until it finishes.
+
+```sh
+sh update.sh
+```
+
+The updater locks the resolved project, checks the standard roles, database
+addresses and volumes, and pulls the requested image before stopping the
+server. A pinned `PATCHY_IMAGE` stays pinned. To follow the newest image
+again, remove that pin from `.env` before updating. An identical image is a
+no-op and a downgrade is refused.
+
+With the server stopped, the updater dumps the platform and company databases
+from the bundled Postgres and archives all of `/data`. It reads each dump and
+the archive back, checks the inventory and SHA-256 sums, then writes the
+manifest last. Keep the whole backup folder private. It contains password
+hashes, patch files and the secrets for reading stored credentials. Store a
+copy off the machine. Back up `.env` and `.env.instance` separately.
+
+A pull failure leaves the server running. A backup error restarts the previous
+server. If the replacement fails, the updater stops it and prints the backup
+path. An abrupt machine shutdown can interrupt any step. Inspect the services
+and use a verified backup before attempting recovery. A newer server may already
+have migrated the data, so keep the original volumes and leave that project stopped.
+
+### Restoring a backup
+
+From the installation folder, or on another host with the three installation
+files and the backup folder, run the following with a trusted backup.
+
+```sh
+sh update.sh --restore backups/<folder>
+```
+
+The script verifies the backup before restoring, then creates a new folder
+and Compose project named `patchy-restore-<id>` with fresh volumes and new
+database passwords. It refuses an existing target. A published image is
+restored by its recorded digest. For a local build, keep the original image
+available on the target Docker host. The server starts only after the databases
+and files are restored. The previous project is untouched.
+
+The restored project uses loopback on port 8470 unless you pass a free
+`PATCHY_PORT` when restoring. It copies `.env.instance` if present. Review
+integration and proxy settings, then reapply the public URL and bind address
+in the new `.env` before switching traffic. Keep only one instance serving
+users. Once verified, run the instance's CLI installer on each client and
+`pnpm patchy refresh` in each patch repo.
+
+### Updating by hand
+
+For external Postgres or custom mounts, pull and pin the new image first.
+Stop all writers. Use your database provider's tools to back up the platform
+database, every company database and their owners and grants. Archive the
+entire data directory, including secrets, and save the current image digest
+and runtime settings. Test the backup in an isolated environment before
+starting the new server. Verify `/healthz/deep`, `/api/release` and a patch
+with stored data. If startup fails, stop it. Restore the matching databases
+and files into new storage and start the previous image against those copies.
