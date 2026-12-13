@@ -19,6 +19,8 @@ import * as OpenApi from "effect/http-api/OpenApi";
 import {
   BadRequest,
   AudienceRefused,
+  PersonalBrainLookup,
+  PersonalBrainExists,
   Conflict,
   DeviceLoginGone,
   DeviceLoginPoll,
@@ -284,17 +286,25 @@ export class ViewerGroup extends HttpApiGroup.make("viewer", { topLevel: true })
 
 export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true })
   .add(
+    HttpApiEndpoint.get("personalBrain", "/personal-brain", {
+      success: PersonalBrainLookup
+    }).annotateMerge(
+      describe(
+        "Find the authenticated person's Personal Brain in this company. Retained retired, deleted and unavailable Brains remain the same identity; never create a replacement for an off Brain."
+      )
+    ),
     HttpApiEndpoint.get("audienceOptions", "/patches/audiences", {
       success: AudienceOptions
     }).annotateMerge(
       describe(
-        "Every team in the company, by id and name, for choosing an audience. The audience must still include the owner."
+        "Every team in the company, by id and name, for choosing an ordinary patch audience. The audience must still include the owner; Personal Brain audiences cannot be changed."
       )
     ),
     HttpApiEndpoint.post("publish", "/publish", {
       payload: PublishRequest,
       success: [PublishCreated, PublishUpdated],
       error: [
+        PersonalBrainExists,
         PatchQuotaExceeded,
         AudienceRefused,
         ...protectedErrors,
@@ -380,11 +390,12 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           "Each artifact uses `PATCHY_MAX_BUNDLE_BYTES` " +
           "(10 MiB), with oversized artifacts refused as 413. Creates spend the per-token create limit " +
           "and live-patch quota; updates do not. `audience` is Company, Public or named teams; omitted, a create is open to the company and an update keeps its audience. " +
-          "It commits with the version, so a team patch is never briefly company-wide, and every publish reports it in `audience` with each team's name; `scope` stays `company` or `public` for older clients, so a team patch reports `company`. " +
+          "It commits with the version, so a team patch is never briefly company-wide, and every publish reports it in `audience` with each team's name; ordinary and team patches retain the `company` or `public` compatibility `scope`, so a team patch reports `company`. Personal Brains truthfully report `personal` in both fields; older clients must upgrade. " +
           "`scope` without `audience`, as older clients send, answers 400 `upgrade_required` for a patch open to teams. Named guest grants are separate from the audience. " +
           "Warnings name who the audience reaches that the patch's shared sources or team-only connections don't. `manifest.name` is an exact company-scoped name " +
           "(3–32 lowercase letters, digits or hyphens, starting and ending with a letter or digit); " +
           "another patch's current name, or any name of a retired or deleted patch, answers 409 `name_taken` on create or rename. " +
+          "`personalBrain: {initialTemplateVersion: 1}` creates the authenticated person’s singleton Personal Brain, at tier 2 with immutable personal readership and explicitly unshared owned resources. It is create-only; ordinary updates retain its initial version and protection. An existing retained Brain answers 409 `personal_brain_exists`, never a publish onto that Brain. " +
           "`patches` and `connections` are reserved names and answer 422 `reserved_name` on create. " +
           "Without a name, creates derive one from `metadata.filename` without its extension (title when absent), " +
           "normalize it, fall back to `patch` and add `-2`, `-3`, etc. on collision. Updates with " +

@@ -221,7 +221,11 @@ class GrantedPatchRow extends Schema.Class<GrantedPatchRow>("GrantedPatchRow")({
 
 type Failure = SqlError | ConnectionStore.ConnectionStorageFailed;
 /** Who may manage the patch decides, as for every lifecycle act. */
-type Refusal = Patches.OwnerAccessLost | Patches.PatchUnavailable | Patches.NotOwner;
+type Refusal =
+  | Patches.PersonalBrainProtected
+  | Patches.OwnerAccessLost
+  | Patches.PatchUnavailable
+  | Patches.NotOwner;
 
 /**
  * `grant`, `revoke` and `revokeAll` write what their caller decided; `share`, `remove` and `list` are
@@ -427,7 +431,7 @@ export const make = Effect.gen(function* () {
       JOIN patches p ON p.id = g.patch_id
       JOIN patch_versions v ON v.id = p.current_version_id
       JOIN users s ON s.id = g.granted_by
-      WHERE g.company_id = ${companyId} AND g.revoked_at IS NULL
+      WHERE p.scope <> 'personal' AND g.company_id = ${companyId} AND g.revoked_at IS NULL
       ORDER BY u.name, u.email, g.user_id, g.granted_at DESC, p.name`
   });
   const holderRows = SqlSchema.findAll({
@@ -455,7 +459,7 @@ export const make = Effect.gen(function* () {
       JOIN patch_versions v ON v.id = p.current_version_id
       JOIN companies c ON c.id = g.company_id
       JOIN users s ON s.id = g.granted_by
-      WHERE g.user_id = ${userId} AND g.revoked_at IS NULL
+      WHERE p.scope <> 'personal' AND g.user_id = ${userId} AND g.revoked_at IS NULL
         AND p.deleted_at IS NULL AND p.disabled_at IS NULL
       ORDER BY c.name, p.name`
   });
@@ -465,6 +469,7 @@ export const make = Effect.gen(function* () {
     execute: ({ patchId, userId }) => sql`
       SELECT c.id, c.handle, c.name
       FROM patch_guest_grants g JOIN companies c ON c.id = g.company_id
+      JOIN patches p ON p.id = g.patch_id AND p.scope <> 'personal'
       WHERE g.patch_id = ${patchId} AND g.user_id = ${userId} AND g.revoked_at IS NULL`
   });
   const sharedPatchRows = SqlSchema.findAll({
@@ -473,7 +478,7 @@ export const make = Effect.gen(function* () {
     execute: (companyId) => sql`
       SELECT p.id AS "patchId", ${state} AS state, v.tier, v.manifest->'uses' AS uses
       FROM patches p JOIN patch_versions v ON v.id = p.current_version_id
-      WHERE p.company_id = ${companyId} AND p.scope <> 'public'
+      WHERE p.company_id = ${companyId} AND p.scope NOT IN ('public', 'personal')
         AND p.retired_at IS NULL AND p.deleted_at IS NULL AND p.disabled_at IS NULL
         AND ${granted}`
   });
@@ -482,7 +487,7 @@ export const make = Effect.gen(function* () {
     Result: GrantedPatchRow,
     execute: ({ patchId, companyId }) => sql`
       SELECT ${state} AS state, p.scope FROM patches p
-      WHERE p.id = ${patchId} AND p.company_id = ${companyId} AND ${granted}`
+      WHERE p.scope <> 'personal' AND p.id = ${patchId} AND p.company_id = ${companyId} AND ${granted}`
   });
 
   const recordGuestChange = Effect.fn("GuestGrants.recordChange")(function* (
@@ -689,6 +694,7 @@ export const make = Effect.gen(function* () {
       readonly email: string;
     }) {
       const patch = yield* patches.manage(patchId, actor);
+      if (patch.audience.kind === "personal") return yield* new Patches.PersonalBrainProtected();
       if (patch.state !== "live") return yield* new Patches.WrongState({ state: patch.state });
       const version = versionOf(yield* currentVersion(patch.id));
       const reason = unavailable(patch, version, yield* blockedAmong([version]));

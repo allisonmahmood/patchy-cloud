@@ -283,7 +283,11 @@ export const generate = Effect.fn("Generation.generate")(function* (
       Effect.map(
         (source) =>
           Option.isSome(source) &&
-          Audiences.admits(source.value.patch.audience, { active: true, teamIds: [] })
+          Audiences.admits(
+            source.value.patch.audience,
+            { id: "", active: true, teamIds: [] },
+            source.value.patch.ownerUserId
+          )
       ),
       Effect.catchTags({ SqlError: Effect.die })
     );

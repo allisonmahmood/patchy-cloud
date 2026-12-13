@@ -13,6 +13,9 @@ without it.
 
 ## When to run
 
+Personal Brain setup uses `personal-brain.md` instead of this conversation. It
+reuses installation and sign-in without publishing a welcome page.
+
 - **The person asks for it**, in some wording of
 
   > Walk me through Patchy Cloud's onboarding: set up how my pages should look and

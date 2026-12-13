@@ -440,14 +440,21 @@ export const renderSettings = (input: {
     rows: [
       settingRow({
         title: "Owner",
-        description: "Only they can publish it. Admins can change it and take it down too.",
-        control: `<span>${ownerName(patchCard, viewer)}</span>${canReassign(viewer) ? linkButton("Reassign…", cardPath(patch, "reassign"), { size: "sm" }) : ""}`
+        description:
+          patch.audience.kind === "personal"
+            ? "Only you can publish, change or take down your Personal Brain."
+            : "Only they can publish it. Admins can change it and take it down too.",
+        control: `<span>${ownerName(patchCard, viewer)}</span>${canReassign(viewer) && patch.audience.kind !== "personal" ? linkButton("Reassign…", cardPath(patch, "reassign"), { size: "sm" }) : ""}`
       }),
       // An off patch's audience can still change, so it stops naming a team before it's deleted.
       settingRow({
         title: "Who can open it",
         description: audience(patchCard, viewer),
-        control: linkButton("Change…", shareHref(input.here, patch.name), { size: "sm" })
+        control: linkButton(
+          patch.audience.kind === "personal" ? "View access" : "Change…",
+          shareHref(input.here, patch.name),
+          { size: "sm" }
+        )
       })
     ]
   });

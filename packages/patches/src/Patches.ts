@@ -24,6 +24,7 @@ import type * as Statement from "effect/sql/Statement";
 import { Analytics } from "@patchy/analytics";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import {
+  PersonalBrainLookup,
   type AgentToolSummary,
   agentToolSummaries,
   DescriptionText,
@@ -48,6 +49,8 @@ import {
 import { Teams } from "@patchy/companies";
 import { CompanyDatabases, Inventory } from "@patchy/company-database";
 import * as Audiences from "./Audiences.js";
+import { PersonalBrainProtected } from "./Audiences.js";
+export { PersonalBrainProtected } from "./Audiences.js";
 import { Tables } from "@patchy/primitives";
 import { Wakes } from "@patchy/runtime/core";
 import { ConnectionStore } from "@patchy/integrations";
@@ -116,6 +119,15 @@ export class OwnerAccessLost extends Schema.TaggedError<OwnerAccessLost>()("Owne
 }) {
   override get message() {
     return "You still own this patch but no longer have access. Ask an admin who can open it to restore your team access or reassign it. Do not create a replacement patch.";
+  }
+}
+
+export class PersonalBrainExists extends Schema.TaggedError<PersonalBrainExists>()(
+  "PersonalBrainExists",
+  { patchId: Schema.String }
+) {
+  override get message() {
+    return "Your Personal Brain already exists. Resume it instead of publishing a replacement.";
   }
 }
 
@@ -269,6 +281,7 @@ export class Tier2NotPublic extends Schema.TaggedError<Tier2NotPublic>()("Tier2N
   }
 }
 export type LifecycleError =
+  | PersonalBrainProtected
   | OwnerAccessLost
   | PatchUnavailable
   | NotOwner
@@ -587,6 +600,7 @@ export interface PublishTarget {
 }
 
 export interface PublishPreflight extends PublishTarget {
+  readonly personalBrain?: { readonly initialTemplateVersion: number } | undefined;
   readonly companyId: string;
   readonly manifest: typeof Manifest.Type;
   /** Refused as `Behind` before any upload when the patch already has a newer version. */
@@ -608,6 +622,7 @@ const isFileMode = (input: PublishPreflight) =>
     (Object.keys(input.manifest.uses).length === 0 && input.manifest.name === undefined));
 
 export interface RecordInput extends PublishTarget {
+  readonly personalBrain?: { readonly initialTemplateVersion: number } | undefined;
   readonly companyId: string;
   readonly versionId: string;
   readonly machineTokenId: string;
@@ -697,9 +712,9 @@ const NullableStamp = Schema.NullOr(Schema.Date);
 
 /**
  * The `patches.scope` column: `teams` names its teams in `patch_audience_teams`. Every row read
- * of it decodes this, never the two-valued wire `SharingScope`.
+ * of it decodes this; the wire reports team audiences separately.
  */
-export const StoredScope = Schema.Literals(["company", "public", "teams"]);
+export const StoredScope = Schema.Literals(["company", "public", "teams", "personal"]);
 
 class PatchRow extends Schema.Class<PatchRow>("PatchRow")({
   id: Schema.String,
@@ -880,10 +895,13 @@ export class Patches extends Context.Service<
       ownerUserId: string,
       publishKey: string
     ) => Effect.Effect<Option.Option<typeof Replay.Type>, SqlError>;
-    /**
-     * The publish contract's preflight, before any bytes are written: an
-     * update needs a patch the caller may write, a create needs a free id.
-     */
+    /** The authenticated person's retained singleton, including off states. */
+    readonly personalBrain: (
+      companyId: string,
+      ownerUserId: string,
+      publicBaseUrl: string
+    ) => Effect.Effect<PersonalBrainLookup, SqlError>;
+    /** Before upload: checks publication authority, personal protection and declarations. */
     readonly preflight: (
       input: PublishPreflight
     ) => Effect.Effect<
@@ -892,6 +910,7 @@ export class Patches extends Context.Service<
       | Audiences.UpgradeRequired
       | LifecycleError
       | Tier2NotPublic
+      | PersonalBrainExists
       | PatchConflict
       | NameTaken
       | Behind
@@ -976,6 +995,7 @@ export class Patches extends Context.Service<
     ) => Effect.Effect<
       Recorded,
       | PatchUnavailable
+      | PersonalBrainExists
       | PatchConflict
       | NameTaken
       | PublishKeyTaken
@@ -1065,7 +1085,7 @@ export class Patches extends Context.Service<
     >;
     /** Whether this member's audience admits them to a patch of their company, in any state. */
     readonly admits: (
-      patch: Pick<Patch, "companyId" | "audience" | "disabledAt">,
+      patch: Pick<Patch, "companyId" | "audience" | "disabledAt" | "ownerUserId">,
       companyId: string,
       userId: string
     ) => Effect.Effect<boolean, SqlError>;
@@ -1183,7 +1203,7 @@ const iso = (date: Date) => date.toISOString();
 const isoOrNull = (date: Date | null) => (date === null ? null : date.toISOString());
 const stateOf = (row: PatchRow): PatchState =>
   row.deletedAt !== null ? "deleted" : row.retiredAt !== null ? "retired" : "live";
-const purgeAtOf = (row: PatchRow): string | null =>
+const purgeAtOf = (row: Pick<PatchRow, "deletedAt">): string | null =>
   row.deletedAt === null
     ? null
     : DateTime.formatIso(
@@ -1354,12 +1374,16 @@ export const make = Effect.gen(function* () {
   });
   /** Whether this member can open a patch of their company in service or not, by its audience. */
   const admits = Effect.fn("Patches.admits")(function* (
-    patch: Pick<Patch, "companyId" | "audience" | "disabledAt">,
+    patch: Pick<Patch, "companyId" | "audience" | "disabledAt" | "ownerUserId">,
     companyId: string,
     userId: string
   ) {
     if (patch.disabledAt !== null || patch.companyId !== companyId) return false;
-    return Audiences.admits(patch.audience, (yield* peopleOf(companyId, [userId])).get(userId));
+    return Audiences.admits(
+      patch.audience,
+      (yield* peopleOf(companyId, [userId])).get(userId),
+      patch.ownerUserId
+    );
   });
   const teamNameRows = SqlSchema.findAll({
     Request: Schema.Struct({ companyId: Schema.String, teamIds: Schema.Array(Schema.String) }),
@@ -1745,8 +1769,10 @@ export const make = Effect.gen(function* () {
     const row = yield* lockManaged({ patchId, userId: actor.userId });
     if (Option.isNone(row)) return yield* new PatchUnavailable({ patchId });
     const patch = toPatch(row.value);
+    if (patch.audience.kind === "personal" && patch.ownerUserId !== actor.userId)
+      return yield* new PatchUnavailable({ patchId });
     const person = (yield* peopleOf(patch.companyId, [actor.userId])).get(actor.userId);
-    const canOpen = Audiences.admits(patch.audience, person);
+    const canOpen = Audiences.admits(patch.audience, person, patch.ownerUserId);
     // The session's role is rechecked here: a demotion since sign-in is a refusal, not a defect.
     const admin = actor.admin && person?.active === true && person.role === "admin";
     const owner = patch.ownerUserId === actor.userId;
@@ -1961,12 +1987,17 @@ export const make = Effect.gen(function* () {
     for (const row of rows) {
       const patch = toPatch(row);
       if (patch.disabledAt !== null || !options.canOpen(patch)) continue;
-      const canOpen = Audiences.admits(patch.audience, viewer);
+      if (patch.audience.kind === "personal" && patch.ownerUserId !== options.userId) continue;
+      const canOpen = Audiences.admits(patch.audience, viewer, patch.ownerUserId);
       const owner = patch.ownerUserId === options.userId;
       const access: Access = {
         canOpen,
         canManage: admin || (owner && canOpen),
-        ownerCanOpen: Audiences.admits(patch.audience, people.get(patch.ownerUserId))
+        ownerCanOpen: Audiences.admits(
+          patch.audience,
+          people.get(patch.ownerUserId),
+          patch.ownerUserId
+        )
       };
       const audience = Audiences.report(patch.audience, names);
       if (canOpen) {
@@ -2119,7 +2150,11 @@ export const make = Effect.gen(function* () {
   ) {
     // Never nest platform patch locks: source liveness is read before the company inventory lock.
     const source = yield* findForViewer(patchId, { companyId, userId: viewerId });
-    if (Option.isNone(source) || source.value.patch.companyId !== companyId)
+    if (
+      Option.isNone(source) ||
+      source.value.patch.companyId !== companyId ||
+      source.value.patch.audience.kind === "personal"
+    )
       return yield* new PatchNotOpenable({ patchId, table });
     const snapshot = yield* readInventory(companyId, patchId);
     if (snapshot === null || !snapshot.tables.some((entry) => entry.name === table && entry.shared))
@@ -2160,7 +2195,11 @@ export const make = Effect.gen(function* () {
     viewerId: string
   ) {
     const source = yield* findForViewer(patchId, { companyId, userId: viewerId });
-    if (Option.isNone(source) || source.value.patch.companyId !== companyId)
+    if (
+      Option.isNone(source) ||
+      source.value.patch.companyId !== companyId ||
+      source.value.patch.audience.kind === "personal"
+    )
       return yield* new PatchNotOpenable({ patchId, store });
     const snapshot = yield* readInventory(companyId, patchId);
     const definition = snapshot?.stores.find((entry) => entry.name === store && entry.shared);
@@ -2384,8 +2423,102 @@ export const make = Effect.gen(function* () {
     Effect.catchTags({ ...dieOnSchemaError, WrongState: Effect.die })
   );
 
+  const brainRows = SqlSchema.findAll({
+    Request: Schema.Struct({ companyId: Schema.String, ownerUserId: Schema.String }),
+    Result: Schema.Struct({
+      patchId: Schema.String,
+      name: Schema.String,
+      companyHandle: Schema.String,
+      initialTemplateVersion: Schema.Int,
+      versionNumber: Schema.Int,
+      retiredAt: NullableStamp,
+      deletedAt: NullableStamp,
+      disabledAt: NullableStamp
+    }),
+    execute: ({
+      companyId,
+      ownerUserId
+    }) => sql`SELECT p.id AS "patchId", p.name, c.handle AS "companyHandle",
+      p.personal_brain_template_version AS "initialTemplateVersion", v.version_number AS "versionNumber",
+      p.retired_at AS "retiredAt", p.deleted_at AS "deletedAt", p.disabled_at AS "disabledAt"
+      FROM patches p JOIN companies c ON c.id = p.company_id
+      JOIN patch_versions v ON v.id = p.current_version_id
+      WHERE p.company_id = ${companyId} AND p.owner_user_id = ${ownerUserId}
+        AND p.personal_brain_template_version IS NOT NULL`
+  });
+  const personalBrain = Effect.fn("Patches.personalBrain")(function* (
+    companyId: string,
+    ownerUserId: string,
+    publicBaseUrl: string
+  ) {
+    const [row] = yield* brainRows({ companyId, ownerUserId });
+    if (row === undefined) return new PersonalBrainLookup({ ok: true, brain: null });
+    return new PersonalBrainLookup({
+      ok: true,
+      brain: {
+        patchId: row.patchId,
+        address: address(publicBaseUrl, row.companyHandle, row.name),
+        initialTemplateVersion: row.initialTemplateVersion,
+        versionNumber: row.versionNumber,
+        state:
+          row.disabledAt !== null
+            ? "unavailable"
+            : row.deletedAt !== null
+              ? "deleted"
+              : row.retiredAt !== null
+                ? "retired"
+                : "live",
+        ...(row.deletedAt === null ? {} : { purgeAt: purgeAtOf(row)! })
+      }
+    });
+  }, Effect.catchTags(dieOnSchemaError));
+  const checkPersonalPublication = Effect.fn("Patches.checkPersonalPublication")(function* (
+    input: PublishPreflight,
+    previous: PatchAudience | null
+  ) {
+    if (
+      input.personalBrain !== undefined &&
+      (input.intent !== "create" || input.personalBrain.initialTemplateVersion !== 1)
+    )
+      return yield* new PersonalBrainProtected();
+    if (
+      (previous?.kind === "personal" &&
+        input.audience !== undefined &&
+        input.audience.kind !== "personal") ||
+      (input.audience?.kind === "personal" &&
+        previous?.kind !== "personal" &&
+        input.personalBrain === undefined) ||
+      (input.personalBrain !== undefined &&
+        input.audience !== undefined &&
+        input.audience.kind !== "personal")
+    )
+      return yield* new PersonalBrainProtected();
+    const personal = input.personalBrain !== undefined || previous?.kind === "personal";
+    if (
+      personal &&
+      (input.manifest.tier !== 2 ||
+        Object.values(input.manifest.tables).some(isShared) ||
+        Object.values(input.manifest.files).some(isShared))
+    )
+      return yield* new PersonalBrainProtected();
+    if (input.personalBrain !== undefined) {
+      const [existing] = yield* brainRows(input);
+      if (existing !== undefined)
+        return yield* new PersonalBrainExists({ patchId: existing.patchId });
+    }
+  }, Effect.catchTags(dieOnSchemaError));
   const preflight = Effect.fn("Patches.preflight")(function* (input: PublishPreflight) {
     yield* authorizePublish(input);
+    const existingPersonal =
+      input.intent === "update"
+        ? yield* companyPatchRow({ companyId: input.companyId, patchId: input.patchId }).pipe(
+            Effect.catchTags(dieOnSchemaError)
+          )
+        : Option.none();
+    yield* checkPersonalPublication(
+      input,
+      Option.isSome(existingPersonal) ? toPatch(existingPersonal.value).audience : null
+    );
     if (input.audience !== undefined) {
       const previous =
         input.intent === "update"
@@ -2575,9 +2708,14 @@ export const make = Effect.gen(function* () {
         yield* sql`SELECT id FROM companies WHERE id = ${input.companyId} FOR NO KEY UPDATE`;
         const existing = input.intent === "update" ? yield* publishable(input) : null;
         const previous = existing === null ? null : toPatch(existing).audience;
+        yield* checkPersonalPublication(input, previous);
         if (input.scopeOnly && previous?.kind === "teams")
           return yield* new Audiences.UpgradeRequired({ patchId: input.patchId });
-        const audience = Audiences.normal(input.audience ?? previous ?? { kind: "company" });
+        const audience = Audiences.normal(
+          input.audience ??
+            previous ??
+            (input.personalBrain === undefined ? { kind: "company" } : { kind: "personal" })
+        );
         yield* validateAudience(audience, input.companyId, input.ownerUserId);
         if (existing !== null)
           yield* refuseNarrowing(toPatch(existing), audience, input.ownerUserId, input.force);
@@ -2652,8 +2790,8 @@ export const make = Effect.gen(function* () {
             );
           if (reservedName(name)) return yield* new ReservedName({ name });
           const created = yield* sql`
-            INSERT INTO patches (id, company_id, owner_user_id, scope, title, name, current_version_id, repo_org, repo_name, created_at, updated_at)
-            VALUES (${input.patchId}, ${companyId}, ${input.ownerUserId}, ${audience.kind},
+            INSERT INTO patches (id, company_id, owner_user_id, scope, personal_brain_template_version, title, name, current_version_id, repo_org, repo_name, created_at, updated_at)
+            VALUES (${input.patchId}, ${companyId}, ${input.ownerUserId}, ${audience.kind}, ${input.personalBrain?.initialTemplateVersion ?? null},
                     ${input.title}, ${name}, ${input.versionId}, ${input.repoOrg}, ${input.repoName}, ${stamp(millis)}, ${stamp(millis)})
             ON CONFLICT (id) DO NOTHING
             RETURNING id`;
@@ -2730,7 +2868,7 @@ export const make = Effect.gen(function* () {
             : {}),
           warnings: [
             ...input.warnings,
-            ...(yield* reachWarnings(companyId, audience, input.manifest)),
+            ...(yield* reachWarnings(companyId, audience, input.manifest, input.ownerUserId)),
             ...declarationWarnings,
             ...resources.warnings,
             ...sharingWarnings
@@ -2848,7 +2986,7 @@ export const make = Effect.gen(function* () {
     if (all.length === 0) return { dependants: [], hiddenIds: [] };
     const viewer = (yield* peopleOf(companyId, [userId])).get(userId);
     const opens = (row: (typeof all)[number]) =>
-      Audiences.admits(Audiences.stored(row.scope, row.teamIds), viewer);
+      Audiences.admits(Audiences.stored(row.scope, row.teamIds), viewer, row.owner.id);
     return {
       dependants: all.filter(opens).map(({ patchId, name, owner }) => ({ patchId, name, owner })),
       hiddenIds: all.filter((row) => !opens(row)).map((row) => row.patchId)
@@ -2913,7 +3051,8 @@ export const make = Effect.gen(function* () {
     if (
       Option.isNone(row) ||
       person?.active !== true ||
-      (row.value.ownerUserId !== viewer.userId && person.role !== "admin")
+      (row.value.ownerUserId !== viewer.userId &&
+        (person.role !== "admin" || row.value.scope === "personal"))
     )
       return yield* new PatchUnavailable({ patchId });
     const changes = yield* audienceChangeRows(patchId);
@@ -2952,7 +3091,9 @@ export const make = Effect.gen(function* () {
       patch.companyId,
       candidates.map((person) => person.id)
     );
-    return candidates.filter((person) => Audiences.admits(patch.audience, people.get(person.id)));
+    return candidates.filter((person) =>
+      Audiences.admits(patch.audience, people.get(person.id), patch.ownerUserId)
+    );
   }, withLifecycleTransaction);
   /**
    * Who an audience lets in that the patch's shared sources or team-only connections don't: its
@@ -2962,7 +3103,8 @@ export const make = Effect.gen(function* () {
   const reachWarnings = Effect.fn("Patches.reachWarnings")(function* (
     companyId: string,
     audience: PatchAudience,
-    manifest: typeof Manifest.Type
+    manifest: typeof Manifest.Type,
+    ownerUserId: string
   ) {
     const uses = Object.values(manifest.uses).filter((use) => use.kind !== "members");
     if (uses.length === 0) return [];
@@ -2971,11 +3113,15 @@ export const make = Effect.gen(function* () {
       companyId,
       everyone.map((person) => person.id)
     );
-    const reach = [...people.values()].filter((person) => Audiences.admits(audience, person));
+    const reach = [...people.values()].filter((person) =>
+      Audiences.admits(audience, person, ownerUserId)
+    );
     /** How many it reaches that `other` doesn't, as words, or nothing when it reaches none. */
-    const beyond = (other: PatchAudience) => {
+    const beyond = (other: PatchAudience, otherOwnerId: string) => {
       if (audience.kind === "public") return other.kind === "public" ? "" : "anyone with the link";
-      const outside = reach.filter((person) => !Audiences.admits(other, person)).length;
+      const outside = reach.filter(
+        (person) => !Audiences.admits(other, person, otherOwnerId)
+      ).length;
       return outside === 0 ? "" : `${outside} ${outside === 1 ? "person" : "people"}`;
     };
     const warnings: string[] = [];
@@ -2985,7 +3131,7 @@ export const make = Effect.gen(function* () {
           Effect.catchTags(dieOnSchemaError)
         );
         if (Option.isNone(source)) continue;
-        const who = beyond(toPatch(source.value).audience);
+        const who = beyond(toPatch(source.value).audience, source.value.ownerUserId);
         const resource =
           use.kind === "sharedTable" ? `table \`${use.table}\`` : `store \`${use.store}\``;
         if (who)
@@ -2997,7 +3143,7 @@ export const make = Effect.gen(function* () {
       const connection = yield* connections
         .audience(companyId, use.id)
         .pipe(Effect.orElseSucceed((): PatchAudience => ({ kind: "company" })));
-      const who = connection.kind === "teams" ? beyond(connection) : "";
+      const who = connection.kind === "teams" ? beyond(connection, "") : "";
       if (who)
         warnings.push(
           `Connection \`${use.id}\` is for selected teams: ${who} who can open this patch aren't on them and can use it through this patch's handlers.`
@@ -3013,6 +3159,8 @@ export const make = Effect.gen(function* () {
     yield* sql`SELECT id FROM companies WHERE id = (SELECT company_id FROM users WHERE id = ${actor.userId}) FOR NO KEY UPDATE`;
     const row = yield* manageable(patchId, actor);
     const patch = toPatch(row);
+    if (patch.audience.kind === "personal" || audience.kind === "personal")
+      return yield* new PersonalBrainProtected();
     if (
       row.deletedAt !== null &&
       row.deletedAt.getTime() + Duration.toMillis(RECOVERY_WINDOW) <=
@@ -3063,7 +3211,7 @@ export const make = Effect.gen(function* () {
       patch: yield* afterChange(patchId),
       audience: yield* reported(patch.companyId, audience),
       warnings: Option.isSome(served)
-        ? yield* reachWarnings(patch.companyId, audience, served.value.manifest)
+        ? yield* reachWarnings(patch.companyId, audience, served.value.manifest, patch.ownerUserId)
         : []
     };
   }, withLifecycleTransaction);
@@ -3076,12 +3224,18 @@ export const make = Effect.gen(function* () {
     const person = (yield* peopleOf(viewer.companyId, [viewer.userId])).get(viewer.userId);
     if (
       person?.active !== true ||
-      (person.role !== "admin" && row.value.ownerUserId !== viewer.userId)
+      (row.value.ownerUserId !== viewer.userId &&
+        (person.role !== "admin" || row.value.scope === "personal"))
     )
       return [];
     const served = yield* findVersionById({ patchId, versionId: row.value.currentVersionId });
     return Option.isSome(served)
-      ? yield* reachWarnings(viewer.companyId, toPatch(row.value).audience, served.value.manifest)
+      ? yield* reachWarnings(
+          viewer.companyId,
+          toPatch(row.value).audience,
+          served.value.manifest,
+          row.value.ownerUserId
+        )
       : [];
   }, Effect.catchTags(dieOnSchemaError));
   const retire = Effect.fn("Patches.retire")(function* (
@@ -3244,6 +3398,7 @@ export const make = Effect.gen(function* () {
     expectedOwnerUserId?: string
   ) {
     const row = yield* manageable(patchId, actor);
+    if (row.scope === "personal") return yield* new PersonalBrainProtected();
     if (!row.admin) return yield* new AdminRequired({ userId: actor.userId });
     if (expectedOwnerUserId !== undefined && row.ownerUserId !== expectedOwnerUserId)
       return yield* new StaleAction({ patchId });
@@ -3261,7 +3416,8 @@ export const make = Effect.gen(function* () {
       target.length === 0 ||
       !Audiences.admits(
         toPatch(row).audience,
-        (yield* peopleOf(row.companyId, [newOwnerUserId])).get(newOwnerUserId)
+        (yield* peopleOf(row.companyId, [newOwnerUserId])).get(newOwnerUserId),
+        row.ownerUserId
       )
     )
       return yield* new InvalidOwner({ userId: newOwnerUserId });
@@ -3476,6 +3632,7 @@ export const make = Effect.gen(function* () {
     countQuotaPatches,
     authorizePublish,
     replay,
+    personalBrain,
     preflight,
     inventory,
     read,

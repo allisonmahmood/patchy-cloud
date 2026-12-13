@@ -110,6 +110,7 @@ export class Content extends Context.Service<
     ) => Effect.Effect<
       Patches.Recorded,
       | Patches.PatchUnavailable
+      | Patches.PersonalBrainExists
       | Patches.PatchConflict
       | Patches.NameTaken
       | Patches.PublishKeyTaken

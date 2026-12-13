@@ -64,6 +64,7 @@ const plainList = (names: readonly string[]) =>
 
 /** Who can open a patch, in a list's Access column: Company, Public, or its teams. */
 export const accessLabel = (audience: ReportedAudience) => {
+  if (audience.kind === "personal") return "Only you";
   if (audience.kind !== "teams") return audience.kind === "public" ? "Public" : "Company";
   const names = audience.teams.map((team) => team.name);
   return names.length <= 2 ? plainList(names) : `${names[0]} and ${names.length - 1} more teams`;
@@ -71,11 +72,13 @@ export const accessLabel = (audience: ReportedAudience) => {
 
 /** Who can open a patch, as a sentence says it. */
 export const audienceText = (audience: ReportedAudience, company: string) =>
-  audience.kind === "public"
-    ? "Anyone on the internet. No sign-in."
-    : audience.kind === "company"
-      ? `Everyone at ${company}`
-      : `People on ${plainList(audience.teams.map((team) => team.name))}`;
+  audience.kind === "personal"
+    ? "Only you and agents authorized as you."
+    : audience.kind === "public"
+      ? "Anyone on the internet. No sign-in."
+      : audience.kind === "company"
+        ? `Everyone at ${company}`
+        : `People on ${plainList(audience.teams.map((team) => team.name))}`;
 
 /**
  * A colleague's live patch the viewer has never opened, which Home and All patches mark with

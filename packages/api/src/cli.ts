@@ -28,6 +28,7 @@ export const CliCommand = Schema.Literals([
   "describe",
   "logs",
   "init",
+  "brain",
   "pull",
   "dev",
   "refresh",

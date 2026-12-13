@@ -93,6 +93,16 @@ export const renderShareDialog = (input: {
   const { viewer } = input;
   const { patch, owner, tier, audience } = input.row;
   const title = patchTitle(patch, viewer.company.name);
+  if (audience.kind === "personal")
+    return dialog({
+      id: "share",
+      title: `Access to ${title}`,
+      mark: patchMark(patch.name, tier),
+      size: "lg",
+      closeHref: input.back,
+      body: "<p>Only you and agents authorized as you can open your Personal Brain. Its audience and owner cannot be changed, and its tables and files cannot be shared.</p>",
+      foot: linkButton("Close", input.back, { kind: "quiet" })
+    });
   const company = viewer.company.name;
   const live = patch.state === "live";
   const isPublic = audience.kind === "public";

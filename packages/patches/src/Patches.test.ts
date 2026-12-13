@@ -11,6 +11,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
@@ -1860,5 +1861,135 @@ it.layer(
             )
           );
       })
+  );
+});
+
+it.layer(
+  Layer.fresh(
+    Patches.layer.pipe(
+      Layer.provideMerge(recordingAnalytics),
+      Layer.provideMerge(Fixtures.database)
+    )
+  )
+)("Personal Brain protection", (it) => {
+  it.effect("keeps a Personal Brain private from members and admin management", () =>
+    Effect.gen(function* () {
+      const service = yield* Patches.Patches;
+      const request = input({
+        personalBrain: { initialTemplateVersion: 1 },
+        manifest: { ...Fixtures.manifest, tier: 2 }
+      });
+      const created = yield* create(request);
+      assert.equal(created.scope, "personal");
+      assert.deepEqual(created.audience, { kind: "personal" });
+      assert.isTrue(
+        yield* service.admitsMember(request.patchId, uploader.company.id, uploader.user.id)
+      );
+      assert.isFalse(
+        yield* service.admitsMember(request.patchId, uploader.company.id, reader.user.id)
+      );
+      assert.isFalse(
+        yield* service.admitsMember(request.patchId, uploader.company.id, admin.user.id)
+      );
+      assert.equal(
+        (yield* service.manage(request.patchId, administrator).pipe(Effect.flip))._tag,
+        "PatchUnavailable"
+      );
+      const list = yield* service.list({
+        companyId: admin.company.id,
+        userId: admin.user.id,
+        state: "all",
+        managed: true,
+        canOpen: () => true
+      });
+      assert.isFalse(list.some((row) => row.patch.id === request.patchId));
+      assert.equal(
+        (yield* service
+          .setSharing({ patchId: request.patchId, actor: owner, audience: { kind: "company" } })
+          .pipe(Effect.flip))._tag,
+        "PersonalBrainProtected"
+      );
+      assert.equal(
+        (yield* service.reassign(request.patchId, owner, reader.user.id).pipe(Effect.flip))._tag,
+        "PersonalBrainProtected"
+      );
+      assert.equal(
+        (yield* service
+          .setSharing({ patchId: request.patchId, actor: owner, audience: { kind: "personal" } })
+          .pipe(Effect.flip))._tag,
+        "PersonalBrainProtected"
+      );
+      const updated = yield* update(request.patchId, {
+        manifest: { ...Fixtures.manifest, tier: 2 }
+      });
+      assert.equal(updated.scope, "personal");
+      assert.equal(updated.versionNumber, 2);
+      const brain = (yield* service.personalBrain(
+        uploader.company.id,
+        uploader.user.id,
+        "https://patchy.example"
+      )).brain!;
+      assert.equal(brain.patchId, request.patchId);
+      assert.equal(brain.initialTemplateVersion, 1);
+      assert.equal(brain.versionNumber, 2);
+      yield* service.retire(request.patchId, owner);
+      assert.equal(
+        (yield* service.personalBrain(
+          uploader.company.id,
+          uploader.user.id,
+          "https://patchy.example"
+        )).brain!.state,
+        "retired"
+      );
+      const replacement = input({
+        personalBrain: { initialTemplateVersion: 1 },
+        manifest: { ...Fixtures.manifest, tier: 2 }
+      });
+      assert.equal((yield* create(replacement).pipe(Effect.flip))._tag, "PersonalBrainExists");
+      yield* service.delete(request.patchId, owner);
+      assert.equal(
+        (yield* service.personalBrain(
+          uploader.company.id,
+          uploader.user.id,
+          "https://patchy.example"
+        )).brain!.state,
+        "deleted"
+      );
+      yield* service.restore(request.patchId, owner);
+      assert.isTrue(
+        yield* service.admitsMember(request.patchId, uploader.company.id, uploader.user.id)
+      );
+    })
+  );
+  it.effect("concurrent Personal Brain creates converge without updating the winner", () =>
+    Effect.gen(function* () {
+      const service = yield* Patches.Patches;
+      const a = Fixtures.recordInput(quota, {
+        personalBrain: { initialTemplateVersion: 1 },
+        manifest: { ...Fixtures.manifest, tier: 2 },
+        livePatchQuota: 1
+      });
+      const b = Fixtures.recordInput(quota, {
+        personalBrain: { initialTemplateVersion: 1 },
+        manifest: { ...Fixtures.manifest, tier: 2 },
+        livePatchQuota: 1
+      });
+      const results = yield* Effect.all(
+        [Fixtures.record(a).pipe(Effect.result), Fixtures.record(b).pipe(Effect.result)],
+        { concurrency: 2 }
+      );
+      const successes = results.filter(Result.isSuccess);
+      const failures = results.filter(Result.isFailure);
+      assert.equal(successes.length, 1);
+      assert.equal(failures.length, 1);
+      assert.equal(failures[0]!.failure._tag, "PersonalBrainExists");
+      const brain = (yield* service.personalBrain(
+        quota.company.id,
+        quota.user.id,
+        "https://patchy.example"
+      )).brain!;
+      assert.equal(brain.patchId, successes[0]!.success.patchId);
+      assert.equal(brain.versionNumber, 1);
+    })
   );
 });

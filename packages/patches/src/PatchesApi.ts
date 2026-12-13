@@ -72,6 +72,7 @@ import {
   PatchGuests,
   Manifest,
   PublishRequest,
+  PersonalBrainExists,
   PublishRefused,
   PublishKeyConflict,
   type PublishMetadata,
@@ -202,12 +203,16 @@ const audienceRefused = (code: (typeof AudienceRefused.Type)["code"], error: str
   Effect.succeed(audienceRefusal(code, error));
 /** `UpgradeRequired` says which CLI describes the audience, so it is answered where that's known. */
 const audienceFailures = {
+  PersonalBrainProtected: (error: Audiences.PersonalBrainProtected) =>
+    audienceRefused("personal_brain_protected", error.message),
   InvalidAudienceTeams: (error: Audiences.InvalidAudienceTeams) =>
     audienceRefused("invalid_audience_teams", error.message),
   AudienceExcludesOwner: (error: Audiences.AudienceExcludesOwner) =>
     audienceRefused("audience_excludes_owner", error.message)
 };
 const lifecycleFailures = {
+  PersonalBrainProtected: (error: Audiences.PersonalBrainProtected) =>
+    audienceRefused("personal_brain_protected", error.message),
   OwnerAccessLost: (error: Patches.OwnerAccessLost) =>
     audienceRefused("owner_access_lost", error.message),
   NotOwner: (error: Patches.NotOwner) =>
@@ -274,6 +279,7 @@ const patchGuest = (guest: GuestGrants.Guest) =>
   });
 /** Who may manage the patch: the owner check every guest act makes first. */
 const managerFailures = {
+  PersonalBrainProtected: lifecycleFailures.PersonalBrainProtected,
   OwnerAccessLost: lifecycleFailures.OwnerAccessLost,
   NotOwner: lifecycleFailures.NotOwner,
   PatchUnavailable: ownerFailures.PatchUnavailable,
@@ -632,6 +638,15 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
     });
 
     return handlers
+      .handle(
+        "personalBrain",
+        Effect.fn("PatchesApi.personalBrain")(function* () {
+          const identity = yield* CurrentIdentity;
+          return yield* patches
+            .personalBrain(identity.company.id, identity.user.id, publicBaseUrl)
+            .pipe(Effect.orDie);
+        })
+      )
       .handleRaw("publish", () =>
         Effect.gen(function* () {
           const identity = yield* CurrentIdentity;
@@ -805,7 +820,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
               code: "live_patch_quota_exceeded",
               quota: livePatchesPerUser
             });
-          if (patchId === null) {
+          if (patchId === null && payload.personalBrain === undefined) {
             const counted = yield* patches
               .countQuotaPatches(identity.user.id)
               .pipe(Effect.catchTags({ SqlError: Effect.die }));
@@ -831,6 +846,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
           const recorded = yield* content
             .publish({
               patchId,
+              personalBrain: payload.personalBrain,
               companyId: identity.company.id,
               ownerUserId: identity.user.id,
               machineTokenId: identity.machine.id,
@@ -865,6 +881,15 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
                 UpgradeRequired: (error) => replayOrRespond(upgradeRequired(error)),
                 ...tierFailures,
                 PatchUnavailable: () => replayOrRespond(notFound()),
+                PersonalBrainExists: (error) =>
+                  replayOrRespond(
+                    refuse(PersonalBrainExists, {
+                      ok: false,
+                      code: "personal_brain_exists",
+                      patchId: error.patchId,
+                      error: error.message
+                    })
+                  ),
                 PatchConflict: () =>
                   replayOrRespond(refuse(Conflict, { ok: false, error: "Patch already exists." })),
                 NameTaken: (error) =>

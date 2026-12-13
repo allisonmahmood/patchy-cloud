@@ -237,5 +237,16 @@ export const migrations: Migrations = {
       created_at TIMESTAMPTZ NOT NULL,
       PRIMARY KEY (user_id, patch_id)
     )`
+  ),
+  // Personal identity survives lifecycle changes until the patch is reclaimed.
+  "0052_personal_brains": ddl(
+    `ALTER TABLE patches DROP CONSTRAINT patches_scope_check,
+      ADD CONSTRAINT patches_scope_check CHECK (scope IN ('company', 'public', 'teams', 'personal')),
+      ADD COLUMN personal_brain_template_version INTEGER,
+      ADD CONSTRAINT patches_personal_brain_check CHECK (
+        (personal_brain_template_version IS NULL AND scope <> 'personal') OR
+        (personal_brain_template_version IS NOT NULL AND personal_brain_template_version > 0 AND scope = 'personal'))`,
+    `CREATE UNIQUE INDEX personal_brain_owner ON patches(company_id, owner_user_id)
+      WHERE personal_brain_template_version IS NOT NULL`
   )
 };

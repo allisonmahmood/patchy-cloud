@@ -3768,6 +3768,72 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
   );
 });
 
+it.layer(Layer.fresh(publishLayer))("Personal Brain setup", (it) => {
+  it.effect(
+    "looks up only the authenticated owner and preserves private identity on replay and resume",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* client.pipe(Effect.provide(Fixtures.as(uploader)));
+        const other = yield* client.pipe(Effect.provide(Fixtures.as(reader)));
+        const administrator = yield* client.pipe(Effect.provide(Fixtures.as(admin)));
+        assert.equal((yield* owner.personalBrain()).brain, null);
+        const payload = yield* consumingRequest({
+          html: html("Empty Personal Brain"),
+          manifest: Fixtures.manifest,
+          personalBrain: { initialTemplateVersion: 1 }
+        });
+        const created = yield* owner.publish({ payload });
+        assert.equal(created.scope, "personal");
+        assert.deepEqual(created.audience, { kind: "personal" });
+        assert.deepEqual(yield* owner.publish({ payload }), created);
+        const lookup = yield* owner.personalBrain();
+        assert.equal(lookup.brain!.patchId, created.patchId);
+        assert.equal(lookup.brain!.initialTemplateVersion, 1);
+        assert.equal(lookup.brain!.versionNumber, 1);
+        assert.equal((yield* other.personalBrain()).brain, null);
+        const duplicate = yield* owner
+          .publish({ payload: new PublishRequest({ ...payload, publishKey: crypto.randomUUID() }) })
+          .pipe(Effect.flip);
+        assert.deepEqual(
+          { ...duplicate },
+          {
+            ok: false,
+            code: "personal_brain_exists",
+            patchId: created.patchId,
+            error:
+              "Your Personal Brain already exists. Resume it instead of publishing a replacement."
+          }
+        );
+        for (const viewer of [other, administrator]) {
+          assert.deepEqual(
+            yield* viewer
+              .detail({ params: { patchRef: created.patchId }, query: {} })
+              .pipe(Effect.flip),
+            { ok: false, error: "Patch not found." }
+          );
+          assert.deepEqual(
+            yield* viewer.inventory({ params: { patchId: created.patchId } }).pipe(Effect.flip),
+            { ok: false, error: "Patch not found." }
+          );
+          const listed = yield* viewer.list({ query: { state: "all" } });
+          assert.isFalse(listed.patches.some((patch) => patch.id === created.patchId));
+        }
+        const changed = yield* owner
+          .share({
+            params: { patchId: created.patchId },
+            payload: new ShareRequest({ scope: "company" })
+          })
+          .pipe(Effect.flip);
+        assert.equal(decodeAudienceRefused(changed).code, "personal_brain_protected");
+        yield* owner.retire({
+          params: { patchId: created.patchId },
+          payload: new ForceRequest({})
+        });
+        assert.equal((yield* owner.personalBrain()).brain!.state, "retired");
+      })
+  );
+});
+
 it.layer(Layer.fresh(publishLayer))("tier 2 publishing", (it) => {
   it.effect(
     "retains both artifacts and prevents public sharing, publishing and rollback",

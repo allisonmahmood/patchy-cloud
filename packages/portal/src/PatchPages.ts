@@ -696,6 +696,7 @@ const post = Effect.fn("PatchPages.post")(function* (name: string, action: Patch
           });
   return yield* run.pipe(
     Effect.catchTags({
+      PersonalBrainProtected: (error) => invalid(error.message),
       StaleAction: () => stale(),
       OwnerAccessLost: (error) => render(name, { status: 403, notice: error.message }),
       NotOwner: () => render(name, { status: 403, notice: forbidden }),

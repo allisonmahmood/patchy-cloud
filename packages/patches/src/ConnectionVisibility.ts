@@ -15,10 +15,11 @@ export const make = Effect.gen(function* () {
     Request: Schema.String,
     Result: Schema.Struct({
       id: Schema.String,
-      scope: Schema.Literals(["company", "public", "teams"]),
+      ownerUserId: Schema.String,
+      scope: Schema.Literals(["company", "public", "teams", "personal"]),
       teamIds: Schema.Array(Schema.String)
     }),
-    execute: (companyId) => sql`SELECT p.id, p.scope,
+    execute: (companyId) => sql`SELECT p.id, p.scope, p.owner_user_id AS "ownerUserId",
       ARRAY(SELECT team_id FROM patch_audience_teams WHERE patch_id = p.id) AS "teamIds"
       FROM patches p WHERE p.company_id = ${companyId} AND p.disabled_at IS NULL`
   });
@@ -28,7 +29,9 @@ export const make = Effect.gen(function* () {
         const [person] = yield* teams.people(companyId, [userId]);
         if (person === undefined) return [];
         return (yield* rows(companyId))
-          .filter((row) => Audiences.admits(Audiences.stored(row.scope, row.teamIds), person))
+          .filter((row) =>
+            Audiences.admits(Audiences.stored(row.scope, row.teamIds), person, row.ownerUserId)
+          )
           .map((row) => row.id);
       },
       Effect.catchTags({ SchemaError: Effect.die })

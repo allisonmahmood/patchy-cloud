@@ -3,7 +3,7 @@
  * the contract every command's failure is rendered through. In text mode a
  * result is the lines agents already read and a failure follows any warnings on
  * stderr. Under `--json` a result is exactly one document on stdout and a
- * failure is `{ ok: false, error, kind, code?, state?, owner?, dependants?,
+ * failure is `{ ok: false, error, kind, code?, patchId?, state?, owner?, dependants?,
  * sources?, purgeAt?, versionNumber?, baseVersion?, latestVersion?, publishedBy?,
  * publishedAt?, admins?, reason?, from?, details?, retryAfterSeconds?, feedbackHint?,
  * warnings? }` on stderr, with the other stream empty.
