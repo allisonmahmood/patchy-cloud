@@ -3246,7 +3246,10 @@ with its original digest. An older rerun cannot move `latest` back.
 
 Only after a successful push, a separate job creates the GitHub release at
 that SHA. Its notes come from the build's What's new, including the machine-readable
-changes that instances check. A rerun accepts an existing tag only at the same
+changes that instances check. The announcement includes only whole changes
+that fit, with a pointer to What’s new for the rest. If even the newest release
+exceeds the machine-readable budget, instances still offer its version and
+update command without a change list. A rerun accepts an existing tag only at the same
 commit and never marks an older announcement as the latest.
 
 A publication failure leaves production alone. Open the failed publish run and
