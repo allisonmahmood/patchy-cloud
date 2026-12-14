@@ -228,8 +228,8 @@ npm, pnpm, Node, proxy or curl settings; Compose reads its own private env file 
 shipped configuration, away from any local operator settings. Playwright runs in the journey's own process, so your `DEBUG`,
 `DEBUG_FILE`, `PWDEBUG` and `SELENIUM_REMOTE_URL` are cleared before it loads. The
 compose project gets a random name and is taken down with its volumes, tried again
-after a takedown that fails or times out even when nothing is left right after it,
-and the stock instance has no receiver. The journey disables update checks. Setup and login codes, invite and setup line
+after a takedown that fails or times out even when nothing is left right after it.
+The journey disables telemetry, feedback and update checks. Setup and login codes, invite and setup line
 secrets, OAuth codes and tokens and passwords are masked in everything it prints or
 saves, and a page that shows one gets no screenshot.
 

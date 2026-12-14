@@ -16,6 +16,7 @@ const REGISTRY =
 const container = `patchy-publish-${randomBytes(6).toString("hex")}`;
 const commit = "a".repeat(40);
 const title = `Deploy and publish ${commit}`;
+const projectToken = "phc_selfHostedTest";
 const bump = (sha) => (sha === commit ? "0.53.0" : "0.52.0");
 assert.equal(deployedRelease(title, commit, bump), "0.53.0");
 for (const other of [
@@ -42,7 +43,7 @@ for (const job of Object.values(workflow.jobs))
       execFileSync("bash", ["-n"], { input: step.run.replace(/\$\{\{.*?\}\}/g, "value") });
 
 const scratch = mkdtempSync(path.join(tmpdir(), "patchy-publish-"));
-const image = (commit, id, { carries = [] } = {}) => {
+const image = (commit, id, { carries = [], token = projectToken } = {}) => {
   const directory = path.join(scratch, `image-${randomBytes(4).toString("hex")}`);
   mkdirSync(directory);
   // Each image's layer differs, so each has a digest of its own.
@@ -55,6 +56,7 @@ const image = (commit, id, { carries = [] } = {}) => {
       Env: [
         "PATH=/usr/local/bin:/usr/bin:/bin",
         `PATCHY_DEPLOYMENT_REVISION=${commit}`,
+        ...(token ? [`PATCHY_RECEIVER_KEY=${token}`] : []),
         ...carries
       ],
       Labels: {
@@ -102,7 +104,14 @@ try {
   const second = image(commit, 55);
   const digest = (tag) => exec("crane", ["digest", `${repo}:${tag}`]);
   const push = (item, version = "0.53.0", sha = commit) =>
-    publish(repo, sha, version, item.tarball);
+    publish(repo, sha, version, item.tarball, projectToken);
+  for (const token of ["", "phx_private", undefined])
+    assert.throws(
+      () => publish(repo, commit, "0.53.0", first.tarball, token),
+      /public PostHog project token/
+    );
+  for (const token of ["", "phc_otherProject"])
+    assert.throws(() => push(image(commit, 53, { token })), /expected public project token/);
   const other = "b".repeat(40);
   assert.throws(() => push(first, "0.53.0", other), /does not match/);
   assert.throws(() => push(second), /does not match/);

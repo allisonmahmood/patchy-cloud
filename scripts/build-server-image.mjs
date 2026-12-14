@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { receiverSetting } from "./self-hosted-publish.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({
@@ -27,6 +28,7 @@ const { values } = parseArgs({
     tag: { type: "string", default: "patchy-server:local" },
     target: { type: "string", default: "hosted" },
     stage: { type: "string" },
+    "public-project-token": { type: "string" },
     help: { type: "boolean", default: false }
   }
 });
@@ -49,6 +51,8 @@ Fleet operations, such as a deploy's promote: bun dist/fleet.js.
 --target self-hosted builds a self-hosted instance's image instead: the same runtime with
 bun dist/selfhost.js as its command and its build revision in PATCHY_DEPLOYMENT_REVISION,
 never with the display font, and with patch files under the data directory it picks.
+For official self-hosted images only, --public-project-token phc_... enables the daily
+heartbeat and feedback. The token is public and visible to anyone with the image.
 bun dist/reset-password.js <email> run in it prints a reset link for that account. Both images
 carry both entry files; a hosted image never runs either.`);
   process.exit(0);
@@ -56,6 +60,10 @@ carry both entry files; a hosted image never runs either.`);
 if (values.target !== "hosted" && values.target !== "self-hosted")
   throw new Error(`--target is hosted or self-hosted, not ${values.target}.`);
 const selfHosted = values.target === "self-hosted";
+const projectToken = values["public-project-token"];
+if (projectToken !== undefined && (!selfHosted || values.stage !== undefined))
+  throw new Error("--public-project-token is only for a complete self-hosted image.");
+const reporting = projectToken === undefined ? [] : [receiverSetting(projectToken)];
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("The server image recipe requires Linux x64 (the ECS X86_64 target).");
 }
@@ -352,7 +360,7 @@ try {
         // The self-hosted entrypoint keeps patch files under its data directory, and reports the
         // build in /healthz/deep, as a Patchy Cloud host reports the one its task definition names.
         ...(selfHosted
-          ? [`PATCHY_DEPLOYMENT_REVISION=${revision}`]
+          ? [`PATCHY_DEPLOYMENT_REVISION=${revision}`, ...reporting]
           : ["PATCHY_STORAGE_DIR=/data/patches"])
       ],
       ExposedPorts: { "3000/tcp": {} },

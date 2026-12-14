@@ -30,10 +30,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { leftovers, takeDown } from "./self-hosted-compose.mjs";
+import { receiverSetting } from "./self-hosted-publish.mjs";
 
 const { values } = parseArgs({
   options: {
     image: { type: "string", default: "patchy-self-hosted:ci" },
+    "public-project-token": { type: "string" },
     project: { type: "string" }
   }
 });
@@ -76,7 +78,10 @@ const env = {
 const overrides = mkdtempSync(path.join(tmpdir(), "patchy-self-hosted-smoke-"));
 const shipped = path.join(overrides, "compose.yaml");
 copyFileSync(path.join(root, "self-hosted/compose.yaml"), shipped);
-writeFileSync(path.join(overrides, ".env.instance"), "PATCHY_UPDATE_CHECK=off\n");
+writeFileSync(
+  path.join(overrides, ".env.instance"),
+  "PATCHY_UPDATE_CHECK=off\nPATCHY_TELEMETRY=off\nPATCHY_FEEDBACK=off\n"
+);
 const override = (name, services) => {
   const file = path.join(overrides, `${name}.yaml`);
   writeFileSync(file, JSON.stringify({ services }));
@@ -213,8 +218,12 @@ const logins = (project, files = []) => {
   );
   if (users.join(" ") !== "patchy_platform patchy_provisioning patchy_data")
     throw new Error(`The server signs in as ${users.join(", ")}, not Patchy's three logins.`);
-  if (/^(PATCHY_GITHUB_APP_|PATCHY_RECEIVER_|PATCHY_POSTHOG_|CLERK_)/m.test(server))
-    throw new Error("The stock instance received integration or reporting settings.");
+  const token = values["public-project-token"];
+  const settings = server
+    .split("\n")
+    .filter((line) => /^(PATCHY_GITHUB_APP_|PATCHY_RECEIVER_|PATCHY_POSTHOG_|CLERK_)/.test(line));
+  if (!isDeepStrictEqual(settings, token === undefined ? [] : [receiverSetting(token)]))
+    throw new Error("The instance received unexpected integration or reporting settings.");
   if (server.includes(env.POSTGRES_PASSWORD))
     throw new Error("The server's environment holds the superuser's password.");
   const held = {
