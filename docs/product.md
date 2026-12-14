@@ -1760,7 +1760,8 @@ chooses the port and its security as one choice, 993 (TLS) by default or 143
 password is sealed under the keyring together with the endpoint, and goes only
 to that host, after the network checks:
 
-- the host resolves, and every address it resolves to must be public;
+- the host resolves, and every address must be public or on a private network
+  [allowed by the operator](OPERATIONS.md#integration-settings);
 - the session connects to the address it checked, with SNI and certificate
   verification against the typed host, over TLS 1.2 or later, with no switch to
   skip verification; 143 must offer STARTTLS before anything else is sent;
@@ -2200,8 +2201,9 @@ searches the web.
 connect by the address of their API, such as `https://llm.example.com/v1`, and a
 key, sealed together: the one place Patchy's host dials somewhere a company
 chose, with its key attached. Patchy dials it only over `https`, on port 443, by
-its name and never an IP address, and only while that name resolves to public
-addresses: each dial, at connect, its key check, suggestions, a test call and
+its name and never an IP address. Each address must be public or on a private
+network [allowed by the operator](OPERATIONS.md#integration-settings).
+Each dial, at connect, its key check, suggestions, a test call and
 every call, resolves the name once, checks every answer and connects to the
 address it checked, never through a proxy and never following a redirect. Its
 key goes to that address alone: Replace key keeps the address, and Change

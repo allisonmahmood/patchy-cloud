@@ -900,11 +900,11 @@ const testRefusal = (
               return {
                 message:
                   error.refusedAddress === "private"
-                    ? `${named}'s address resolves to an address that isn't public, which Patchy never dials, so nothing was sent.`
+                    ? `${named}'s address resolves to an address this Patchy doesn't allow, so nothing was sent.`
                     : `Patchy can't read or dial the address ${named} holds, so nothing was sent.`,
                 then:
                   error.refusedAddress === "private"
-                    ? "Change it to an address that resolves to public ones."
+                    ? "Check the endpoint and its network settings."
                     : "Change address gives it one, with a key for it.",
                 ...(provider === undefined
                   ? {}

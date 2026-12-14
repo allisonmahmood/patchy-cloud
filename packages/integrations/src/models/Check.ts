@@ -93,11 +93,10 @@ export class KeyCheckRefused extends Schema.TaggedError<KeyCheckRefused>()(
           return "The endpoint doesn't accept this key.";
         case "permission":
           return "This key may not list the endpoint's models, which Patchy reads to check it. Give it permission to list models, or connect a key that has it.";
-        // Nothing at all, or an address Patchy never dials: a private network's, loopback,
-        // link-local or a cloud's metadata.
+        // No answer, or at least one address this instance refuses.
         case "address":
           if (this.privateDisabled) return Addresses.hint;
-          return "This address doesn't resolve to a public address, which is all Patchy dials.";
+          return "This name doesn't resolve or points to an address this Patchy doesn't allow.";
         case "quota":
           return "The endpoint refused for the account's billing, credit or spend limit.";
         case "rate":

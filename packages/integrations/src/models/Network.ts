@@ -149,7 +149,7 @@ export const loopback = (gateways: () => ReadonlyArray<LoopbackGateway>) => {
  * Why an address isn't dialled; nothing was sent. `form`: not one Patchy keeps
  * (`Models.canonicalAddress`). `unresolved`: its name resolves to nothing. `unavailable`: its
  * name couldn't be resolved for now. `private`: it resolves, wholly or in part, to an address
- * that isn't public, such as a private network's, loopback, link-local or a cloud's metadata.
+ * the instance doesn't allow, such as loopback, link-local or a cloud's metadata.
  */
 export class AddressRefused extends Schema.TaggedError<AddressRefused>()("ModelsAddressRefused", {
   privateDisabled: Schema.optionalKey(Schema.Boolean),
@@ -165,7 +165,8 @@ export class AddressRefused extends Schema.TaggedError<AddressRefused>()("Models
       case "unavailable":
         return `${this.host ?? "The address"} couldn't be resolved for now.`;
       case "private":
-        return `${this.host ?? "The address"} resolves to an address that isn't public, which Patchy never dials.`;
+        if (this.privateDisabled) return Addresses.hint;
+        return `${this.host ?? "The address"} resolves to an address this Patchy doesn't allow.`;
     }
   }
 }
