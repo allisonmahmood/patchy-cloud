@@ -24,7 +24,7 @@ export interface ConsumeOptions {
   readonly window: Duration.Input;
 }
 
-export type ConsumeResult =
+type Decision =
   | {
       readonly allowed: true;
       readonly remaining: number;
@@ -48,13 +48,13 @@ export type ConsumeResult =
 export const MAX_TRACKED_KEYS = registry["rate.trackedKeys"].default;
 
 /** The exact end of a spent window, including on the attempt that spends its last slot. */
-type WindowResult = ConsumeResult & { readonly exhaustedUntil?: number };
+export type ConsumeResult = Decision & { readonly exhaustedUntil?: number };
 
 export class Limits extends Context.Service<
   Limits,
   {
     /** Spends one attempt from the key's current window, or reports why not. */
-    readonly consume: (options: ConsumeOptions) => Effect.Effect<WindowResult>;
+    readonly consume: (options: ConsumeOptions) => Effect.Effect<ConsumeResult>;
   }
 >()("@patchy/limits/Limits") {}
 
@@ -93,7 +93,7 @@ export const make = Effect.sync(() => {
 
   const consume = Effect.fn("Limits.consume")(function* (
     options: ConsumeOptions
-  ): Effect.fn.Return<WindowResult> {
+  ): Effect.fn.Return<ConsumeResult> {
     const at = yield* now;
     const window = windows.get(options.key);
 

@@ -116,15 +116,17 @@ it.effect(
           assert.isTrue(query.startsWith(call!.sql!));
           assert.notInclude(JSON.stringify(call), "parameter-secret");
         }
-        const repeat = yield* api.call({
-          payload: envelope("postgres.query", args),
-          headers,
-          responseMode: "response-only"
-        });
-        assert.strictEqual(repeat.status, 429);
-        const early = decodeFailure(yield* repeat.json);
-        assert.strictEqual(early.code, "rate_limited");
-        assert.isUndefined(early.correlationId);
+        for (const cookie of [headers.cookie, `${headers.cookie}; extra=1`]) {
+          const repeat = yield* api.call({
+            payload: envelope("postgres.query", args),
+            headers: { ...headers, cookie },
+            responseMode: "response-only"
+          });
+          assert.strictEqual(repeat.status, 429);
+          const early = decodeFailure(yield* repeat.json);
+          assert.strictEqual(early.code, "rate_limited");
+          assert.isUndefined(early.correlationId);
+        }
         assert.strictEqual(executions, 0);
       }).pipe(
         Effect.provide(

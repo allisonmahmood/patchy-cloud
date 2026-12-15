@@ -1235,8 +1235,8 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "Postgres failures include `relation_unknown`, `invalid_query`, `shape_mismatch`, " +
           "`invalid_cursor`, `offset_exhausted` and integration boundary codes. `invalid_query` " +
           "details retain the source message, SQLSTATE and position. Integration attempts are " +
-          "logged before execution, including denials and failures with trusted attribution; " +
-          "only query logs SQL text (up to 8 KiB), never parameters. " +
+          "logged after the viewer rate check and before execution, including later denials and failures. " +
+          "Only query logs SQL text (up to 8 KiB), never parameters. " +
           "`pidgeon.read { connection, operation, input }` and `pidgeon.write { connection, operation, input }` " +
           "run the operations Patchy writes for one declared Pidgeon inbox, which Patchy fills in: " +
           "reads `threads.list`, `threads.get`, `messages.get`, `messages.search` and `labels.list`; " +

@@ -745,6 +745,8 @@ export const make = (
           yield* WideEvents.enrich({ viewerId: identity.user.id });
           if (identity.company.id !== version.companyId)
             return yield* denied.pipe(Effect.andThen(new AccessDenied({})));
+          // A changed cookie can miss the shortcut. Refuse before opening a runtime log row.
+          yield* charge(`runtime:${identity.user.id}:${version.patchId}`, caller);
         }
         const binding = Binding.Binding.of({
           ...version,
@@ -754,8 +756,6 @@ export const make = (
           correlationId: yield* cryptography.internalId("call")
         });
         const admit = Effect.gen(function* () {
-          if (identity !== null)
-            yield* charge(`runtime:${identity.user.id}:${version.patchId}`, caller);
           if (integration && byteLength !== undefined && byteLength > maxBytes)
             return yield* new TooLarge({ maxBytes, limitId });
           if (Exit.isFailure(requestAdmission))
@@ -796,8 +796,7 @@ export const make = (
             yield* options.admitCompany(version.companyId);
           if (draining) return yield* new Draining();
         });
-        // Log integration attempts with a verified binding before the remaining checks.
-        // Early rate refusals have no binding and emit only a wide event.
+        // Log in-budget integration attempts before the remaining checks.
         if (!integration) yield* admit;
         if (input.op === "server.call") {
           if (Option.isNone(invocations)) return yield* new InvocationUnavailable();
