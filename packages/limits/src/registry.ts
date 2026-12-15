@@ -2056,8 +2056,7 @@ export const registry = {
     overridable: false
   },
   "invites.sends.perHour": {
-    kind: "operating",
-    configuration: "legacy",
+    kind: "contract",
     default: 20,
     unit: "attempts/hour",
     scope: "company",

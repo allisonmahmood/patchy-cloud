@@ -632,7 +632,7 @@ it.layer(services)("company page and actions", (it) => {
         for (const [email, problem] of [
           ["ok@example.com <b>bad</b>", "&lt;b&gt;bad&lt;/b&gt; is not an email address"],
           [" \n ", "Enter at least one email address."],
-          [tooMany.join("\n"), "That is 51 addresses. Send up to 50 at a time."]
+          [tooMany.join("\n"), "That is 51 addresses. Enter up to 50 at a time."]
         ] as const) {
           const response = yield* send(
             "/settings/people/invites",
@@ -702,7 +702,7 @@ it.layer(services)("company page and actions", (it) => {
         assert.strictEqual(counted.status, 422);
         assert.include(
           main(yield* Effect.promise(() => counted.text())),
-          "That is 100 addresses. Send up to 50 at a time."
+          "That is 100 addresses. Enter up to 50 at a time."
         );
       })
   );
@@ -1125,7 +1125,8 @@ it.layer(services)("company page and actions", (it) => {
         assert.include(open, '<form method="post" action="/settings/people/invites" novalidate>');
         assert.include(open, '<label class="field-label" for="invite-email">Emails</label>');
         assert.include(open, '<legend class="field-label">Role</legend>');
-        assert.include(open, "Separate them with commas or new lines. Up to 50 at once.");
+        assert.include(open, "Paste up to 50 addresses, separated by commas or new lines.");
+        assert.include(open, "Your company can send 20 invites per hour, including resends.");
         assert.include(open, "Invites expire after 30 days");
         assert.match(open, /name="role" value="member" checked/);
         assert.match(open, /<textarea\b[^>]*autofocus/);

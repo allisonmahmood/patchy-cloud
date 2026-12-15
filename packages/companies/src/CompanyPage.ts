@@ -352,7 +352,7 @@ const inviteDialog = (draft: Draft | undefined, filter: Filter) =>
     body: `${field({
       id: "invite-email",
       label: "Emails",
-      hint: `Separate them with commas or new lines. Up to ${inviteBatch} at once.`,
+      hint: `Paste up to ${inviteBatch} addresses, separated by commas or new lines. Your company can send ${registry["invites.sends.perHour"].default} invites per hour, including resends.`,
       ...(draft?.problem === undefined ? {} : { error: draft.problem }),
       control: (aria) =>
         textarea(aria, {
@@ -830,7 +830,7 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
           : invalid.length > 0
             ? `${invalid.join(", ")} ${invalid.length === 1 ? "is not an email address" : "are not email addresses"}. Fix ${invalid.length === 1 ? "it" : "them"} and send again.`
             : list.length > inviteBatch
-              ? `That is ${list.length} addresses. Send up to ${inviteBatch} at a time.`
+              ? `That is ${list.length} addresses. Enter up to ${inviteBatch} at a time.`
               : undefined;
       if (problem) return yield* render(viewer, { filter, draft: { text, role, problem } });
       // Each address is its own invitation: a refusal or a failed save stops that address only.
