@@ -498,8 +498,10 @@ targets share an address limit so made-up patch ids cannot fill the host's
 counters. Once a caller spends the allowance, the host can answer repeats from
 the same browser and version with `rate_limited` and `retryAfter` in seconds
 before a version or session lookup. It remembers only a digest and the window's
-end for this shortcut. Company admission applies after the viewer and operation
-pass their checks. Each frame allows 32 outstanding requests and 64 MiB held.
+end for this shortcut. These early refusals emit a wide event without attribution.
+Even if the browser names an integration, they create no runtime log entry and
+run no operation. Company admission applies after the viewer and operation pass
+their checks. Each frame allows 32 outstanding requests and 64 MiB held.
 The data-operation limits are below.
 
 Each runtime HTTP call, including file-byte requests and refusals, also emits one

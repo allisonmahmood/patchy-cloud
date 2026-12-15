@@ -87,6 +87,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const api = yield* Fixtures.client;
         const query = `SELECT $1 -- ${"é".repeat(5000)}`;
+        const headers = authenticatedHeaders();
         const args = {
           connection: "sales",
           sql: query,
@@ -96,7 +97,7 @@ it.effect(
         for (const payload of [{ ...args, connectionId: "forged-connection" }, args]) {
           const response = yield* api.call({
             payload: envelope("postgres.query", payload),
-            headers: authenticatedHeaders(),
+            headers,
             responseMode: "response-only"
           });
           assert.strictEqual(response.status, 403);
@@ -115,27 +116,39 @@ it.effect(
           assert.isTrue(query.startsWith(call!.sql!));
           assert.notInclude(JSON.stringify(call), "parameter-secret");
         }
+        const repeat = yield* api.call({
+          payload: envelope("postgres.query", args),
+          headers,
+          responseMode: "response-only"
+        });
+        assert.strictEqual(repeat.status, 429);
+        const early = decodeFailure(yield* repeat.json);
+        assert.strictEqual(early.code, "rate_limited");
+        assert.isUndefined(early.correlationId);
         assert.strictEqual(executions, 0);
       }).pipe(
         Effect.provide(
-          Fixtures.layer({
-            "postgres.query": Runtime.handler(
-              {
-                kind: "integration",
-                access: "read",
-                argsLimitId: "runtime.postgres.bytes",
-                input: PostgresQuery,
-                output: PostgresRows,
-                connectionId,
-                sql: queryText
-              },
-              () =>
-                Effect.sync(() => {
-                  executions++;
-                  return { ok: true as const, rows: [] };
-                })
-            )
-          })
+          Fixtures.layer(
+            {
+              "postgres.query": Runtime.handler(
+                {
+                  kind: "integration",
+                  access: "read",
+                  argsLimitId: "runtime.postgres.bytes",
+                  input: PostgresQuery,
+                  output: PostgresRows,
+                  connectionId,
+                  sql: queryText
+                },
+                () =>
+                  Effect.sync(() => {
+                    executions++;
+                    return { ok: true as const, rows: [] };
+                  })
+              )
+            },
+            { "runtime.calls.perMinute": 2 }
+          )
         )
       );
     })

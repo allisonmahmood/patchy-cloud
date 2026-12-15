@@ -796,8 +796,8 @@ export const make = (
             yield* options.admitCompany(version.companyId);
           if (draining) return yield* new Draining();
         });
-        // For integrations, log the attempt before admission or input decoding can
-        // refuse it. Attribution comes only from the live viewer and loaded version.
+        // Log integration attempts with a verified binding before the remaining checks.
+        // Early rate refusals have no binding and emit only a wide event.
         if (!integration) yield* admit;
         if (input.op === "server.call") {
           if (Option.isNone(invocations)) return yield* new InvocationUnavailable();
