@@ -20,14 +20,13 @@ without it.
 
   Run the whole conversation below.
 
-- **"Redo my Patchy setup"** runs the whole conversation again. It reuses a working
-  publishing key, updates the welcome page already published, and leaves an
+- **"Redo my Patchy setup"** runs the whole conversation again. It checks which
+  account to use, updates that account's welcome page, and leaves an
   existing company look alone: changing it is its own request (see the main skill's
   [Changing the look](../SKILL.md#changing-the-look)).
 - **Any other request to get this machine ready to use Patchy**, in the person's own
-  words or the portal's setup line, `Set up Patchy using <instance>/llms.txt`. Run the
-  whole conversation below too: setup ends with the welcome page live and a suggestion
-  for what to build first.
+  words or the portal's setup line, `Set up Patchy using <instance>/llms.txt`. Continue
+  below from the step the setup line reached.
 
 Those are the only triggers. Installing or wiring up the skill runs nothing, and there
 is no per-session first-run check.
@@ -83,7 +82,7 @@ answered the choice in most cases:
   and, before publishing, a completed login or an available publishing key.
 
 Use the actual URL, never a placeholder. Carry an explicit `--api-url` choice
-on login, completion, `whoami`, `look`, publish, share and logout. Login saves that choice
+on login, completion, `whoami`, `list`, `look`, publish, share and logout. Login saves that choice
 and retains the flag in `next`; keep using the flag when overriding a worktree
 or environment-selected instance, since either outranks saved config. The dev
 seed is available only with `instanceSource: "dev-env"`, not through an explicit
@@ -93,9 +92,11 @@ seed is available only with `instanceSource: "dev-env"`, not through an explicit
 
 If step 1 chose a different instance, run `patchy status --api-url <url> --json`
 for that choice first; a key found for the old instance says nothing about it.
-Follow the main skill's [publishing identity check](../SKILL.md#publishing)
-before deciding to reuse a key or log in. In particular, a working dev seed
-does not establish that the person belongs to its company. When login is needed,
+Follow the main skill's [publishing identity check](../SKILL.md#publishing).
+If `patchy whoami --api-url <url> --json` finds a working login on that instance
+and the person hasn't chosen yet, ask “Keep using `<email>` at `<company>`, or sign
+in with a different account?” and wait. Never offer a dev seed as their account.
+When login is needed,
 follow [Login handoff](../SKILL.md#login-handoff) for commands, completion and
 failure handling. On `status: "awaiting_confirmation"`, say:
 
@@ -218,6 +219,11 @@ take the person's role, email and company name from `whoami --json`:
 
 ### 5. Publish the welcome patch
 
+First check the chosen account with `patchy list --mine --state all --json` for a
+tier 1 page named `welcome` or `welcome-<n>`. Ask if unsure which page it is.
+If it's live, give the person its address and skip to step 6 unless they asked for
+a redo. Leave retired or deleted pages alone unless they ask to restore one.
+
 Write `~/Patchy/welcome.html` from `welcome-patch.html` in this directory, by the main
 skill's [Where patch files live](../SKILL.md#where-patch-files-live). The structure and
 copy are the deliverable. Settle its style by the main skill's
@@ -229,10 +235,7 @@ masthead the look's logo (`<img src="data:image/svg+xml;base64,…" alt="<compan
 with no logo, the company's name. Follow the brief where it fits, its voice and recipes
 included.
 
-Then publish it as the person's one welcome page, never a second one. The file cache
-is per machine, so look for an earlier one first: `patchy list --mine --state all --json`,
-a patch named `welcome` or `welcome-<n>`. Ask the person when unsure which it is. A
-retired or deleted one is theirs to restore or leave. With none, create it:
+With no earlier welcome page, create it:
 
 ```bash
 patchy validate ~/Patchy/welcome.html && patchy publish ~/Patchy/welcome.html --new --json
@@ -328,12 +331,14 @@ actually gives you; never invent one, and never carry these into a real session.
 > order tracker the studio can update together: who ordered what, glaze, and pickup
 > date. Want me to build that, or is there something else Greenfield needs?
 
-### Joining a company that has a look
+### A computer already signed in
 
-> **Agent**: You're publishing as sam@acme.example at Acme, from "Work laptop". Your
-> tools will use Acme's look. Publishing your welcome page now… Here it is:
-> `https://pages.example.com/acme/welcome` — signed-in colleagues in your company can
-> open it. What do you do at Acme, and what's been tedious this week?
+> **Agent**: Keep using sam@acme.example at Acme, or sign in with a different account?
+>
+> **User**: Keep that one.
+>
+> **Agent**: Your welcome page is already live at `https://pages.example.com/acme/welcome`.
+> What do you do at Acme, and what's been tedious this week?
 >
 > **User**: I run payroll. Chasing everyone's timesheets every Friday.
 >

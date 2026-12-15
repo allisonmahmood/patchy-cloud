@@ -15,7 +15,8 @@ Inside a patch repo, its project skills govern building.
 Read `references/onboarding.md` and follow it when the user asks to be walked through
 Patchy Cloud's onboarding, asks to redo their Patchy setup, or asks in any words to get
 this machine ready to use Patchy, such as the portal's setup line
-(`Set up Patchy using <instance>/llms.txt`).
+(`Set up Patchy using <instance>/llms.txt`). Even if Patchy is installed, read the
+exact URL they gave you, including any `?s=`, and follow its account choice first.
 That reference owns the whole flow —
 the company look, the welcome patch, the first suggestion, the probe's key names, and
 the words to say to the user, which are the source of truth for user-facing copy

@@ -61,6 +61,10 @@ This page sets up Patchy on this machine for ${base}. After login, the installed
 
 ## Install and log in
 
+Use \`--api-url '${base}'\` throughout setup and \`patchy.cmd\` for every PowerShell command.
+
+If Patchy is installed and \`patchy whoami --api-url '${base}' --json\` succeeds, name the email and company and ask whether to keep that account or sign in with a different one. Wait for their answer and run the installer either way, skipping only the login and browser handoff if they keep the account.
+
 macOS and Linux:
 
 \`\`\`sh
@@ -77,11 +81,11 @@ The installer downloads this instance's \`patchy\` release, checks it against th
 
 ## Browser handoff
 
-Login prints JSON with \`verificationUrl\`, \`userCode\` and \`next\`. Give the person both the URL and the code, and let them open it: never open a browser for them. They sign in, check the code and confirm this machine. Then run \`next\` with \`--json\` added; in PowerShell, call every \`patchy\` command as \`patchy.cmd\`. \`pending\` means they have not confirmed yet: say it is still waiting, and run the same command again when they are ready. Continue once the status is \`logged_in\`.
+Login prints JSON with \`verificationUrl\`, \`userCode\` and \`next\`. Give the person both the URL and the code, and let them open it: never open a browser for them. They sign in, check the code and confirm this machine. Then run \`next\` with \`--json\` added. \`pending\` means they have not confirmed yet: say it is still waiting, and run the same command again when they are ready. Continue once the status is \`logged_in\`.
 
 ## Finish setup
 
-Logging in is not the end of setup. Read the installed skill: the \`Skill:\` path the installer printed, also linked at \`~/.agents/skills/patchy/SKILL.md\`. Then follow its onboarding reference, \`references/onboarding.md\`, from where login leaves off. It publishes the person's welcome page in their company's look, unless they said they don't want one, and then has you suggest a first patch from what you know about them, either way. Read the skill before doing anything else with Patchy.
+Read the freshly installed skill at the \`Skill:\` path the installer printed, also linked at \`~/.agents/skills/patchy/SKILL.md\`. Then follow its onboarding reference, \`references/onboarding.md\`, from the chosen account. Skip the welcome page if the chosen account has already had one or the person declines it. Suggest a first patch either way. Read the skill before doing anything else with Patchy.
 `;
 };
 
