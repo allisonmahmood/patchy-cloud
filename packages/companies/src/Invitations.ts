@@ -58,6 +58,14 @@ const lockPending = Effect.fn("Invitations.lockPending")(function* (input: Invit
 
 const sendsPerHour = registry["invites.sends.perHour"].default;
 
+export class InviteSendBusy extends Schema.TaggedError<InviteSendBusy>()("InviteSendBusy", {
+  cause: Schema.Defect()
+}) {
+  override get message() {
+    return "Another invitation is still sending. Try again in a moment.";
+  }
+}
+
 export class InviteSendLimited extends Schema.TaggedError<InviteSendLimited>()(
   "InviteSendLimited",
   {
@@ -91,7 +99,11 @@ const checkSend = Effect.fn("Invitations.checkSend")(function* (companyId: strin
   const sql = yield* SqlClient.SqlClient;
   // A slow delivery should not tie up other admins' connections indefinitely.
   yield* sql`SET LOCAL lock_timeout = '3s'`;
-  yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`invite-send:${companyId}`}, 0))`;
+  yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`invite-send:${companyId}`}, 0))`.pipe(
+    Effect.mapError((cause) =>
+      cause.reason._tag === "LockTimeoutError" ? new InviteSendBusy({ cause }) : cause
+    )
+  );
   yield* sql`SET LOCAL lock_timeout TO DEFAULT`;
   const limited = yield* nextSend(companyId).pipe(Effect.catchTags({ SchemaError: Effect.die }));
   if (Option.isSome(limited)) return yield* new InviteSendLimited(limited.value);
@@ -130,6 +142,7 @@ export const create = Effect.fn("Invitations.create")(function* (
   | Companies.CompanyNotFound
   | AlreadyInCompany
   | Companies.AlreadyInvited
+  | InviteSendBusy
   | InviteSendLimited
   | SqlError,
   Companies.Companies | SqlClient.SqlClient | InviteMail.InviteMail
@@ -178,7 +191,7 @@ export const resend = Effect.fn("Invitations.resend")(function* (
   input: ResendInput
 ): Effect.fn.Return<
   ResendResult,
-  Companies.InviteUnavailable | InviteSendLimited | SqlError,
+  Companies.InviteUnavailable | InviteSendBusy | InviteSendLimited | SqlError,
   SqlClient.SqlClient | InviteMail.InviteMail
 > {
   const sql = yield* SqlClient.SqlClient;

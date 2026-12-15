@@ -450,6 +450,48 @@ it.layer(services)("company page and actions", (it) => {
     })
   );
 
+  it.effect(
+    "a slow send leaves another invite intact and offers a retry on resend",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* createCompany("company-mail-busy");
+        const companies = yield* Companies.Companies;
+        const path = "/settings/people/invites";
+        redirected(
+          yield* send(path, post(owner.user, { email: "one@busy.example", role: "member" }))
+        );
+        const [original] = yield* companies.listInvites(owner.company.id);
+        const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const slow = yield* send(
+          path,
+          post(owner.user, { email: "two@busy.example", role: "member" })
+        ).pipe(
+          Effect.provideService(InviteMail.InviteMail, {
+            create: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.as("clerk_inv_busy")
+              ),
+            revoke: () => Effect.void
+          }),
+          Effect.forkChild
+        );
+        yield* Deferred.await(started);
+        const response = yield* send(`${path}/${original!.id}/resend`, post(owner.user)).pipe(
+          Effect.ensuring(Deferred.succeed(finish, undefined))
+        );
+        redirected(yield* Fiber.join(slow));
+        assert.strictEqual(response.status, 503);
+        assert.include(
+          main(yield* Effect.promise(() => response.text())),
+          "Another invitation is still sending"
+        );
+        assert.deepInclude(yield* companies.listInvites(owner.company.id), original);
+      }),
+    15_000
+  );
+
   // Delivery commits even when the browser disconnects; its event must follow it.
   it.effect("reports an invitation that commits after its request was interrupted", () =>
     Effect.gen(function* () {
@@ -681,6 +723,7 @@ it.layer(services)("company page and actions", (it) => {
         assert.strictEqual(sent.status, 429);
         const html = main(yield* Effect.promise(() => sent.text()));
         assert.include(html, "limit of 20 invite emails per hour");
+        assert.include(html, "Invited 20 people.");
         assert.include(
           html,
           `>${Array.from({ length: 30 }, (_, i) => longest(i + 20)).join("\n")}</textarea>`
