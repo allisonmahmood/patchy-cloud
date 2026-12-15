@@ -112,7 +112,10 @@ it.effect("address limits cover refused calls and leave signed-in callers alone"
       assert.strictEqual(refused.status, 429);
       assert.include(yield* refused.json, { code: "rate_limited", retryAfter: 60 });
     }
-    assert.strictEqual((yield* send(WIRE_VERSION, signedInCookies())).status, 200);
+    // A stale shell can hit the address limit just before it reloads with the same session.
+    const signedIn = signedInCookies();
+    assert.strictEqual((yield* send(WIRE_VERSION + 1, signedIn)).status, 429);
+    assert.strictEqual((yield* send(WIRE_VERSION, signedIn)).status, 200);
   }).pipe(Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 2 })))
 );
 

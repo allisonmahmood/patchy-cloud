@@ -684,14 +684,14 @@ export const make = (
         );
         if (!integration && Exit.isFailure(requestAdmission))
           return yield* Effect.failCause(requestAdmission.cause);
-        // Recognize a repeat even if the balancer rotates its cookies. A browser digest can
-        // only shortcut a refusal. Neither cookies nor the claimed principal select a budget.
+        // A reload onto the current wire must escape a stale shell's cached refusal.
+        // Neither the wire nor the cookies select a budget.
         const cookies = request.headers.cookie
           ?.split(/;\s*/)
           .filter((part) => !part.startsWith("AWSALB"))
           .join(";");
         const caller = yield* cryptography.sha256(
-          `${address}\0${input.patchId}\0${input.versionId}\0${cookies ?? ""}`
+          `${address}\0${input.patchId}\0${input.versionId}\0${input.wire}\0${cookies ?? ""}`
         );
         const spent = yield* Cache.getOption(exhausted, caller);
         if (Option.isSome(spent)) {
