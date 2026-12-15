@@ -491,8 +491,16 @@ operation, even to a signed-in viewer. Browser sessions, never machine tokens, e
 principal headers bind each request. Mutations and Postgres calls additionally
 require the exact shell Origin, and file reads require same-origin fetch metadata.
 The runtime records table and file mutations and integration calls before execution.
-Default limits include 300 calls per viewer per patch per minute, 32 outstanding
-requests and 64 MiB held per frame; the data-operation limits are below.
+The default limit of 300 calls per viewer per patch per minute includes refused
+calls. Public versions and refusals before viewer verification count by address.
+Transport access denials count by address alone. Missing and inaccessible
+targets share an address limit so made-up patch ids cannot fill the host's
+counters. Once a caller spends the allowance, the host can answer repeats from
+the same browser and version with `rate_limited` and `retryAfter` in seconds
+before a version or session lookup. It remembers only a digest and the window's
+end for this shortcut. Company admission applies after the viewer and operation
+pass their checks. Each frame allows 32 outstanding requests and 64 MiB held.
+The data-operation limits are below.
 
 Each runtime HTTP call, including file-byte requests and refusals, also emits one
 server-side [wide event](../packages/analytics/GLOSSARY.md) with its outcome,

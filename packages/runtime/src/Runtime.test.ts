@@ -206,8 +206,8 @@ it.effect("meters a name the host serves nowhere, after the retained document's 
     const retained = yield* call("typo.call", Fixtures.staleTier1VersionId);
     assert.strictEqual(retained.status, 403);
     assert.strictEqual(decodeFailure(yield* retained.json).code, "server_required");
-    // The fixtures allow three calls a minute, and the refusal above spent none of them.
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // The retained version's refusal spent the first of this viewer's three calls.
+    for (let attempt = 0; attempt < 2; attempt++) {
       const unknown = yield* call("typo.call", Fixtures.versionId);
       assert.strictEqual(unknown.status, 400);
       assert.strictEqual(decodeFailure(yield* unknown.json).code, "invalid_request");
@@ -215,7 +215,7 @@ it.effect("meters a name the host serves nowhere, after the retained document's 
     const next = yield* call("me", Fixtures.versionId);
     assert.strictEqual(next.status, 429);
     assert.strictEqual(decodeFailure(yield* next.json).code, "rate_limited");
-  }).pipe(Effect.provide(Fixtures.layer()))
+  }).pipe(Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 3 })))
 );
 
 // A made-up name is unknown whatever it resembles: an integration's or a primitive's prefix
@@ -241,7 +241,7 @@ it.effect("answers a made-up name as unknown on either tier, and meters it", () 
     // Those three were the minute's three calls.
     const next = yield* call("me", Fixtures.tier1VersionId);
     assert.strictEqual(next.status, 429);
-  }).pipe(Effect.provide(Fixtures.layer()))
+  }).pipe(Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 3 })))
 );
 
 it.effect(

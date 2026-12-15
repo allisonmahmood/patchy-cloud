@@ -47,11 +47,14 @@ export type ConsumeResult =
  */
 export const MAX_TRACKED_KEYS = registry["rate.trackedKeys"].default;
 
+/** The exact end of a spent window, including on the attempt that spends its last slot. */
+type WindowResult = ConsumeResult & { readonly exhaustedUntil?: number };
+
 export class Limits extends Context.Service<
   Limits,
   {
     /** Spends one attempt from the key's current window, or reports why not. */
-    readonly consume: (options: ConsumeOptions) => Effect.Effect<ConsumeResult>;
+    readonly consume: (options: ConsumeOptions) => Effect.Effect<WindowResult>;
   }
 >()("@patchy/limits/Limits") {}
 
@@ -90,7 +93,7 @@ export const make = Effect.sync(() => {
 
   const consume = Effect.fn("Limits.consume")(function* (
     options: ConsumeOptions
-  ): Effect.fn.Return<ConsumeResult> {
+  ): Effect.fn.Return<WindowResult> {
     const at = yield* now;
     const window = windows.get(options.key);
 
@@ -99,12 +102,19 @@ export const make = Effect.sync(() => {
         return {
           allowed: false,
           reason: "rate",
+          exhaustedUntil: window.resetAt,
           remaining: 0,
           retryAfterSeconds: retryAfterSeconds(at, window.resetAt)
         };
       }
       window.count += 1;
-      return { allowed: true, remaining: options.limit - window.count, retryAfterSeconds: 0 };
+      const remaining = options.limit - window.count;
+      return {
+        allowed: true,
+        remaining,
+        retryAfterSeconds: 0,
+        ...(remaining === 0 ? { exhaustedUntil: window.resetAt } : {})
+      };
     }
 
     if (window === undefined && windows.size >= MAX_TRACKED_KEYS) {
@@ -119,8 +129,14 @@ export const make = Effect.sync(() => {
       }
     }
 
-    windows.set(options.key, { count: 1, resetAt: at + Duration.toMillis(options.window) });
-    return { allowed: true, remaining: options.limit - 1, retryAfterSeconds: 0 };
+    const resetAt = at + Duration.toMillis(options.window);
+    windows.set(options.key, { count: 1, resetAt });
+    return {
+      allowed: true,
+      remaining: options.limit - 1,
+      retryAfterSeconds: 0,
+      ...(options.limit === 1 ? { exhaustedUntil: resetAt } : {})
+    };
   });
 
   return Limits.of({ consume });

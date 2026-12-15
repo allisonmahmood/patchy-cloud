@@ -1,3 +1,4 @@
+import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -555,6 +556,46 @@ export const make = (
     const maxCallBytes = widest.maxBytes;
     const maxCallLimitId = widest.limitId;
 
+    // A repeat can be turned away before looking up the version or verifying a session. Only
+    // remember spent windows, never an identity or an admission. Eviction costs a lookup.
+    const exhausted = yield* Cache.make<string, number>({
+      capacity: Limits.MAX_TRACKED_KEYS,
+      timeToLive: "1 minute",
+      lookup: () => Effect.succeed(0)
+    });
+    const checkLimit = Effect.fnUntraced(function* (attempt: Limits.ConsumeResult) {
+      const capacity = !attempt.allowed && attempt.reason === "capacity";
+      const limitId = capacity ? "rate.trackedKeys" : "runtime.calls.perMinute";
+      const value = capacity ? Limits.MAX_TRACKED_KEYS : settings.callsPerMinute;
+      yield* WideEvents.enrich({
+        limits: [
+          {
+            limitId,
+            value,
+            peak: value - attempt.remaining,
+            configRevision: { deploymentRevision: "contract", overrideRevision: "0" }
+          }
+        ]
+      });
+      if (!attempt.allowed)
+        return yield* new RateLimited({
+          retryAfterSeconds: attempt.retryAfterSeconds,
+          limitId,
+          value
+        });
+    });
+
+    const charge = Effect.fnUntraced(function* (key: string, caller?: string) {
+      const attempt = yield* limits.consume({
+        key,
+        limit: settings.callsPerMinute,
+        window: "1 minute"
+      });
+      if (caller !== undefined && attempt.exhaustedUntil !== undefined)
+        yield* Cache.set(exhausted, caller, attempt.exhaustedUntil);
+      yield* checkLimit(attempt);
+    });
+
     const dispatch = <A>(
       input: typeof RuntimeEnvelope.Type,
       run: (
@@ -614,7 +655,11 @@ export const make = (
             });
         }
         const request = yield* HttpServerRequest.HttpServerRequest;
-        if (request.headers.authorization !== undefined) return yield* new AccessDenied({});
+        const address = Option.getOrElse(request.remoteAddress, () => "");
+        // A bad transport establishes no patch. Its refusal is already cheap.
+        const denyTransport = () =>
+          charge(`runtime:transport:${address}`).pipe(Effect.andThen(new AccessDenied({})));
+        if (request.headers.authorization !== undefined) return yield* denyTransport();
         const requestAdmission = yield* Effect.exit(
           Effect.gen(function* () {
             const wire = yield* decodeWire(request.headers["x-patchy-wire"]).pipe(
@@ -633,17 +678,41 @@ export const make = (
                 request.headers.origin !== origin) ||
               (request.method === "GET" && request.headers["sec-fetch-site"] !== "same-origin")
             )
-              return yield* new AccessDenied({});
+              return yield* integration ? new AccessDenied({}) : denyTransport();
             return wire;
           })
         );
         if (!integration && Exit.isFailure(requestAdmission))
           return yield* Effect.failCause(requestAdmission.cause);
+        // Recognize a repeat even if the balancer rotates its cookies. A browser digest can
+        // only shortcut a refusal. Neither cookies nor the claimed principal select a budget.
+        const cookies = request.headers.cookie
+          ?.split(/;\s*/)
+          .filter((part) => !part.startsWith("AWSALB"))
+          .join(";");
+        const caller = yield* cryptography.sha256(
+          `${address}\0${input.patchId}\0${input.versionId}\0${cookies ?? ""}`
+        );
+        const spent = yield* Cache.getOption(exhausted, caller);
+        if (Option.isSome(spent)) {
+          const left = spent.value - (yield* Clock.currentTimeMillis);
+          if (left > 0)
+            yield* checkLimit({
+              allowed: false,
+              reason: "rate",
+              remaining: 0,
+              retryAfterSeconds: Math.ceil(left / 1_000)
+            });
+        }
         const loaded = yield* versions
           .find(input.patchId, input.versionId)
           .pipe(Effect.mapError((cause) => new SourceUnavailable({ cause })));
-        if (Option.isNone(loaded)) return yield* new AccessDenied({});
+        // Keep missing and inaccessible targets indistinguishable. Made-up ids must not
+        // allocate a new host counter each.
+        const denied = charge(`runtime:denied:${address}`, caller);
+        if (Option.isNone(loaded)) return yield* denied.pipe(Effect.andThen(new AccessDenied({})));
         const version = loaded.value;
+        const anonymous = charge(`runtime:anonymous:${address}:${version.patchId}`, caller);
         yield* WideEvents.enrich({
           companyId: version.companyId,
           patchId: version.patchId,
@@ -656,18 +725,26 @@ export const make = (
           (requestAdmission.value !== WIRE_VERSION ||
             requestAdmission.value !== version.wireVersion)
         )
-          return yield* new ShellOutdated({});
+          return yield* anonymous.pipe(Effect.andThen(new ShellOutdated({})));
         let identity: Binding.Binding["Service"]["identity"] = null;
         let reauthorize: AdmittedIdentity["reauthorize"] = Effect.fail(new AccessDenied({}));
         // A public version reaches no data: only `me`, which answers null without a session.
-        if (version.scope === "public" && input.op !== "me")
-          return yield* new PublicUnavailable({});
-        if (version.scope !== "public") {
-          const admitted = yield* options.identity(version);
+        if (version.scope === "public") {
+          yield* anonymous;
+          if (input.op !== "me") return yield* new PublicUnavailable({});
+        } else {
+          const admitted = yield* options.identity(version).pipe(
+            Effect.tapError((error) => {
+              if (error.code === "session_expired") return anonymous;
+              if (error.code === "access_denied") return denied;
+              return Effect.void;
+            })
+          );
           identity = admitted.viewer;
           reauthorize = admitted.reauthorize;
           yield* WideEvents.enrich({ viewerId: identity.user.id });
-          if (identity.company.id !== version.companyId) return yield* new AccessDenied({});
+          if (identity.company.id !== version.companyId)
+            return yield* denied.pipe(Effect.andThen(new AccessDenied({})));
         }
         const binding = Binding.Binding.of({
           ...version,
@@ -677,6 +754,8 @@ export const make = (
           correlationId: yield* cryptography.internalId("call")
         });
         const admit = Effect.gen(function* () {
+          if (identity !== null)
+            yield* charge(`runtime:${identity.user.id}:${version.patchId}`, caller);
           if (integration && byteLength !== undefined && byteLength > maxBytes)
             return yield* new TooLarge({ maxBytes, limitId });
           if (Exit.isFailure(requestAdmission))
@@ -701,8 +780,7 @@ export const make = (
           }
           // An operation off the page list, or listed for another tier, is a server handler's to
           // call, whether this host serves it or only the wire contract names it. A name neither
-          // knows stays on the metered path below, so it spends a call like any other before it
-          // answers `invalid_request`.
+          // knows has also spent a call and answers `invalid_request` below.
           const tiers = Object.hasOwn(pageOperations, input.op)
             ? pageOperations[input.op]
             : undefined;
@@ -714,38 +792,6 @@ export const make = (
             return yield* new ServerRequired();
           if (input.op !== "me" && version.manifest.tier < 2 && version.patchTier === 2)
             return yield* new ServerRequired();
-          const attempt = yield* limits.consume({
-            key: `runtime:${identity?.user.id ?? `anonymous:${Option.getOrElse(request.remoteAddress, () => "")}`}:${version.patchId}`,
-            limit: settings.callsPerMinute,
-            window: "1 minute"
-          });
-          yield* WideEvents.enrich({
-            limits: [
-              {
-                limitId:
-                  !attempt.allowed && attempt.reason === "capacity"
-                    ? "rate.trackedKeys"
-                    : "runtime.calls.perMinute",
-                value:
-                  !attempt.allowed && attempt.reason === "capacity"
-                    ? Limits.MAX_TRACKED_KEYS
-                    : settings.callsPerMinute,
-                peak:
-                  !attempt.allowed && attempt.reason === "capacity"
-                    ? Limits.MAX_TRACKED_KEYS
-                    : settings.callsPerMinute - attempt.remaining,
-                configRevision: { deploymentRevision: "contract", overrideRevision: "0" }
-              }
-            ]
-          });
-          if (!attempt.allowed)
-            return yield* new RateLimited({
-              retryAfterSeconds: attempt.retryAfterSeconds,
-              limitId:
-                attempt.reason === "capacity" ? "rate.trackedKeys" : "runtime.calls.perMinute",
-              value:
-                attempt.reason === "capacity" ? Limits.MAX_TRACKED_KEYS : settings.callsPerMinute
-            });
           if (identity !== null && options.admitCompany !== undefined)
             yield* options.admitCompany(version.companyId);
           if (draining) return yield* new Draining();
