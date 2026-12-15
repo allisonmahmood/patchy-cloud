@@ -61,6 +61,8 @@ This page sets up Patchy on this machine for ${base}. After login, the installed
 
 ## Install and log in
 
+If Patchy is installed and \`patchy whoami --api-url '${base}' --json\` succeeds, name the email and company and ask whether to keep that account or sign in with a different one. Wait for their answer, then skip to Finish setup with \`--api-url '${base}'\` if they keep it or use the login below to switch.
+
 macOS and Linux:
 
 \`\`\`sh
@@ -81,7 +83,7 @@ Login prints JSON with \`verificationUrl\`, \`userCode\` and \`next\`. Give the 
 
 ## Finish setup
 
-Logging in is not the end of setup. Read the installed skill: the \`Skill:\` path the installer printed, also linked at \`~/.agents/skills/patchy/SKILL.md\`. Then follow its onboarding reference, \`references/onboarding.md\`, from where login leaves off. It publishes the person's welcome page in their company's look, unless they said they don't want one, and then has you suggest a first patch from what you know about them, either way. Read the skill before doing anything else with Patchy.
+Logging in is not the end of setup. Read the installed skill: the \`Skill:\` path the installer printed, also linked at \`~/.agents/skills/patchy/SKILL.md\`. Then follow its onboarding reference, \`references/onboarding.md\`, from where login leaves off. Skip the welcome page if the chosen account has already had one or the person declines it. Suggest a first patch either way. Read the skill before doing anything else with Patchy.
 `;
 };
 

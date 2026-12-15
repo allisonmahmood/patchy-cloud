@@ -89,6 +89,7 @@ it.layer(withPickup)("the front door with a setup line", (it) => {
       const page = (query: string) =>
         client.get(`/llms.txt${query}`).pipe(Effect.flatMap((r) => r.text));
       const linked = yield* page(`?s=${live}`);
+      assert.include(linked, "patchy whoami --api-url 'https://patchy.example' --json");
       assert.include(
         linked,
         `patchy login --api-url 'https://patchy.example' --setup '${live}' --json`

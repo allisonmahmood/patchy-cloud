@@ -25,9 +25,8 @@ without it.
   existing company look alone: changing it is its own request (see the main skill's
   [Changing the look](../SKILL.md#changing-the-look)).
 - **Any other request to get this machine ready to use Patchy**, in the person's own
-  words or the portal's setup line, `Set up Patchy using <instance>/llms.txt`. Run the
-  whole conversation below too: setup ends with the welcome page live and a suggestion
-  for what to build first.
+  words or the portal's setup line, `Set up Patchy using <instance>/llms.txt`. Continue
+  below from the step the setup line reached.
 
 Those are the only triggers. Installing or wiring up the skill runs nothing, and there
 is no per-session first-run check.
@@ -93,6 +92,8 @@ seed is available only with `instanceSource: "dev-env"`, not through an explicit
 
 If step 1 chose a different instance, run `patchy status --api-url <url> --json`
 for that choice first; a key found for the old instance says nothing about it.
+If `patchy whoami --json` finds a working login and the person hasn't chosen yet,
+ask “Keep using `<email>` at `<company>`, or sign in with a different account?” and wait.
 Follow the main skill's [publishing identity check](../SKILL.md#publishing)
 before deciding to reuse a key or log in. In particular, a working dev seed
 does not establish that the person belongs to its company. When login is needed,
@@ -218,6 +219,11 @@ take the person's role, email and company name from `whoami --json`:
 
 ### 5. Publish the welcome patch
 
+First check the chosen account with `patchy list --mine --state all --json` for a
+tier 1 page named `welcome` or `welcome-<n>`. If one exists, skip to step 6 unless
+the person asked for a redo. Ask if unsure which page it is. Leave retired or
+deleted pages alone unless the person asks to restore one.
+
 Write `~/Patchy/welcome.html` from `welcome-patch.html` in this directory, by the main
 skill's [Where patch files live](../SKILL.md#where-patch-files-live). The structure and
 copy are the deliverable. Settle its style by the main skill's
@@ -229,10 +235,7 @@ masthead the look's logo (`<img src="data:image/svg+xml;base64,…" alt="<compan
 with no logo, the company's name. Follow the brief where it fits, its voice and recipes
 included.
 
-Then publish it as the person's one welcome page, never a second one. The file cache
-is per machine, so look for an earlier one first: `patchy list --mine --state all --json`,
-a patch named `welcome` or `welcome-<n>`. Ask the person when unsure which it is. A
-retired or deleted one is theirs to restore or leave. With none, create it:
+With no earlier welcome page, create it:
 
 ```bash
 patchy validate ~/Patchy/welcome.html && patchy publish ~/Patchy/welcome.html --new --json
