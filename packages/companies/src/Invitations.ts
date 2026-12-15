@@ -89,7 +89,10 @@ const nextSend = SqlSchema.findOneOption({
 // then hold the lock through delivery so nobody else can spend the last slot in between.
 const checkSend = Effect.fn("Invitations.checkSend")(function* (companyId: string) {
   const sql = yield* SqlClient.SqlClient;
+  // A slow delivery should not tie up other admins' connections indefinitely.
+  yield* sql`SET LOCAL lock_timeout = '3s'`;
   yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`invite-send:${companyId}`}, 0))`;
+  yield* sql`SET LOCAL lock_timeout TO DEFAULT`;
   const limited = yield* nextSend(companyId).pipe(Effect.catchTags({ SchemaError: Effect.die }));
   if (Option.isSome(limited)) return yield* new InviteSendLimited(limited.value);
 });
