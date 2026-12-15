@@ -12,7 +12,7 @@ Tier 2 enforcers read `OperatingLimits.get`. Existing control-plane rates and th
 
 Controller code uses `OperatingLimits.setOverride` and `removeOverride`, never row edits. Each write records the company, limit id, actor, timestamp, old and new effective values, old and new override values, and configuration revision. Removing an override restores the current deployment value. `get` returns the effective value with `{ deploymentRevision, overrideRevision }`; `history` returns the changes. The durable company revision advances atomically with each change and survives removal. The deployment revision distinguishes changes to the deployment defaults, so a measurement identifies both settings in force.
 
-Host-wide limits cannot have company overrides. Per-company admission counters remain per host replica. A limit refusal identifies `code`, `scope`, `limitId` and the effective `value`, with `retryAfter` in seconds only where retrying is safe.
+Host-wide limits cannot have company overrides. Tier 2 admission counts per company on each host replica. Invitation sends count across all hosts. A limit refusal identifies `code`, `scope`, `limitId` and the effective `value`, with `retryAfter` in seconds only where retrying is safe.
 
 ## Registry
 
@@ -232,6 +232,7 @@ Host-wide limits cannot have company overrides. Per-company admission counters r
 | `publish.repo.bytes` | contract | 10485760 | bytes | patch | File bytes in one version's repo snapshot, before base64; the CLI and publish both refuse more | `too_large` | No | release |
 | `publish.repo.files` | contract | 2000 | files | patch | Files in one version's repo snapshot; the CLI and publish both refuse more | `too_large` | No | release |
 | `invites.batch` | contract | 50 | addresses | company | Addresses in one invite from People; more are refused before any email goes out | None | No | release |
+| `invites.sends.perHour` | operating | 20 | attempts/hour | company | Invitation email attempts per company in the preceding hour across all hosts, including resends and failed deliveries | `rate_limited` | No | legacy |
 | `oauth.clientDocuments.perMinute` | operating | 30 | starts/minute | host | Client metadata document fetches started per host replica, every start counted. One fetch per URL is in flight at a time, and loads of that URL while it runs share its answer | `rate_limited` | No | deployment |
 | `oauth.clientDocuments.entries` | operating | 256 | documents | host | Accepted client metadata documents kept in memory per host replica, least recently used evicted first; a refusal or failed fetch is never kept | None | No | deployment |
 | `oauth.clientDocuments.lifetime` | operating | 3600000 | milliseconds | host | Longest a client metadata document is kept, counted from its request; a shorter max-age or Expires is honoured, its Age counts against the time kept, and no-store or no-cache keeps nothing | None | No | deployment |

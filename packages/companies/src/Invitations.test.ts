@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as Testing from "@patchy/sql/testing";
 import * as Companies from "./Companies.js";
@@ -22,6 +23,98 @@ it.layer(
     Layer.provideMerge(NodeCryptography.layer)
   )
 )("Invitations", (it) => {
+  it.effect(
+    "counts failed sends and resends, but never spends on a refusal or breaks a limited link",
+    () =>
+      Effect.gen(function* () {
+        const companies = yield* Companies.Companies;
+        const recording = yield* InviteMail.Recording;
+        const { company, user } = yield* companies.create(companyInput("mail-budget"));
+        const input = { companyId: company.id, invitedBy: user.id, email: "budget@example.com" };
+        const { invite } = yield* Invitations.create(input).pipe(
+          Effect.provide(InviteMail.layerFailing)
+        );
+        const reference = { companyId: company.id, inviteId: invite.id };
+        // The failed create, 17 failed resends and one delivered resend leave one send.
+        for (let i = 0; i < 17; i++) {
+          const failed = yield* Invitations.resend(reference).pipe(
+            Effect.provide(InviteMail.layerFailing)
+          );
+          assert.isTrue(failed.mailFailed);
+        }
+        yield* Invitations.resend(reference);
+        const revokeFailed = yield* Invitations.resend(reference).pipe(
+          Effect.provide(InviteMail.layerFailing)
+        );
+        assert.isTrue(revokeFailed.mailFailed);
+        assert.strictEqual(
+          (yield* Invitations.create(input).pipe(Effect.flip))._tag,
+          "AlreadyInvited"
+        );
+        const stale = yield* Invitations.resend({ ...reference, shownExpiry: 0 });
+        assert.isTrue(stale.repeated);
+        const last = yield* Invitations.resend(reference);
+        assert.isNotNull(last.invite.clerkInvitationId);
+        assert.strictEqual(
+          (yield* Invitations.resend(reference).pipe(Effect.flip))._tag,
+          "InviteSendLimited"
+        );
+        assert.deepStrictEqual(yield* companies.listInvites(company.id), [last.invite]);
+        assert.lengthOf(yield* recording.events, 3);
+
+        yield* Invitations.revoke(reference);
+        assert.strictEqual(
+          (yield* Invitations.create(input).pipe(Effect.flip))._tag,
+          "InviteSendLimited"
+        );
+        assert.deepStrictEqual(yield* companies.listInvites(company.id), []);
+        const other = yield* companies.create(companyInput("mail-independent"));
+        yield* Invitations.create({
+          ...input,
+          companyId: other.company.id,
+          invitedBy: other.user.id
+        });
+        assert.deepStrictEqual(
+          (yield* recording.events).map(({ operation }) => operation),
+          ["create", "revoke", "create", "revoke", "create"]
+        );
+      }).pipe(Effect.provide(InviteMail.layerRecording))
+  );
+
+  it.effect("releases only the expired slot and admits one of two concurrent sends for it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const companies = yield* Companies.Companies;
+      const recording = yield* InviteMail.Recording;
+      const { company, user } = yield* companies.create(companyInput("mail-window"));
+      yield* sql`INSERT INTO invite_send_attempts (company_id, attempted_at)
+        SELECT ${company.id}, statement_timestamp() - n * interval '3 minutes'
+        FROM generate_series(1, 20) AS n`;
+      const results = yield* Effect.forEach(
+        ["a", "b"],
+        (name) =>
+          Invitations.create({
+            companyId: company.id,
+            invitedBy: user.id,
+            email: `${name}@window.example`
+          }).pipe(
+            Effect.as("sent"),
+            Effect.catchTags({
+              InviteSendLimited: ({ retryAfterMinutes }) => Effect.succeed(retryAfterMinutes)
+            })
+          ),
+        { concurrency: "unbounded" }
+      );
+      assert.sameMembers(results, ["sent", 3]);
+      assert.lengthOf(yield* companies.listInvites(company.id), 1);
+      assert.lengthOf(yield* recording.events, 1);
+      assert.lengthOf(
+        yield* sql`SELECT 1 FROM invite_send_attempts WHERE company_id = ${company.id}`,
+        20
+      );
+    }).pipe(Effect.provide(InviteMail.layerRecording))
+  );
+
   it.effect("keeps a joinable invitation when Clerk cannot deliver its email", () =>
     Effect.gen(function* () {
       const companies = yield* Companies.Companies;

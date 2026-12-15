@@ -661,7 +661,7 @@ it.layer(services)("company page and actions", (it) => {
   );
 
   it.effect(
-    "reads a full batch of the longest addresses it accepts, and counts a paste twice that long",
+    "keeps only the rate-limited addresses from a full batch and still counts an oversized paste",
     () =>
       Effect.gen(function* () {
         const owner = yield* createCompany("company-batch-longest");
@@ -678,9 +678,25 @@ it.layer(services)("company page and actions", (it) => {
         });
         assert.strictEqual(longest(0).length, 254);
         const sent = yield* send("/settings/people/invites", post(owner.user, form(50)));
-        assert.strictEqual(sent.status, 303);
+        assert.strictEqual(sent.status, 429);
+        const html = main(yield* Effect.promise(() => sent.text()));
+        assert.include(html, "limit of 20 invite emails per hour");
+        assert.include(
+          html,
+          `>${Array.from({ length: 30 }, (_, i) => longest(i + 20)).join("\n")}</textarea>`
+        );
         const invites = yield* (yield* Companies.Companies).listInvites(owner.company.id);
-        assert.strictEqual(invites.length, 50);
+        assert.strictEqual(invites.length, 20);
+        const resend = yield* send(
+          `/settings/people/invites/${invites[0]!.id}/resend`,
+          post(owner.user)
+        );
+        assert.strictEqual(resend.status, 429);
+        assert.include(
+          yield* Effect.promise(() => resend.text()),
+          "limit of 20 invite emails per hour"
+        );
+        assert.lengthOf(reported(owner.company.id), 20);
 
         const counted = yield* send("/settings/people/invites", post(owner.user, form(100)));
         assert.strictEqual(counted.status, 422);

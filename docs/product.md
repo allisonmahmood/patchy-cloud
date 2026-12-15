@@ -731,7 +731,9 @@ each counting what the filter field leaves in it; both are in the URL. Invites
 that need an admin, because their email did not go out or they expired, lead
 the invites, marked so. Admins invite from **Invite people…** in the header, a
 dialog over the list at `?invite=1`, pasting up to `invites.batch` addresses at
-once with a role; a refusal draws it again with what was typed. Each row's menu
+once with a role. Invalid input keeps the whole list. If the company reaches its
+hourly limit partway through, the dialog reports what went out and keeps the
+remaining addresses and role for another try. Each row's menu
 holds Make admin or Make member (never for the last active admin), See their
 patches (All patches narrowed to theirs), and Deactivate… or Reactivate…; an invite's holds Resend and Revoke,
 and pressing one Resend twice emails once. Members read the same page without
@@ -881,6 +883,11 @@ one address, with at most one pending invite per company, including expired ones
 Expired invitations stay visible on `/settings/people` for admins to revoke or resend;
 resend replaces the emailed invitation and renews the 30-day expiry. Failed email
 delivery keeps the invitation and tells the admin to resend.
+
+All admins in a company share 20 invitation email attempts per rolling hour
+(`invites.sends.perHour`). Each send or resend counts when Patchy asks Clerk
+to send, even if delivery fails. At the limit, Patchy shows when to try again
+and leaves any existing link alone. Admins can still revoke invitations.
 
 A user is in **exactly one company**, and the rule is hard. An invitation to an email already belonging to any user is refused, and a person who joins one company cannot then consume another company's invitation. Leaving or deleting a company is not offered today.
 

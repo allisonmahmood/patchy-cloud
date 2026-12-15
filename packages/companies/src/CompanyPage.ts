@@ -218,10 +218,12 @@ const addresses = (text: string) => {
 };
 
 /** What became of one address in an invite: emailed, saved without its email, skipped, or not saved. */
-interface Delivery {
-  readonly email: string;
-  readonly outcome: "sent" | "unsent" | "member" | "invited" | "failed";
-}
+type Delivery =
+  | {
+      readonly email: string;
+      readonly outcome: "sent" | "unsent" | "member" | "invited" | "failed";
+    }
+  | { readonly email: string; readonly outcome: "limited"; readonly message: string };
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 /** "a, b and c" in plain words, for a notice, which escapes its own text. */
@@ -855,6 +857,8 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
           Effect.catchTags({
             AlreadyInCompany: () => Effect.succeed<Delivery>({ email, outcome: "member" }),
             AlreadyInvited: () => Effect.succeed<Delivery>({ email, outcome: "invited" }),
+            InviteSendLimited: ({ message }) =>
+              Effect.succeed<Delivery>({ email, outcome: "limited", message }),
             SqlError: () => Effect.succeed<Delivery>({ email, outcome: "failed" })
           })
         )
@@ -866,6 +870,7 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
       const members = emails("member");
       const invited = emails("invited");
       const failed = emails("failed");
+      const limited = outcomes.find((entry) => entry.outcome === "limited");
       if (sent.length === outcomes.length)
         return done(
           sent.length === 1 ? `Invited ${sent[0]}` : `Invited ${sent.length} people`,
@@ -883,6 +888,7 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
         invited.length
           ? `${listed(invited)} already ${invited.length === 1 ? "has an invite" : "have invites"}. Resend from the list instead.`
           : "",
+        limited ? `No invite saved for ${listed(emails("limited"))}. ${limited.message}` : "",
         failed.length
           ? `Could not save the invite for ${listed(failed)}. ${failed.length === 1 ? "It is" : "They are"} still in the box; send again.`
           : ""
@@ -891,11 +897,14 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
       return yield* render(viewer, {
         filter,
         draft: {
-          text: failed.join("\n"),
+          text: outcomes
+            .filter(({ outcome }) => outcome === "failed" || outcome === "limited")
+            .map(({ email }) => email)
+            .join("\n"),
           role,
           outcome: {
             message: lines.filter(Boolean).join(" "),
-            status: failed.length ? 503 : unsent.length ? 502 : 409,
+            status: failed.length ? 503 : limited ? 429 : unsent.length ? 502 : 409,
             // Some sent and the rest only skipped is a warning; anything lost or none sent, danger.
             tone: sent.length > 0 && !failed.length && !unsent.length ? "warning" : "danger"
           }
@@ -993,6 +1002,7 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
     Effect.catchTags({
       SchemaError: () => refuse(viewer, "Choose Member or Admin.", 422),
       InviteUnavailable: (error) => refuse(viewer, error.message, 404),
+      InviteSendLimited: (error) => refuse(viewer, error.message, 429),
       CompanyNotFound: (error) => refuse(viewer, error.message, 404),
       UserNotFound: (error) => refuse(viewer, error.message, 404),
       LastAdmin: (error) => refuse(viewer, error.message, 409)

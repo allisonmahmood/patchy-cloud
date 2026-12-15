@@ -21,7 +21,7 @@ A ceiling on attempts attributed to an address, machine token, device code, user
 _Avoid_: quota (a quota is a database count that survives a restart), throttle
 
 **Window**:
-The fixed span over which a key's attempts are counted, starting with its first attempt and resetting at its end. A retry time says when to try again, not a reservation of capacity.
+The span over which a key's attempts are counted. A fixed window starts with the first attempt and resets at its end. In the rolling hour for company invitation emails, each attempt expires an hour after it was made. A retry time says when to try again, not a reservation of capacity.
 _Avoid_: bucket (the token-bucket algorithm, which this is not)
 
 **Token bucket**:
