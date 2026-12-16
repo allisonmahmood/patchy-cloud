@@ -15,8 +15,8 @@ import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import * as HttpApiSecurity from "effect/http-api/HttpApiSecurity";
-import { DesktopDirectoryRequest, DesktopDirectoryResponse } from "./desktop.js";
 import * as OpenApi from "effect/http-api/OpenApi";
+import { DesktopDirectoryRequest, DesktopDirectoryResponse } from "./desktop.js";
 import {
   BadRequest,
   AudienceRefused,
@@ -205,9 +205,12 @@ export class DesktopGroup extends HttpApiGroup.make("desktop", { topLevel: true 
     }).annotateMerge(
       describe(
         "Private to the signed-in person and company. Requires the configured Desktop OAuth bearer " +
-          "with `patchy_desktop_directory=1` approved at authorization. Send JSON up to 32 KiB. " +
-          "IDs use letters, digits, dot, colon, underscore or hyphen. IDs and names are 1–128 characters. " +
-          "Up to 64 computers with 64 assistants each. A URL is null or an HTTPS origin under ts.net. " +
+          "with `patchy_desktop_directory=1` approved at authorization and confirmed by " +
+          "`patchy_desktop_directory: true` at code exchange. An invalid bearer returns 401, a live " +
+          "OAuth bearer without directory access returns 403. Send JSON up to 32 KiB. " +
+          "Computer IDs use letters, digits, dot, colon, underscore or hyphen. Computer IDs and labels " +
+          "are 1–128 characters. Assistant IDs are UUIDs and names are 1–60 characters. Up to 64 computers " +
+          "with 64 assistants each. A URL is null or a canonical HTTPS origin under ts.net without a trailing slash. " +
           "Publishing or removing never changes the primary. Setting or clearing it requires the " +
           "current value as `expected` (null initially). A mismatch or missing target returns 409. " +
           "A proof lasts 60 seconds and can be verified once for the registered computer and " +

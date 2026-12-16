@@ -264,7 +264,11 @@ const authorizeQuery = (challenge: string, fields: Record<string, string> = {}) 
   });
 
 /** A code the dev person approved for `client` (AGENT unless named), with its verifier. */
-const approvedFor = (client: { readonly client_id: string; readonly redirect_uri: string }) =>
+const approvedFor = (client: {
+  readonly client_id: string;
+  readonly redirect_uri: string;
+  readonly patchy_desktop_directory?: "1";
+}) =>
   Effect.gen(function* () {
     const consents = yield* Consents.Consents;
     const companies = yield* Companies.Companies;
@@ -1174,13 +1178,15 @@ const signIn = Effect.fn(function* (cookie = sessionOf()) {
   });
 });
 
+const fermy = "babf26a5-c374-4756-8884-88f45d39b912";
+const meetings = "b9455cf2-fac7-4486-be96-1108fcdc063a";
 const host = {
   environmentId: "env-1",
   label: "ThinkPad",
   url: "https://thinkpad.example.ts.net:8443",
   assistants: [
-    { id: "a", name: "Fermy" },
-    { id: "b", name: "Meetings" }
+    { id: fermy, name: "Fermy" },
+    { id: meetings, name: "Meetings" }
   ]
 };
 const publish = { action: "publish", host };
@@ -1216,6 +1222,29 @@ const directory = Effect.gen(function* () {
 });
 
 it.layer(services)("Desktop directory", (it) => {
+  it.effect("confirms actual directory consent only at the opted-in code exchange", () =>
+    Effect.gen(function* () {
+      const code = yield* approvedFor({
+        client_id: DESKTOP,
+        redirect_uri: DESKTOP_CALLBACK,
+        patchy_desktop_directory: "1"
+      });
+      const grant = yield* json(yield* token({ ...exchangeFields(code), resource: BASE + "/mcp" }));
+      assert.strictEqual(grant.patchy_desktop_directory, true);
+      const refreshed = yield* json(
+        yield* token({
+          grant_type: "refresh_token",
+          refresh_token: String(grant.refresh_token)
+        })
+      );
+      assert.notProperty(refreshed, "patchy_desktop_directory");
+      assert.strictEqual(
+        (yield* (yield* directory)(String(refreshed.access_token), read)).status,
+        200
+      );
+    })
+  );
+
   it.effect("keeps access through refresh only for opted-in Desktop connections", () =>
     Effect.gen(function* () {
       const call = yield* directory;
@@ -1224,9 +1253,10 @@ it.layer(services)("Desktop directory", (it) => {
         const grant = yield* json(
           yield* token({ ...exchangeFields(code), patchy_desktop_directory: "1" })
         );
-        assert.strictEqual((yield* call(String(grant.access_token), read)).status, 401);
+        assert.notProperty(grant, "patchy_desktop_directory");
+        assert.strictEqual((yield* call(String(grant.access_token), read)).status, 403);
         const rotated = yield* connections.refresh(String(grant.refresh_token));
-        assert.strictEqual((yield* call(rotated.accessToken, read)).status, 401);
+        assert.strictEqual((yield* call(rotated.accessToken, read)).status, 403);
       }
       assert.strictEqual((yield* call(DEV_SEED.token, read)).status, 401);
       const signed = yield* signIn();
@@ -1241,7 +1271,7 @@ it.layer(services)("Desktop directory", (it) => {
         primary: null
       });
       yield* setAccess(false);
-      assert.strictEqual((yield* call(access, read)).status, 401);
+      assert.strictEqual((yield* call(access, read)).status, 403);
       yield* setAccess(true);
       yield* connections.disconnect({ id: signed.connection.id, userId: DEV_SEED.userId });
       assert.strictEqual((yield* call(access, read)).status, 401);
@@ -1260,7 +1290,7 @@ it.layer(services)("Desktop directory", (it) => {
       yield* sql`INSERT INTO companies (id, handle, name, agent_access_on)
         VALUES ('cmp_second', 'second', 'Second', true)`;
       yield* sql`UPDATE users SET company_id = 'cmp_second' WHERE id = 'usr_moved'`;
-      assert.strictEqual((yield* call(access, read)).status, 401);
+      assert.strictEqual((yield* call(access, read)).status, 403);
       const fresh = (yield* signIn(cookie)).tokens.accessToken;
       assert.deepStrictEqual((yield* call(fresh, read)).body, {
         userId: "usr_moved",
@@ -1285,12 +1315,15 @@ it.layer(services)("Desktop directory", (it) => {
           expected: null,
           primary: { environmentId, assistantId }
         });
-        assert.strictEqual((yield* call(a, claim("missing"))).status, 409);
-        const race = yield* Effect.all([call(a, claim("a")), call(b, claim("b"))], {
+        assert.strictEqual(
+          (yield* call(a, claim("c38c3421-5b58-426f-9286-883484a8bcdb"))).status,
+          409
+        );
+        const race = yield* Effect.all([call(a, claim(fermy)), call(b, claim(meetings))], {
           concurrency: 2
         });
         assert.deepStrictEqual(race.map((r) => r.status).sort(), [200, 409]);
-        const primary = race[0].status === 200 ? claim("a").primary : claim("b").primary;
+        const primary = race[0].status === 200 ? claim(fermy).primary : claim(meetings).primary;
         assert.deepStrictEqual((yield* call(b, read)).body, {
           userId: DEV_SEED.userId,
           companyId: DEV_SEED.companyId,
@@ -1325,6 +1358,7 @@ it.layer(services)("Desktop directory", (it) => {
           "https://ts.net",
           "https://a.ts.net.evil.example",
           "https://user@a.ts.net",
+          "https://a.ts.net/",
           "https://a.ts.net/a/..",
           "https://a.ts.net/?key=1",
           "https://a.ts.net/#"
@@ -1332,6 +1366,8 @@ it.layer(services)("Desktop directory", (it) => {
         { label: "a".repeat(129) },
         { label: access },
         { label: "bad\u0000name" },
+        { assistants: [{ id: "invalid", name: "Fermy" }] },
+        { assistants: [{ id: fermy, name: "a".repeat(61) }] },
         { assistants: [{ ...host.assistants[0], prompt: "private" }] },
         { assistants: [...host.assistants, ...host.assistants] },
         { token: "private" }

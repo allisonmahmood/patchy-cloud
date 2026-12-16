@@ -118,6 +118,8 @@ export interface ConsentRequest {
 
 /** A code exchanged: the new connection and its tokens, and whom and where the code was for. */
 export interface Exchanged extends AgentConnections.Connected {
+  /** The code carries directory consent for this company, even across a rolling upgrade. */
+  readonly desktopDirectory: boolean;
   /** The code's person, as their session names them. */
   readonly clerkUserId: string;
   /** The redirect the code was approved for, exactly as requested. */
@@ -298,13 +300,14 @@ export const make = Effect.gen(function* () {
       clientName: Schema.String,
       redirectUri: Schema.String,
       codeChallenge: Schema.String,
+      directoryCompanyId: Schema.NullOr(Schema.String),
       connectionId: Schema.NullOr(Schema.String),
       expired: Schema.Boolean
     }),
     execute: (codeHash) => sql`
       SELECT user_id AS "userId", client_id AS "clientId", client_name AS "clientName",
         redirect_uri AS "redirectUri", code_challenge AS "codeChallenge",
-        connection_id AS "connectionId", expires_at <= clock_timestamp() AS expired
+        directory_company_id AS "directoryCompanyId", connection_id AS "connectionId", expires_at <= clock_timestamp() AS expired
       FROM agent_consents WHERE code_hash = ${codeHash} FOR UPDATE`
   });
 
@@ -379,6 +382,7 @@ export const make = Effect.gen(function* () {
         return {
           exchanged: {
             ...connected,
+            desktopDirectory: code.directoryCompanyId === company.value.companyId,
             clerkUserId: person.clerkUserId,
             redirectUri: code.redirectUri
           },

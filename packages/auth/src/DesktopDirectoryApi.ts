@@ -8,7 +8,6 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
-import * as WideEvents from "@patchy/analytics/wide-events";
 import {
   BadRequest,
   Conflict,
@@ -24,7 +23,6 @@ import {
 import { Cryptography, Secrets } from "@patchy/core";
 import * as AgentConnections from "./AgentConnections.js";
 import * as Authorization from "./Authorization.js";
-import * as Bearer from "./Bearer.js";
 import * as OAuthMetadata from "./OAuthMetadata.js";
 import * as Session from "./Session.js";
 
@@ -152,13 +150,24 @@ export const layer = HttpApiBuilder.group(PatchyApi, "desktop", (handlers) =>
     return handlers.handleRaw("desktopDirectory", () =>
       Effect.gen(function* () {
         const { headers } = yield* HttpServerRequest.HttpServerRequest;
-        const bearer = Bearer.parse(headers.authorization);
-        if (Option.isNone(desktop) || bearer.kind !== "bearer") return Authorization.unauthorized;
-        if (headers.origin !== undefined && headers.origin !== base.origin) return forbidden;
-        const identity = yield* connections.authenticate(bearer.token, desktop.value);
-        if (!identity) return Authorization.unauthorized;
+        const identified = yield* Authorization.identify("work").pipe(
+          Effect.provideService(AgentConnections.AgentConnections, connections)
+        );
+        if (Option.isNone(identified)) return Authorization.unauthorized;
+        if (
+          Option.isNone(desktop) ||
+          (headers.origin !== undefined && headers.origin !== base.origin)
+        )
+          return forbidden;
+        const identity = identified.value;
         const person = { userId: identity.user.id, companyId: identity.company.id };
-        yield* WideEvents.enrich({ viewerId: person.userId, companyId: person.companyId });
+        // A live OAuth bearer can lack this consent. Keep it usable for MCP and
+        // signal a permission refusal, so Desktop won't try to refresh it.
+        const consent = yield* sql`
+          SELECT 1 FROM agent_consents c JOIN companies co ON co.id = c.directory_company_id
+          WHERE c.connection_id = ${identity.agentConnection.id} AND c.client_id = ${desktop.value}
+            AND c.user_id = ${person.userId} AND co.id = ${person.companyId} AND co.agent_access_on`;
+        if (consent.length === 0) return forbidden;
         const input = yield* readBody(32 * 1024).pipe(Effect.flatMap(decode));
         if (input.action === "read") {
           const found = yield* load({ ...person, lock: false });

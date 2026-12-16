@@ -662,7 +662,14 @@ export const layer: Layer.Layer<
         });
         return {
           tokens: exchanged.tokens,
-          extra: yield* windowSignIn(exchanged, sent("client_id")!, sent("resource"))
+          extra: {
+            ...(exchanged.desktopDirectory &&
+            Option.isSome(desktop) &&
+            sent("client_id") === desktop.value
+              ? { patchy_desktop_directory: true }
+              : {}),
+            ...(yield* windowSignIn(exchanged, sent("client_id")!, sent("resource")))
+          }
         };
       }
       if (grantType === "refresh_token") {

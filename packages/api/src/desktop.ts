@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
-const Id = Schema.String.check(Schema.isPattern(/^[\w.:-]{1,128}$/));
+const environmentId = Schema.String.check(Schema.isPattern(/^[\w.:-]{1,128}$/));
+const assistantId = Schema.String.check(Schema.isUUID());
 const Name = Schema.String.check(
   Schema.isMaxLength(128),
   Schema.makeFilter((value) => value.trim() !== "" && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value))
@@ -15,7 +16,7 @@ const Origin = Schema.String.check(
     return (
       url !== null &&
       url.protocol === "https:" &&
-      (value === url.origin || value === url.origin + "/") &&
+      value === url.origin &&
       url.hostname.length <= 253 &&
       url.port !== "0" &&
       /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/.test(url.hostname)
@@ -23,18 +24,19 @@ const Origin = Schema.String.check(
   })
 );
 
-const environmentId = Id;
 const Host = Schema.Struct({
   environmentId,
   label: Name,
   url: Schema.NullOr(Origin),
-  assistants: Schema.Array(Schema.Struct({ id: Id, name: Name })).check(
+  assistants: Schema.Array(
+    Schema.Struct({ id: assistantId, name: Name.check(Schema.isMaxLength(60)) })
+  ).check(
     Schema.isMaxLength(64),
     Schema.makeFilter((list) => new Set(list.map(({ id }) => id)).size === list.length)
   )
 });
 
-const primary = Schema.NullOr(Schema.Struct({ environmentId, assistantId: Id }));
+const primary = Schema.NullOr(Schema.Struct({ environmentId, assistantId }));
 const proofKeyThumbprint = Schema.String.check(Schema.isPattern(/^(?:[\w-]{43}|[a-fA-F0-9]{64})$/));
 const proof = Schema.String.check(Schema.isPattern(/^pdp_[\w-]{43}$/));
 

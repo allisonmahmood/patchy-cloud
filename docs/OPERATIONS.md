@@ -440,6 +440,9 @@ a plain host variable, since the URL is public.
 
 The same metadata advertises `patchy_desktop_directory_supported: true`.
 Desktop can then ask for `patchy_desktop_directory=1` on `/oauth/authorize`.
+During a rollout, the app checks for `patchy_desktop_directory: true` in the
+code exchange response before relying on directory access. A refresh retains
+the original consent and omits the field.
 Removing or changing the configured client immediately disables directory
 access for its connections, even if discovery is still cached. There is no
 separate sign-in or directory secret to configure.
