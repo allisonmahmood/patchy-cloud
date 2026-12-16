@@ -27,6 +27,7 @@ import { Cryptography } from "@patchy/core";
 import * as AgentConnections from "./AgentConnections.js";
 import * as ClientDocuments from "./ClientDocuments.js";
 import { UserUnavailable } from "./MachineTokens.js";
+import { desktopClient } from "./OAuthMetadata.js";
 import { publicUrlConfig } from "./Session.js";
 
 const CODE_SECONDS = 60;
@@ -39,7 +40,8 @@ const SINGLE = [
   "code_challenge_method",
   "resource",
   "state",
-  "scope"
+  "scope",
+  "patchy_desktop_directory"
 ] as const;
 /** An S256 challenge: an unpadded base64url SHA-256. */
 const CHALLENGE = /^[\w-]{43}$/;
@@ -55,16 +57,7 @@ const VERIFIER = /^[\w.~-]{43,128}$/;
 export class AuthorizeRequestRefused extends Schema.TaggedError<AuthorizeRequestRefused>()(
   "AuthorizeRequestRefused",
   {
-    parameter: Schema.Literals([
-      "response_type",
-      "client_id",
-      "redirect_uri",
-      "code_challenge",
-      "code_challenge_method",
-      "resource",
-      "state",
-      "scope"
-    ])
+    parameter: Schema.Literals(SINGLE)
   }
 ) {
   override get message() {
@@ -119,6 +112,7 @@ export interface ConsentRequest {
   /** The redirect exactly as requested, a loopback one's port included. */
   readonly redirectUri: string;
   readonly codeChallenge: string;
+  readonly desktopDirectory?: true;
   readonly state: string | undefined;
 }
 
@@ -189,6 +183,7 @@ export const make = Effect.gen(function* () {
   const documents = yield* ClientDocuments.ClientDocuments;
   const connections = yield* AgentConnections.AgentConnections;
   const publicUrl = yield* publicUrlConfig;
+  const desktop = yield* desktopClient;
   const issuer = publicUrl.origin;
   const door = new URL("/mcp", publicUrl).href;
 
@@ -219,7 +214,17 @@ export const make = Effect.gen(function* () {
     const redirectUri = params.get("redirect_uri") ?? "";
     if (!ClientDocuments.redirectAllowed(client, redirectUri))
       return yield* new AuthorizeRequestRefused({ parameter: "redirect_uri" });
+    const directory = params.get("patchy_desktop_directory");
+    if (
+      directory !== null &&
+      (directory !== "1" ||
+        Option.isNone(desktop) ||
+        client.clientId !== desktop.value ||
+        !ClientDocuments.returnsToThisComputer(redirectUri))
+    )
+      return yield* new AuthorizeRequestRefused({ parameter: "patchy_desktop_directory" });
     return {
+      ...(directory === "1" ? { desktopDirectory: true as const } : {}),
       client,
       redirectUri,
       codeChallenge,
@@ -261,10 +266,10 @@ export const make = Effect.gen(function* () {
         const { request } = input;
         yield* sql`
           INSERT INTO agent_consents (code_hash, user_id, client_id, client_name, redirect_uri,
-            code_challenge, created_at, expires_at)
+            code_challenge, directory_company_id, created_at, expires_at)
           VALUES (${yield* cryptography.sha256(code)}, ${input.userId}, ${request.client.clientId},
             ${request.client.name}, ${request.redirectUri}, ${request.codeChallenge},
-            clock_timestamp(), clock_timestamp() + make_interval(secs => ${CODE_SECONDS}))`;
+            ${request.desktopDirectory ? input.companyId : null}, clock_timestamp(), clock_timestamp() + make_interval(secs => ${CODE_SECONDS}))`;
       })
     );
     return answer(input.request, { code });

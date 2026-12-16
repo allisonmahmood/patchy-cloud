@@ -12,12 +12,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as WideEvents from "@patchy/analytics/wide-events";
+import { DesktopGroup } from "@patchy/api";
 import { Companies, Users } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
 import { randomToken, sha256 } from "../../../test/crypto.js";
@@ -26,6 +29,7 @@ import * as Testing from "@patchy/sql/testing";
 import * as AgentConnections from "./AgentConnections.js";
 import * as ClientDocuments from "./ClientDocuments.js";
 import * as Consents from "./Consents.js";
+import * as DesktopDirectoryApi from "./DesktopDirectoryApi.js";
 import * as OAuthEndpoints from "./OAuthEndpoints.js";
 import { DEV_SEED } from "./seed.js";
 import * as Session from "./Session.js";
@@ -434,6 +438,26 @@ it.layer(services)("the authorization server's endpoints", (it) => {
         yield* Effect.promise(() => consent.text()),
         "Let Agent use Patchy Dev’s patches as you?"
       );
+    })
+  );
+
+  it.effect("restricts directory consent to the configured Desktop returning locally", () =>
+    Effect.gen(function* () {
+      yield* setAccess(true);
+      const { challenge } = pkce();
+      const request = (client_id: string, redirect_uri: string) =>
+        authorizeQuery(challenge, { client_id, redirect_uri, patchy_desktop_directory: "1" });
+      for (const query of [
+        request(LOCAL, DESKTOP_CALLBACK),
+        request(DESKTOP, DESKTOP_WEB_CALLBACK)
+      ])
+        assert.strictEqual((yield* consentPage(query)).status, 400);
+      const query = request(DESKTOP, DESKTOP_CALLBACK);
+      const html = yield* text(yield* consentPage(query));
+      assert.include(html, "manage your list of computers and assistants");
+      assert.strictEqual((yield* answer(formOf(html), "allow", { cookie: signedIn })).status, 400);
+      query.append("patchy_desktop_directory", "1");
+      assert.strictEqual((yield* consentPage(query)).status, 400);
     })
   );
 
@@ -1120,6 +1144,254 @@ it.layer(services)("the authorization server's endpoints", (it) => {
       const html = yield* text(unset);
       assert.include(html, "Let Desktop use Patchy Dev’s patches as you?");
       assert.notInclude(html, WINDOW_LINE);
+    })
+  );
+});
+
+// Exercise the actual consent form, code exchange and directory together. Send raw
+// JSON so the derived client's encoder can't strip or reject unexpected fields first.
+const directoryRoutes = HttpApiBuilder.layer(HttpApi.make("patchy").add(DesktopGroup)).pipe(
+  Layer.provide(DesktopDirectoryApi.layer),
+  Layer.provide(HttpServer.layerServices),
+  Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env)))
+);
+
+const signIn = Effect.fn(function* (cookie = sessionOf()) {
+  const pair = pkce();
+  const query = authorizeQuery(pair.challenge, {
+    client_id: DESKTOP,
+    redirect_uri: DESKTOP_CALLBACK,
+    patchy_desktop_directory: "1"
+  });
+  const html = yield* text(yield* consentPage(query, cookie));
+  assert.include(html, 'name="directory" value="1"');
+  const redirect = yield* answer(formOf(html), "allow", { cookie, fields: { directory: "1" } });
+  const code = new URL(redirect.headers.get("location")!).searchParams.get("code")!;
+  return yield* (yield* Consents.Consents).exchange({
+    code,
+    clientId: DESKTOP,
+    codeVerifier: pair.verifier
+  });
+});
+
+const host = {
+  environmentId: "env-1",
+  label: "ThinkPad",
+  url: "https://thinkpad.example.ts.net:8443",
+  assistants: [
+    { id: "a", name: "Fermy" },
+    { id: "b", name: "Meetings" }
+  ]
+};
+const publish = { action: "publish", host };
+const read = { action: "read" };
+const remove = { action: "remove", environmentId: host.environmentId };
+const directory = Effect.gen(function* () {
+  yield* setAccess(true);
+  const app = yield* HttpRouter.toHttpEffect(directoryRoutes);
+  return Effect.fn(function* (accessToken: string, body: unknown, origin = BASE) {
+    const request = new Request(BASE + "/api/desktop/directory", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + accessToken,
+        origin,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+    const response = HttpServerResponse.toWeb(
+      yield* app.pipe(
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(request)
+        )
+      )
+    );
+    return {
+      status: response.status,
+      cache: response.headers.get("cache-control"),
+      body: yield* json(response)
+    };
+  });
+});
+
+it.layer(services)("Desktop directory", (it) => {
+  it.effect("keeps access through refresh only for opted-in Desktop connections", () =>
+    Effect.gen(function* () {
+      const call = yield* directory;
+      const connections = yield* AgentConnections.AgentConnections;
+      for (const code of [yield* approved, yield* desktopApproved]) {
+        const grant = yield* json(
+          yield* token({ ...exchangeFields(code), patchy_desktop_directory: "1" })
+        );
+        assert.strictEqual((yield* call(String(grant.access_token), read)).status, 401);
+        const rotated = yield* connections.refresh(String(grant.refresh_token));
+        assert.strictEqual((yield* call(rotated.accessToken, read)).status, 401);
+      }
+      assert.strictEqual((yield* call(DEV_SEED.token, read)).status, 401);
+      const signed = yield* signIn();
+      const access = (yield* connections.refresh(signed.tokens.refreshToken)).accessToken;
+      assert.strictEqual((yield* call(access, read, "https://other.example")).status, 403);
+      assert.strictEqual((yield* call(access, publish)).status, 200);
+      const other = (yield* signIn(yield* member)).tokens.accessToken;
+      assert.deepStrictEqual((yield* call(other, read)).body, {
+        userId: "usr_consent_member",
+        companyId: DEV_SEED.companyId,
+        hosts: [],
+        primary: null
+      });
+      yield* setAccess(false);
+      assert.strictEqual((yield* call(access, read)).status, 401);
+      yield* setAccess(true);
+      yield* connections.disconnect({ id: signed.connection.id, userId: DEV_SEED.userId });
+      assert.strictEqual((yield* call(access, read)).status, 401);
+    })
+  );
+
+  it.effect("keeps a person's directory and consent in the company they signed in to", () =>
+    Effect.gen(function* () {
+      const call = yield* directory;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO users (id, clerk_user_id, company_id, email, name, role)
+        VALUES ('usr_moved', 'clerk_moved', ${DEV_SEED.companyId}, 'moved@consent.test', 'Moved', 'member')`;
+      const cookie = sessionOf("clerk_moved", "moved@consent.test");
+      const access = (yield* signIn(cookie)).tokens.accessToken;
+      assert.strictEqual((yield* call(access, publish)).status, 200);
+      yield* sql`INSERT INTO companies (id, handle, name, agent_access_on)
+        VALUES ('cmp_second', 'second', 'Second', true)`;
+      yield* sql`UPDATE users SET company_id = 'cmp_second' WHERE id = 'usr_moved'`;
+      assert.strictEqual((yield* call(access, read)).status, 401);
+      const fresh = (yield* signIn(cookie)).tokens.accessToken;
+      assert.deepStrictEqual((yield* call(fresh, read)).body, {
+        userId: "usr_moved",
+        companyId: "cmp_second",
+        hosts: [],
+        primary: null
+      });
+    })
+  );
+
+  it.effect(
+    "serializes first claims and preserves an explicit primary until a matching change",
+    () =>
+      Effect.gen(function* () {
+        const call = yield* directory;
+        const a = (yield* signIn()).tokens.accessToken;
+        const b = (yield* signIn()).tokens.accessToken;
+        const { environmentId } = host;
+        yield* call(a, publish);
+        const claim = (assistantId: string) => ({
+          action: "primary",
+          expected: null,
+          primary: { environmentId, assistantId }
+        });
+        assert.strictEqual((yield* call(a, claim("missing"))).status, 409);
+        const race = yield* Effect.all([call(a, claim("a")), call(b, claim("b"))], {
+          concurrency: 2
+        });
+        assert.deepStrictEqual(race.map((r) => r.status).sort(), [200, 409]);
+        const primary = race[0].status === 200 ? claim("a").primary : claim("b").primary;
+        assert.deepStrictEqual((yield* call(b, read)).body, {
+          userId: DEV_SEED.userId,
+          companyId: DEV_SEED.companyId,
+          hosts: [host],
+          primary
+        });
+        const updated = yield* call(a, {
+          ...publish,
+          host: { ...host, url: null, assistants: [] }
+        });
+        assert.deepStrictEqual(updated.body.primary, primary);
+        const removed = yield* call(b, remove);
+        assert.deepStrictEqual(removed.body.hosts, []);
+        assert.deepStrictEqual(removed.body.primary, primary);
+        assert.strictEqual(
+          (yield* call(a, { action: "primary", expected: null, primary: null })).status,
+          409
+        );
+        assert.isNull(
+          (yield* call(a, { action: "primary", expected: primary, primary: null })).body.primary
+        );
+      })
+  );
+
+  it.effect("refuses arbitrary URLs, credentials, assistant content and unbounded metadata", () =>
+    Effect.gen(function* () {
+      const call = yield* directory;
+      const access = (yield* signIn()).tokens.accessToken;
+      for (const fields of [
+        ...[
+          "http://a.ts.net",
+          "https://ts.net",
+          "https://a.ts.net.evil.example",
+          "https://user@a.ts.net",
+          "https://a.ts.net/a/..",
+          "https://a.ts.net/?key=1",
+          "https://a.ts.net/#"
+        ].map((url) => ({ url })),
+        { label: "a".repeat(129) },
+        { label: access },
+        { label: "bad\u0000name" },
+        { assistants: [{ ...host.assistants[0], prompt: "private" }] },
+        { assistants: [...host.assistants, ...host.assistants] },
+        { token: "private" }
+      ])
+        assert.strictEqual(
+          (yield* call(access, { ...publish, host: { ...host, ...fields } })).status,
+          400
+        );
+      assert.strictEqual((yield* call(access, { ...read, userId: "usr_other" })).status, 400);
+    })
+  );
+
+  it.effect("binds a one-use proof to the person, live connection, registered target and key", () =>
+    Effect.gen(function* () {
+      const call = yield* directory;
+      const signed = yield* signIn();
+      const client = signed.tokens.accessToken;
+      const server = (yield* signIn()).tokens.accessToken;
+      const other = (yield* signIn(yield* member)).tokens.accessToken;
+      const request = {
+        action: "proof",
+        environmentId: host.environmentId,
+        proofKeyThumbprint: randomToken(32)
+      };
+      const issue = Effect.gen(function* () {
+        const issued = yield* call(client, request);
+        assert.strictEqual(issued.status, 200);
+        assert.include(issued.cache, "no-store");
+        return { ...request, action: "verify", proof: issued.body.proof };
+      });
+      yield* call(server, remove);
+      assert.strictEqual((yield* call(client, request)).status, 409);
+      yield* call(server, publish);
+      yield* call(other, publish);
+      const check = yield* issue;
+      assert.strictEqual((yield* call(other, check)).status, 403);
+      assert.strictEqual((yield* call(server, { ...check, environmentId: "wrong" })).status, 403);
+      assert.strictEqual(
+        (yield* call(server, { ...check, proofKeyThumbprint: randomToken(32) })).status,
+        403
+      );
+      const race = yield* Effect.all([call(server, check), call(server, check)], {
+        concurrency: 2
+      });
+      assert.deepStrictEqual(race.map((r) => r.status).sort(), [200, 403]);
+      assert.deepStrictEqual(race.find((r) => r.status === 200)?.body, { verified: true });
+      const stale = yield* issue;
+      yield* call(server, remove);
+      yield* call(server, publish);
+      assert.strictEqual((yield* call(server, stale)).status, 403);
+      const expired = yield* issue;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE desktop_proofs SET expires_at = now() - interval '1 second'`;
+      assert.strictEqual((yield* call(server, expired)).status, 403);
+      const revoked = yield* issue;
+      yield* (yield* AgentConnections.AgentConnections).disconnect({
+        id: signed.connection.id,
+        userId: DEV_SEED.userId
+      });
+      assert.strictEqual((yield* call(server, revoked)).status, 403);
     })
   );
 });

@@ -101,6 +101,7 @@ export const Unauthorized = Schema.Struct({
   error: Schema.Literal("Missing or invalid API token.")
 }).pipe(HttpApiSchema.status(401));
 export const NotFound = failure(404, {});
+export const DesktopForbidden = failure(403, {});
 export const Conflict = failure(409, {});
 export const PayloadTooLarge = failure(413, {});
 export const PublishKeyConflict = failure(409, { code: Schema.Literal("publish_key_conflict") });

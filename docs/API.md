@@ -57,6 +57,25 @@ Responses:
 - `410` { ok: false, error: string, code: "expired" | "denied" | "unknown" }
 - `413` { ok: false, error: string }
 
+## desktop
+
+### `POST /api/desktop/directory`
+
+Private to the signed-in person and company. Requires the configured Desktop OAuth bearer with `patchy_desktop_directory=1` approved at authorization. Send JSON up to 32 KiB. IDs use letters, digits, dot, colon, underscore or hyphen. IDs and names are 1–128 characters. Up to 64 computers with 64 assistants each. A URL is null or an HTTPS origin under ts.net. Publishing or removing never changes the primary. Setting or clearing it requires the current value as `expected` (null initially). A mismatch or missing target returns 409. A proof lasts 60 seconds and can be verified once for the registered computer and SHA-256 key thumbprint (base64url or hex). Verification failure returns 403.
+
+Request body: { action: "read" } | { action: "publish", host: { environmentId: string, label: string, url: string | null, assistants: { id: string, name: string }[] } } | { action: "remove", environmentId: string } | { action: "primary", primary: { environmentId: string, assistantId: string } | null, expected: { environmentId: string, assistantId: string } | null } | { action: "proof", environmentId: string, proofKeyThumbprint: string } | { action: "verify", environmentId: string, proofKeyThumbprint: string, proof: string }
+
+Responses:
+
+- `200` { userId: string, companyId: string, hosts: { environmentId: string, label: string, url: string | null, assistants: { id: string, name: string }[] }[], primary: { environmentId: string, assistantId: string } | null } | { proof: string } | { verified: true }
+- `400` { ok: false, error: string }
+- `401` { ok: false, error: "Missing or invalid API token." }
+- `403` { ok: false, error: string }
+- `404` { ok: false, error: string }
+- `409` { ok: false, error: string }
+- `413` { ok: false, error: string }
+- `429` { ok: false, error: string, code: "rate_limited", retryAfterSeconds: integer }
+
 ## viewer
 
 ### `POST /api/me/shortcuts`

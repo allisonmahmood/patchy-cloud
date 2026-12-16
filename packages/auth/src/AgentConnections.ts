@@ -121,8 +121,12 @@ export class AgentConnections extends Context.Service<
       /** The name the document gives, cleaned as `clientName` cleans it. */
       readonly clientName: string;
     }) => Effect.Effect<Connected, UserUnavailable | SqlError>;
-    /** The `work` bearer check: who the access token acts as, or `null`. A call stamps last used. */
-    readonly authenticate: (accessToken: string) => Effect.Effect<AgentIdentity | null, SqlError>;
+    /** The `work` bearer check. With a directory client, also require its explicit consent
+     * for the current company and agent access on. Only an admitted call stamps last used. */
+    readonly authenticate: (
+      accessToken: string,
+      directoryClient?: string
+    ) => Effect.Effect<AgentIdentity | null, SqlError>;
     /**
      * Who a live connection acts as now, or `null` once it has ended in any way: what an admitted
      * call rechecks before each company callback, as a page's callbacks recheck its session. It
@@ -227,13 +231,23 @@ export const make = Effect.gen(function* () {
   // The check and the stamp in one statement: every admitted call is the last use, and a call
   // that lost a race with the idle boundary or an ending matches nothing and stamps nothing.
   const useAccessToken = SqlSchema.findOneOption({
-    Request: Schema.String,
+    Request: Schema.Struct({
+      tokenHash: Schema.String,
+      directoryClient: Schema.optionalKey(Schema.String)
+    }),
     Result: Schema.Struct({ identity: AgentIdentity }),
-    execute: (tokenHash) => sql`
+    execute: ({ tokenHash, directoryClient }) => sql`
       UPDATE agent_connections c SET last_used_at = GREATEST(c.last_used_at, clock_timestamp())
       FROM agent_connection_access_tokens a, users u, companies co
       WHERE a.token_hash = ${tokenHash} AND c.id = a.connection_id AND u.id = c.user_id
         AND co.id = u.company_id AND a.expires_at > clock_timestamp() AND ${live}
+        ${
+          directoryClient === undefined
+            ? sql``
+            : sql`AND co.agent_access_on AND c.client_id = ${directoryClient}
+          AND EXISTS (SELECT 1 FROM agent_consents consent
+            WHERE consent.connection_id = c.id AND consent.directory_company_id = co.id)`
+        }
       RETURNING json_build_object(
         'user', json_build_object('id', u.id, 'email', u.email, 'name', u.name),
         'company', json_build_object('id', co.id, 'handle', co.handle, 'name', co.name),
@@ -386,10 +400,14 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const authenticate = Effect.fn("AgentConnections.authenticate")(function* (accessToken: string) {
-    const used = yield* useAccessToken(yield* cryptography.sha256(accessToken)).pipe(
-      Effect.catchTags({ SchemaError: Effect.die })
-    );
+  const authenticate = Effect.fn("AgentConnections.authenticate")(function* (
+    accessToken: string,
+    directoryClient?: string
+  ) {
+    const used = yield* useAccessToken({
+      tokenHash: yield* cryptography.sha256(accessToken),
+      ...(directoryClient === undefined ? {} : { directoryClient })
+    }).pipe(Effect.catchTags({ SchemaError: Effect.die }));
     return Option.isSome(used) ? used.value.identity : null;
   });
 

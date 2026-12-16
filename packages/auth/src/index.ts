@@ -1,4 +1,5 @@
 export * as AgentConnections from "./AgentConnections.js";
+export * as DesktopDirectoryApi from "./DesktopDirectoryApi.js";
 export * as AuthApi from "./AuthApi.js";
 export * as ViewerApi from "./ViewerApi.js";
 export * as Authorization from "./Authorization.js";

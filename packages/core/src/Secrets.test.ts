@@ -10,6 +10,7 @@ const base64url = "Ab3_dE6-gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6kL9nP";
 
 /** Each kind with a value it catches and a near miss it lets through. */
 const cases: ReadonlyArray<readonly [kind: string, caught: string, passes: string]> = [
+  ["desktop_proof", shaped("pd", "p_", base64url), shaped("pd", "p_", "short")],
   ["patchy_token", shaped("p", "p_", base64url), shaped("p", "p_", "short")],
   ["patchy_agent_token", shaped("pw", "a_", base64url), shaped("pw", "x_", base64url)],
   ["aws_access_key", shaped("AK", "IA", "Q3EGRGQ7XKW2NL5T"), shaped("AK", "IA", "Q3EGRGQ7")],

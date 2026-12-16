@@ -438,6 +438,12 @@ setting notwithstanding. The app stack sets
 `https://patchyhq.com/desktop/client.json`, the document patchyhq.com serves, as
 a plain host variable, since the URL is public.
 
+The same metadata advertises `patchy_desktop_directory_supported: true`.
+Desktop can then ask for `patchy_desktop_directory=1` on `/oauth/authorize`.
+Removing or changing the configured client immediately disables directory
+access for its connections, even if discovery is still cached. There is no
+separate sign-in or directory secret to configure.
+
 Each hand-off is a one-use, minute-long sign-in from the session: on Clerk, a
 sign-in token from the Backend API, which returns to the instance's Home.
 `oauth.browserSignIn.perMinute` bounds how many each host mints, so the token

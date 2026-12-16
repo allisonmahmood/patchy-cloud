@@ -119,7 +119,15 @@ it.effect("names the desktop client only where its exchange hands out a browser 
     const advertised = (options: Options) =>
       Effect.flatMap(send("https://cloud.example", SERVER, {}, options), (response) =>
         Effect.promise(() => response.json() as Promise<Record<string, unknown>>)
-      ).pipe(Effect.map((metadata) => metadata.patchy_browser_sign_in_client_id));
+      ).pipe(
+        Effect.map((metadata) => {
+          assert.strictEqual(
+            metadata.patchy_desktop_directory_supported,
+            metadata.patchy_browser_sign_in_client_id === undefined ? undefined : true
+          );
+          return metadata.patchy_browser_sign_in_client_id;
+        })
+      );
     assert.strictEqual(yield* advertised({ desktop: DESKTOP }), DESKTOP);
     // A session that can't sign a browser in, an unset client and an empty one advertise nothing.
     assert.isUndefined(yield* advertised({ desktop: DESKTOP, offers: false }));

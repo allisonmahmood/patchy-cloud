@@ -4,7 +4,8 @@
  * before launch; id 19 records when a person's credentials ended and when each
  * device login was confirmed, id 22 adds agent connections and their tokens, id 23 the
  * codes a consent's approval issues, id 26 the sign-ins Home has seen for the Final step
- * panel, id 27 the setup links that tie an agent's setup to that panel, and id 34 beta links.
+ * panel, id 27 the setup links that tie an agent's setup to that panel, id 34 beta links
+ * and id 52 the Desktop directory.
  */
 import { ddl, type Migrations } from "@patchy/sql";
 
@@ -158,5 +159,30 @@ export const migrations: Migrations = {
     )`,
     `CREATE UNIQUE INDEX beta_links_live_email_idx ON beta_links(email)
     WHERE revoked_at IS NULL AND email IS NOT NULL`
+  ),
+  // Only consent for the configured Desktop records a company. The consent stays with
+  // the connection through refresh, so no existing token gains directory access.
+  "0052_desktop_directory": ddl(
+    `ALTER TABLE agent_consents ADD COLUMN directory_company_id TEXT REFERENCES companies(id)`,
+    `CREATE INDEX agent_consents_directory_idx ON agent_consents(connection_id)
+      WHERE directory_company_id IS NOT NULL`,
+    `CREATE TABLE desktop_directories (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      hosts JSONB NOT NULL DEFAULT '[]',
+      primary_assistant JSONB,
+      PRIMARY KEY (user_id, company_id)
+    )`,
+    `CREATE TABLE desktop_proofs (
+      proof_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      company_id TEXT NOT NULL,
+      environment_id TEXT NOT NULL,
+      key_thumbprint TEXT NOT NULL,
+      connection_id TEXT NOT NULL REFERENCES agent_connections(id) ON DELETE CASCADE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      FOREIGN KEY (user_id, company_id) REFERENCES desktop_directories ON DELETE CASCADE
+    )`,
+    `CREATE INDEX desktop_proofs_expires_idx ON desktop_proofs(expires_at)`
   )
 };

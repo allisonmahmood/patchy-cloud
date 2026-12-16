@@ -5,7 +5,7 @@ Who a caller is: Clerk sessions and viewers, user-owned machine tokens and agent
 ## Language
 
 **Purpose**:
-What a person's credential is for. `build` is a machine token's and opens the CLI's API; `work` is an agent connection's and opens only Patchy MCP. A credential used at the wrong door is refused as unknown.
+What a person's credential is for. `build` is a machine token's and opens the CLI's API; `work` is an agent connection's and opens Patchy MCP. An opted-in Desktop connection also opens its person's Desktop directory. A credential used at the wrong door is refused as unknown.
 _Avoid_: scope (OAuth's word), token type
 
 **Machine token**:
@@ -47,6 +47,9 @@ _Avoid_: magic link (Clerk's emailed link), hand-off token, session transfer
 **Desktop client**:
 The one first-party client an instance may name, the desktop app, by its client document's URL in `PATCHY_DESKTOP_CLIENT_ID`. It connects like any client; its consent page also says its own window will be signed in, and its code exchange alone hands that window a browser sign-in. The authorization server metadata names it while the instance offers that.
 _Avoid_: trusted client (Patchy trusts no list), first-party app on its own
+
+**Desktop directory**:
+The private list of computers and assistant names for one person in one company, shared by their Desktop connections that requested it at consent. The primary assistant is the person's explicit choice of computer and assistant. A one-use proof lets a listed computer verify the same person for a particular client key. Each computer keeps its own assistant content and decides what to allow.
 
 **Demo link**:
 The address `/signin/<secret>` that signs whoever opens it in as one configured account until its end date, taking a browser sign-in per visit. Only the secret's digest is configured; any other secret is an unknown address. It is for reviewers nobody can invite by email, and every open is reported.
