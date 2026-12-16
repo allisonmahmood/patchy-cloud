@@ -40,7 +40,6 @@ export function start(tool: Tool): State {
 }
 
 type Action =
-  | { type: "choose"; tool: Tool }
   | { type: "deploy" }
   | { type: "advance"; from: Phase }
   | { type: "view"; person: Person }
@@ -49,8 +48,6 @@ type Action =
 export function reduce(state: State, action: Action): State {
   const { phase, viewer } = state;
   switch (action.type) {
-    case "choose":
-      return start(action.tool);
     case "deploy":
       return phase === "preview" ? { ...state, phase: next.preview } : state;
     case "advance":

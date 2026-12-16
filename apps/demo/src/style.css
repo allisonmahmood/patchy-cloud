@@ -233,6 +233,28 @@ em {
   font-size: clamp(25px, 3.3vw, 38px);
   letter-spacing: -0.055em;
 }
+.intro + p {
+  margin: 12px 0 22px;
+  color: var(--muted);
+}
+.choices {
+  display: grid;
+  gap: 12px;
+}
+.choices button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  padding: 18px 22px;
+  font-size: 17px;
+  border-radius: 12px;
+}
+.choices span {
+  font-size: 22px;
+  color: var(--blue);
+}
 .short {
   display: none;
 }
@@ -360,6 +382,7 @@ h2 {
   margin-bottom: 3px;
 }
 .agent button {
+  white-space: nowrap;
   margin-left: auto;
 }
 .star {
@@ -440,7 +463,11 @@ dialog select {
 .member small {
   margin-left: auto;
 }
+dialog .actions button:first-child {
+  margin-right: auto;
+}
 dialog .actions {
+  flex-wrap: wrap;
   margin-top: 24px;
 }
 .board {

@@ -30,7 +30,15 @@ export function Faces({ members }: { members: readonly Person[] }) {
   );
 }
 
-function Share({ audience, save }: { audience: Audience; save: (a: Audience) => void }) {
+function Share({
+  audience,
+  save,
+  reset
+}: {
+  audience: Audience;
+  save: (a: Audience) => void;
+  reset: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [choice, setChoice] = useState(audience);
   const options: Audience[] = [company, ...colleagues.map((p) => p.team)];
@@ -68,6 +76,9 @@ function Share({ audience, save }: { audience: Audience; save: (a: Audience) => 
               ))}
           </div>
           <div className="actions">
+            <button type="button" className="plain" onClick={reset}>
+              Start over
+            </button>
             <button type="button" className="plain" onClick={() => dialog.current?.close()}>
               Cancel
             </button>
@@ -85,7 +96,7 @@ const progress = {
   securing: "Checking who can open it…"
 };
 
-function Agent({ state, deploy }: { state: State; deploy: () => void }) {
+function Agent({ state, deploy, reset }: { state: State; deploy: () => void; reset: () => void }) {
   const { tool, phase, viewer } = state;
   const preview = phase === "preview";
   const message = preview
@@ -106,6 +117,11 @@ function Agent({ state, deploy }: { state: State; deploy: () => void }) {
           <b>Agent</b> {message}
         </div>
       </div>
+      {phase === "live" && (
+        <button className="secondary" onClick={reset}>
+          Try another
+        </button>
+      )}
       {preview && (
         <button className="primary" onClick={deploy}>
           Deploy this to Patchy <span aria-hidden="true">↑</span>
@@ -115,16 +131,12 @@ function Agent({ state, deploy }: { state: State; deploy: () => void }) {
   );
 }
 
-export function Demo() {
-  const [state, dispatch] = useReducer(reduce, "expenses", start);
+function Run({ selection, reset }: { selection: Tool; reset: () => void }) {
+  const [state, dispatch] = useReducer(reduce, selection, start);
   const { tool, phase, viewer, audience } = state;
   const live = phase === "live";
   const allowed = canOpen(viewer, audience);
   const members = people.filter((p) => canOpen(p, audience));
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    heading.current?.focus();
-  }, []);
   useEffect(() => {
     if (phase === "preview" || phase === "live") return;
     const timer = window.setTimeout(() => dispatch({ type: "advance", from: phase }), 750);
@@ -132,82 +144,110 @@ export function Demo() {
   }, [phase]);
   const Sample = { expenses: Expenses, pipeline: Pipeline, kudos: Kudos }[tool];
   return (
+    <div className="window">
+      <div className="bar">
+        <i className="lights" aria-hidden="true" />
+        <code>{live ? "cloud.patchyhq.com/brightline/" + tool : "localhost:3000"}</code>
+        <span className={live ? "tag ok" : "tag"}>{live ? "● Live" : "Only you"}</span>
+      </div>
+      {live && (
+        <div className="access">
+          <div className="audience">
+            <Faces members={members} />
+            <strong>{audience}</strong>
+          </div>
+          {viewer === owner && (
+            <Share
+              reset={reset}
+              audience={audience}
+              save={(a) => dispatch({ type: "share", audience: a })}
+            />
+          )}
+          <label>
+            View as
+            <select
+              value={viewer.name}
+              onChange={(e) =>
+                dispatch({ type: "view", person: people.find((p) => p.name === e.target.value)! })
+              }
+            >
+              {people.map((p) => (
+                <option value={p.name} key={p.name}>
+                  {p.name} · {p.team}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+      <div className="canvas">
+        <div hidden={!allowed}>
+          <h2>{tools[tool].name}</h2>
+          <Sample viewer={viewer} />
+        </div>
+        {!allowed && (
+          <div className="denied" role="status">
+            <h2>Access denied</h2>
+            <p>
+              {viewer.name} isn’t on the {audience} team. A link alone doesn’t give access.
+            </p>
+            <button className="secondary" onClick={() => dispatch({ type: "view", person: owner })}>
+              Back to your view
+            </button>
+          </div>
+        )}
+      </div>
+      <Agent reset={reset} state={state} deploy={() => dispatch({ type: "deploy" })} />
+    </div>
+  );
+}
+
+export function Demo({
+  selection,
+  choose,
+  reset
+}: {
+  selection: Tool | "choose";
+  choose: (tool: Tool) => void;
+  reset: () => void;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const choosing = selection === "choose";
+  useEffect(() => {
+    heading.current?.focus();
+  }, [choosing]);
+  return (
     <section className="demo">
       <div className="intro">
         <h1 ref={heading} tabIndex={-1}>
-          Try Patchy at Brightline
+          {choosing ? "Choose a prompt" : "Try Patchy at Brightline"}
         </h1>
         <small>Simulation · Sample data stays in this tab</small>
       </div>
-      <div className="prompts" role="group" aria-label="Choose a prompt">
+      {choosing && <p>Pick a tool to start fresh with Brightline’s sample data.</p>}
+      <div className={choosing ? "choices" : "prompts"} role="group" aria-label="Choose a prompt">
         {(Object.keys(tools) as Tool[]).map((id) => (
           <button
             key={id}
             aria-label={tools[id].prompt}
-            aria-pressed={id === tool}
-            onClick={() => {
-              if (id !== tool) dispatch({ type: "choose", tool: id });
-            }}
+            aria-pressed={choosing ? undefined : id === selection}
+            onClick={() => choose(id)}
           >
-            <span className="long">{tools[id].prompt}</span>
-            <span className="short">{tools[id].short}</span>
+            {choosing ? (
+              <>
+                {tools[id].prompt}
+                <span aria-hidden="true">→</span>
+              </>
+            ) : (
+              <>
+                <span className="long">{tools[id].prompt}</span>
+                <span className="short">{tools[id].short}</span>
+              </>
+            )}
           </button>
         ))}
       </div>
-      <div className="window">
-        <div className="bar">
-          <i className="lights" aria-hidden="true" />
-          <code>{live ? "cloud.patchyhq.com/brightline/" + tool : "localhost:3000"}</code>
-          <span className={live ? "tag ok" : "tag"}>{live ? "● Live" : "Only you"}</span>
-        </div>
-        {live && (
-          <div className="access">
-            <div className="audience">
-              <Faces members={members} />
-              <strong>{audience}</strong>
-            </div>
-            {viewer === owner && (
-              <Share audience={audience} save={(a) => dispatch({ type: "share", audience: a })} />
-            )}
-            <label>
-              View as
-              <select
-                value={viewer.name}
-                onChange={(e) =>
-                  dispatch({ type: "view", person: people.find((p) => p.name === e.target.value)! })
-                }
-              >
-                {people.map((p) => (
-                  <option value={p.name} key={p.name}>
-                    {p.name} · {p.team}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        )}
-        <div className="canvas">
-          <div hidden={!allowed}>
-            <h2>{tools[tool].name}</h2>
-            <Sample viewer={viewer} />
-          </div>
-          {!allowed && (
-            <div className="denied" role="status">
-              <h2>Access denied</h2>
-              <p>
-                {viewer.name} isn’t on the {audience} team. A link alone doesn’t give access.
-              </p>
-              <button
-                className="secondary"
-                onClick={() => dispatch({ type: "view", person: owner })}
-              >
-                Back to your view
-              </button>
-            </div>
-          )}
-        </div>
-        <Agent state={state} deploy={() => dispatch({ type: "deploy" })} />
-      </div>
+      {selection !== "choose" && <Run key={selection} selection={selection} reset={reset} />}
     </section>
   );
 }

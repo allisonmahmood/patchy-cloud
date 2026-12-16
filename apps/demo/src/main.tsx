@@ -2,11 +2,12 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import mark from "../../../favicon.svg";
 import { Demo, Faces } from "./Demo";
-import { people } from "./brightline";
+import { people, type Tool } from "./brightline";
 import "./style.css";
 
 function LandingPage() {
-  const [open, setOpen] = useState(false);
+  const [screen, setScreen] = useState<"home" | "choose" | Tool>("home");
+  const reset = () => setScreen("choose");
   return (
     <main>
       <header className="mast">
@@ -14,16 +15,20 @@ function LandingPage() {
           <img src={mark} alt="" />
           Patchy <span>Cloud</span>
         </div>
-        {open ? (
-          <button className="plain" onClick={() => setOpen(false)}>
+        {screen === "choose" ? (
+          <button className="plain" onClick={() => setScreen("home")}>
+            Back to intro
+          </button>
+        ) : screen !== "home" ? (
+          <button className="plain" onClick={reset}>
             <span aria-hidden="true">↺</span> Start over
           </button>
         ) : (
           <span className="note">Interactive demo</span>
         )}
       </header>
-      {open ? (
-        <Demo />
+      {screen !== "home" ? (
+        <Demo selection={screen} choose={setScreen} reset={reset} />
       ) : (
         <section className="hero">
           <div>
@@ -36,7 +41,7 @@ function LandingPage() {
               Built a tool with your AI agent? Ask it to put it on Patchy. Your team gets a private
               link, ready to use.
             </p>
-            <button className="primary" onClick={() => setOpen(true)}>
+            <button className="primary" onClick={() => setScreen("expenses")}>
               Try a demo <span aria-hidden="true">→</span>
             </button>
             <small>No sign-in needed</small>
