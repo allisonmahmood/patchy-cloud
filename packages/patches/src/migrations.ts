@@ -237,5 +237,9 @@ export const migrations: Migrations = {
       created_at TIMESTAMPTZ NOT NULL,
       PRIMARY KEY (user_id, patch_id)
     )`
+  ),
+  // The owner's or admin's choice survives publishing. Both values are small JSON drawings.
+  "0052_patch_icons": ddl(
+    `ALTER TABLE patches ADD COLUMN published_icon TEXT, ADD COLUMN icon_override TEXT`
   )
 };

@@ -309,6 +309,8 @@ export const serve = Effect.fn("Dev.serve")(function* (
               handlerKinds: handlerKinds(resources.version.manifest.handlers),
               patch: {
                 id: version.patchId,
+                name: prepared.manifest.name ?? version.patchId,
+                publishedIcon: prepared.icon,
                 title: title ?? prepared.manifest.name ?? "Local patch"
               },
               version: {

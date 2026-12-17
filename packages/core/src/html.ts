@@ -1,3 +1,4 @@
+import type { IconSource } from "./patch-marks.js";
 import { avatar, menuPost, patchMark, rowMenu, searchField } from "./components.js";
 import { fontFaces, fontPreload } from "./fonts.js";
 import { appStyles } from "./styles/index.js";
@@ -43,9 +44,8 @@ export const switcherTag = (viewer: {
   `<script defer src="${SWITCHER_PATH}?v=${switcherDigest}" data-viewer="${escapeAttribute(viewer.userId)}" data-company="${escapeAttribute(viewer.companyId)}"${viewer.patchId === undefined ? "" : ` data-patch="${escapeAttribute(viewer.patchId)}"`}></script>`;
 
 /** One accessible personal shortcut; the hosting adapter supplies its current title and address. */
-export interface PinnedPatch {
+export interface PinnedPatch extends IconSource {
   readonly id: string;
-  readonly name: string;
   readonly title: string;
   readonly href: string;
   readonly tier: number;
@@ -244,7 +244,7 @@ function pinnedNavigation(viewer: AppShell["viewer"]): string {
   const fields = `<input type="hidden" name="user" value="${escapeAttribute(viewer.user.id)}"><input type="hidden" name="return" value="${escapeAttribute(viewer.page ?? "/")}">`;
   const items = viewer.pins.map(
     (patch) =>
-      `<li class="app-pin"><a class="app-pin-link" href="${escapeAttribute(patch.href)}">${patchMark(patch.name, patch.tier)}<span class="app-pin-name">${escapeHtml(patch.title)}</span></a>${rowMenu(`pin-${patch.id}`, patch.title, [menuPost(`/patches/${encodeURIComponent(patch.id)}/unpin`, "Unpin patch", fields, false, patch.title)])}</li>`
+      `<li class="app-pin"><a class="app-pin-link" href="${escapeAttribute(patch.href)}">${patchMark(patch, patch.tier)}<span class="app-pin-name">${escapeHtml(patch.title)}</span></a>${rowMenu(`pin-${patch.id}`, patch.title, [menuPost(`/patches/${encodeURIComponent(patch.id)}/unpin`, "Unpin patch", fields, false, patch.title)])}</li>`
   );
   return `<nav class="app-pins" aria-labelledby="app-pins-label"><p class="app-pins-label" id="app-pins-label">Pinned</p><ul class="app-pin-list">${items.join("")}</ul></nav>`;
 }
@@ -278,7 +278,7 @@ function appBody(app: AppShell, body: string): string {
 }
 
 /**
- * Patchy's mark from patchyhq.com, the one icon on every first-party page and patch tab. It is
+ * Patchy's mark from patchyhq.com, for first-party pages. It is
  * inline, so it needs no route and passes every one of those pages' `img-src data:`.
  */
 export const faviconLink = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(

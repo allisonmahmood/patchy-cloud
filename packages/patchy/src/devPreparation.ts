@@ -3,6 +3,7 @@ import {
   DeclarationMetadata,
   Identity,
   Manifest,
+  PatchIcon,
   PatchInventory
 } from "@patchy/api";
 import * as Effect from "effect/Effect";
@@ -30,6 +31,7 @@ import { discoverServerModules } from "./serverModules.js";
 
 export const Prepared = Schema.Struct({
   manifest: Manifest,
+  icon: Schema.optionalKey(PatchIcon),
   identity: Identity,
   patchId: Schema.String,
   baseline: Schema.optionalKey(PatchInventory),
@@ -207,8 +209,10 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
         // The look and removals landed; a failing first build still names the revision it brought
         // and the skills that went.
         yield* Output.rememberWarnings(landed);
+        const icon = Project.previewIcon(repo.icon);
         return {
           manifest,
+          ...(icon === undefined ? {} : { icon }),
           identity,
           patchId: repo.patch ?? "localdev0000",
           ...(baseline === undefined ? {} : { baseline }),

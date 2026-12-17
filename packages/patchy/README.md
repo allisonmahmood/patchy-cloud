@@ -805,11 +805,32 @@ paragraph, at most 500 Unicode code points after trimming and collapsing
 whitespace, with no control characters. An overlong purpose reports its count
 and the bound; the interactive prompt asks again.
 
-`patchy.json` is `{ instance, patch?, description, descriptionSyncedAt? }`.
+`patchy.json` is `{ instance, patch?, version?, description, descriptionSyncedAt?, icon? }`.
 Edit `description` there, front-loading what the tool does. Repo publish requires
 nonempty text and reports `invalid_manifest` if it is missing or invalid.
 The manifest carries that text; a successful publish records the returned
 `descriptionUpdatedAt` as `descriptionSyncedAt`.
+
+For an icon, choose a glyph from the generated `patchy-look` skill and optionally
+add a tint. Set `"icon": "receipt"` or `"icon": { "glyph": "receipt", "tint": "mint" }`.
+Tints are `pink`, `yellow`, `blue`, `mint`, `lilac`, `coral` or a light `#RRGGBB`
+with at least 4.5:1 contrast against `#12110f`.
+
+For a custom silhouette, use SVG path data on a 24×24 grid. Patchy draws the
+tile and fills the shape in dark ink with the even-odd rule. An optional
+`cutout` draws a rounded 2.4-unit line in the tile color. Each path starts
+with `M` or `m` and fits on one line of up to 1,024 characters. Keep the
+silhouette legible at 16 px. A fresh `patchy dev` start shows it in the tab.
+
+```json
+{ "icon": { "path": "M2 2H13L23 12L12 23L2 13Z", "cutout": "M7 7h1", "tint": "#c7e9ef" } }
+```
+
+Omitting `icon` leaves an existing published icon in place. With none set,
+Patchy picks one automatically. Publish `"icon": null` to return to automatic
+selection. An icon chosen by the owner or an admin in Settings stays visible
+across publishes. Reset it there to reveal the latest published icon. Rolling
+back the patch leaves both choices in place.
 
 At `refresh`, a new `dev` start and `publish`, a newer cloud description stamp
 pulls the cloud text into `patchy.json` and records the stamp. When the text
@@ -1329,7 +1350,7 @@ Check an HTML file locally as publish would, without publishing: it must carry e
 patchy validate ./plan.html
 ```
 
-### `patchy publish [file] [--name <name>] [--share company|public|teams] [--team <name-or-id>]… [--patch <patch-id>] [--new] [--description <text>] [--force] [--allow-behind] [--dry-run] [--api-url <url>]`
+### `patchy publish [file] [--name <name>] [--share company|public|teams] [--team <name-or-id>]… [--patch <patch-id>] [--new] [--description <text>] [--icon <icon>] [--force] [--allow-behind] [--dry-run] [--api-url <url>]`
 
 First recover the pending publish in this mode's instance-scoped attempt directory. Otherwise check the executing CLI release against `GET /api/release`; a different release is `release_mismatch`, exit 1, naming the instance's install line, since rerunning the installer is how a global CLI upgrades. Then check the file as `validate` does, and publish it with a tier 1 manifest, empty `tables`, `files` and `uses`, and no `sdkImports`. File mode never reads `patchy.json`. On success it prints the address, patch ID, tier, version number, provisioned and unused resources, and sharing scope. The JSON response includes `name`, `address`, `scope: "company" | "public"`, `tier`, `schemaRevision`, `provisioned`, `unused` and `warnings`. `publicUrl` equals `address`; the scope, not that field name, controls who may read it.
 
@@ -1341,6 +1362,11 @@ override rather than removing the patch id or rebinding the repo.
 `--share` works in either mode; `--name`, `--patch` and `--new` are file-only.
 File publishing accepts `--description <text>`; omitted, the cloud description
 stands. Repo mode refuses that flag and points at `patchy.json`.
+For an HTML file, use `--icon receipt`, `--icon '{"glyph":"receipt","tint":"mint"}'`,
+a custom drawing as JSON, or `--icon null` to reset. For a repo, use the `icon`
+field in `patchy.json`. An invalid icon fails locally with `invalid_manifest`.
+When an icon chosen in Settings hides a change to the published icon, a warning
+explains how to reveal it.
 `--force` accepts an unshare that breaks live dependants. Without it, the instance
 returns `has_dependants` with their names and owners. Ask the person you are
 working for before forcing.
@@ -1435,10 +1461,11 @@ leaves out `package.json`, `patchy.json`, `patchy.config.ts`, `index.html` or
 before the build, and the JSON success adds `artifacts.repo: { files, bytes }`
 and a `Repo:` line in text.
 
-`patchy publish --dry-run` checks the release, TypeScript, version, description
+`patchy publish --dry-run` checks the release, TypeScript, version, icon, description
 and repo snapshot without building or sending; publish still runs the build. For
 what it checks, it refuses as publish does, in publish's order:
-`unknown_base_version` unless `--allow-behind` is passed, `release_mismatch` for
+`unknown_base_version` unless `--allow-behind` is passed, `invalid_manifest` for
+an invalid icon, `release_mismatch` for
 an installed release that doesn't match the instance's, `toolchain_unsupported`
 for TypeScript the release can't build with, and `invalid_manifest` when
 `patchy.json` has no valid description after the sync. Then it measures the
@@ -1927,9 +1954,10 @@ without `--json`, it is one line on stderr, and usage may precede it on stdout.
 - `--failed`, `--limit <n>` and `--before <cursor>`: on `logs`, keep only failed calls, set the page size (1 to 25, default 10) and continue from a previous page.
 - `--force`: on `retire`, `delete`, `restore` and `publish`, accept the reported dependant/source breakage. Ask the person you are working for first.
 - `--allow-behind`: on repo `publish`, publish over versions published since this copy was pulled or last published. Ask the person you are working for first.
-- `--dry-run`: on repo `publish`, check the release, TypeScript, version, description and repo snapshot without building or sending, and list what the version would keep; publish still runs the build.
+- `--dry-run`: on repo `publish`, check the release, TypeScript, version, icon, description and repo snapshot without building or sending, and list what the version would keep; publish still runs the build.
 - `--yes`: on `delete`, confirm deletion without an interactive prompt. Required for agent, JSON and non-terminal calls; it does not imply `--force`.
 - `--clear`: on `describe`, remove the description instead of supplying text.
+- On file-mode `publish`, `--icon <icon>` accepts a glyph name, a JSON drawing or `null` to return to automatic selection. Set `icon` in `patchy.json` for a repo.
 - `--description <text>`: on file-mode `publish`, set the description. Repo mode refuses the flag and points at `patchy.json`.
 - `--tier 1|2` — on `init`, the new repo's declared tier; default 1.
 - `--purpose <text>` — on `init`, required for agent, JSON and non-terminal invocations; asked at an interactive human terminal otherwise.

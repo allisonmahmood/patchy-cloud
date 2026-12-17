@@ -68,6 +68,73 @@ const tabLinks = (html: string) =>
   links(html.match(/<nav class="tabs"[\s\S]*?<\/nav>/)?.[0] ?? "").map((link) => link.text);
 
 it.layer(socket)("a patch's card on a socket", (it) => {
+  it.effect(
+    "edits an icon for everyone, refuses stale and unauthorized changes, then resets to the new published art",
+    () =>
+      Effect.gen(function* () {
+        const { member, owner, admin } = yield* company();
+        const patch = yield* publish(owner, "expense-book", { icon: { glyph: "book" } });
+        const path = `${cardPath(patch.name)}/icon`;
+        const editor = yield* request(path, owner);
+        assert.strictEqual(editor.status, 200);
+        const fields = formFields(yield* editor.text, path);
+        const change = { ...fields, glyph: "receipt", tint: "lilac" };
+        assert.strictEqual((yield* request(path, member)).status, 403);
+        assert.strictEqual((yield* post(path, member, change)).status, 403);
+        assert.strictEqual((yield* post(path, owner, { ...change, glyph: "bad" })).status, 422);
+        assert.strictEqual((yield* post(path, owner, change)).status, 303);
+        assert.strictEqual((yield* post(path, admin, { ...change, tint: "blue" })).status, 409);
+
+        const replacement = { path: "M1 1H23L12 21Z", tint: "#FAD484" };
+        yield* publish(owner, patch.name, {
+          intent: "update",
+          patchId: patch.patchId,
+          icon: replacement
+        });
+        const switcher = () =>
+          request("/switcher.json", member, undefined, { "sec-fetch-site": "same-origin" }).pipe(
+            Effect.flatMap((response) => response.json)
+          );
+        assert.nestedInclude(yield* switcher(), {
+          "patches[0].icon.glyph": "receipt",
+          "patches[0].icon.tint": "lilac"
+        });
+        const dialog = yield* (yield* request(path, admin)).text;
+        assert.include(dialog, 'name="tint" aria-label="Company color #FAD484"');
+        const reset = formFields(dialog, path);
+        assert.strictEqual(
+          (yield* post(path, admin, {
+            ...reset,
+            expectedOverride: String(reset.expectedOverride).replaceAll("&quot;", '"'),
+            reset: "1"
+          })).status,
+          303
+        );
+        assert.nestedInclude(yield* switcher(), { "patches[0].icon.path": replacement.path });
+        for (const location of ["/", "/patches", cardPath(patch.name)]) {
+          const html = yield* (yield* request(location, member)).text;
+          assert.include(html, replacement.path);
+          assert.notInclude(html, `href="${path}"`);
+        }
+      })
+  );
+
+  it.effect("reports a stale picker if a publish replaces the drawing being recolored", () =>
+    Effect.gen(function* () {
+      const { owner } = yield* company();
+      const patch = yield* publish(owner, "hiring", { icon: { path: "M3 3H21L12 21Z" } });
+      const path = `${cardPath(patch.name)}/icon`;
+      const fields = formFields(yield* (yield* request(path, owner)).text, path);
+      yield* publish(owner, patch.name, {
+        intent: "update",
+        patchId: patch.patchId,
+        icon: { glyph: "people" }
+      });
+      const response = yield* post(path, owner, { ...fields, glyph: "custom", tint: "blue" });
+      assert.strictEqual(response.status, 409);
+    })
+  );
+
   it.effect("shows member, owner and admin views of one card and its retained versions", () =>
     Effect.gen(function* () {
       const workspace = yield* company();

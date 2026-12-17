@@ -33,7 +33,7 @@ export interface SwitcherMenu {
 
 const markOf = (row: Row) =>
   "patch" in row.mark
-    ? patchMark(row.mark.patch.name, row.mark.patch.tier)
+    ? patchMark(row.mark.patch, row.mark.patch.tier)
     : commandIcon(icons[row.mark.icon]);
 
 export const switcherMenu = (

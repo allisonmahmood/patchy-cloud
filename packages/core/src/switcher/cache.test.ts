@@ -56,6 +56,14 @@ describe("the switcher's entry", () => {
     expect(readKept(tab, who)).toEqual({ ...who, list, savedAt: 5, current: "p1", previous: "p9" });
   });
 
+  it("keeps the list when one icon comes from a newer release", () => {
+    const tab = storage();
+    const patches = [{ ...list.patches[0]!, icon: { glyph: "future" } }];
+    const shared = [{ ...list.shared[0]!, icon: { glyph: "chart" } }];
+    writeKept(tab, { ...who, list: { ...list, patches, shared }, savedAt: 5 });
+    expect(readKept(tab, who).list).toEqual({ ...list, shared });
+  });
+
   it("holds row metadata only", () => {
     const tab = storage();
     writeKept(tab, { ...who, list, savedAt: 5, current: "p1" });

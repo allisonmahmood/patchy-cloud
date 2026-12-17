@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
@@ -30,6 +31,7 @@ import {
   FileStoreDefinition,
   HandlerKind,
   Manifest,
+  PatchIcon,
   PatchInventory,
   PatchName,
   type PatchAudience,
@@ -53,6 +55,9 @@ import { Wakes } from "@patchy/runtime/core";
 import { ConnectionStore } from "@patchy/integrations";
 
 const encodeManifest = Schema.encodeSync(Schema.fromJsonString(Manifest));
+const storedIcon = Schema.NullOr(Schema.fromJsonString(PatchIcon));
+const encodeIcon = Schema.encodeSync(storedIcon);
+const sameIcon = Schema.toEquivalence(storedIcon);
 const encodePublishCreated = Schema.encodeSync(Schema.fromJsonString(PublishCreated));
 const encodePublishUpdated = Schema.encodeSync(Schema.fromJsonString(PublishUpdated));
 const decodeDescription = Schema.decodeUnknownEffect(DescriptionText);
@@ -315,6 +320,8 @@ export interface Patch {
   readonly description: string;
   readonly descriptionUpdatedAt: string | null;
   readonly descriptionUpdatedBy: string | null;
+  readonly publishedIcon?: PatchIcon;
+  readonly iconOverride?: PatchIcon;
   readonly lastChangedAt: string | null;
   readonly lastChangedBy: string | null;
   readonly disabledAt: string | null;
@@ -646,6 +653,7 @@ export interface RecordInput extends PublishTarget {
   readonly livePatchQuota?: number;
   readonly force?: boolean;
   readonly description?: string;
+  readonly icon?: PatchIcon | null;
 }
 
 export interface Recorded extends PublishUpdated {
@@ -725,6 +733,8 @@ class PatchRow extends Schema.Class<PatchRow>("PatchRow")({
   description: Schema.String,
   descriptionUpdatedAt: NullableStamp,
   descriptionUpdatedBy: Schema.NullOr(Schema.String),
+  publishedIcon: storedIcon,
+  iconOverride: storedIcon,
   lastChangedAt: NullableStamp,
   lastChangedBy: Schema.NullOr(Schema.String),
   disabledAt: NullableStamp,
@@ -1168,6 +1178,13 @@ export class Patches extends Context.Service<
       description: string,
       expectedDescriptionUpdatedAt?: string | null
     ) => Effect.Effect<Patch, LifecycleError | SqlError>;
+    /** A person's choice wins across publishes. Clearing it reveals the latest published icon. */
+    readonly setIcon: (
+      patchId: string,
+      actor: Actor,
+      icon: PatchIcon | null,
+      expectedOverride: PatchIcon | null
+    ) => Effect.Effect<Patch, LifecycleError | SqlError>;
     readonly listDeleted: (limit: number) => Effect.Effect<ReadonlyArray<string>, SqlError>;
     /** Locks platform then company inventory; reclamation follows the platform commit. */
     readonly purgeDeleted: (
@@ -1215,6 +1232,8 @@ const toPatch = (row: PatchRow): Patch => ({
   description: row.description,
   descriptionUpdatedAt: isoOrNull(row.descriptionUpdatedAt),
   descriptionUpdatedBy: row.descriptionUpdatedBy,
+  ...(row.publishedIcon === null ? {} : { publishedIcon: row.publishedIcon }),
+  ...(row.iconOverride === null ? {} : { iconOverride: row.iconOverride }),
   lastChangedAt: isoOrNull(row.lastChangedAt),
   lastChangedBy: row.lastChangedBy,
   disabledAt: isoOrNull(row.disabledAt),
@@ -1283,6 +1302,7 @@ const PATCH_COLUMNS = `
   patches.reassigned_at AS "reassignedAt", patches.reassigned_by AS "reassignedBy",
   patches.description, patches.description_updated_at AS "descriptionUpdatedAt",
   patches.description_updated_by AS "descriptionUpdatedBy",
+  patches.published_icon AS "publishedIcon", patches.icon_override AS "iconOverride",
   patches.last_changed_at AS "lastChangedAt", patches.last_changed_by AS "lastChangedBy",
   patches.disabled_at AS "disabledAt",
   patches.disabled_reason AS "disabledReason"`;
@@ -1977,7 +1997,7 @@ export const make = Effect.gen(function* () {
         shown.push({
           row: { ...row, reads: [] },
           patch: {
-            ...patch,
+            ...Struct.omit(patch, ["publishedIcon", "iconOverride"]),
             description: "",
             descriptionUpdatedAt: null,
             descriptionUpdatedBy: null
@@ -2730,6 +2750,13 @@ export const make = Effect.gen(function* () {
             : {}),
           warnings: [
             ...input.warnings,
+            ...(input.icon !== undefined &&
+            existing?.iconOverride != null &&
+            !sameIcon(existing.publishedIcon, input.icon)
+              ? [
+                  "The icon chosen in Patchy still takes precedence. Reset it in the patch’s settings to use the published icon."
+                ]
+              : []),
             ...(yield* reachWarnings(companyId, audience, input.manifest)),
             ...declarationWarnings,
             ...resources.warnings,
@@ -2781,6 +2808,7 @@ export const make = Effect.gen(function* () {
               description = ${description},
               description_updated_at = ${descriptionUpdatedAt}::timestamptz,
               description_updated_by = ${descriptionUpdatedBy},
+              published_icon = ${input.icon === undefined ? sql`published_icon` : encodeIcon(input.icon)},
               updated_at = ${stamp(millis)}, last_changed_at = ${stamp(millis)},
               last_changed_by = ${input.ownerUserId},
               lifecycle_revision = lifecycle_revision + 1,
@@ -3304,6 +3332,36 @@ export const make = Effect.gen(function* () {
     return yield* afterChange(patchId);
   }, sql.withTransaction);
 
+  const setIcon = Effect.fn("Patches.setIcon")(function* (
+    patchId: string,
+    actor: Actor,
+    icon: PatchIcon | null,
+    expectedOverride: PatchIcon | null
+  ) {
+    const row = yield* manageable(patchId, actor, "content");
+    if (stateOf(row) === "deleted") return yield* new WrongState({ state: "deleted" });
+    if (!sameIcon(row.iconOverride, expectedOverride)) return yield* new StaleAction({ patchId });
+    // The picker can recolor the current drawing. A publish could have replaced it since the
+    // form was read, without changing the override.
+    if (icon && "path" in icon) {
+      const current = row.iconOverride ?? row.publishedIcon;
+      if (
+        !current ||
+        !("path" in current) ||
+        icon.path !== current.path ||
+        icon.cutout !== current.cutout
+      )
+        return yield* new StaleAction({ patchId });
+    }
+    if (sameIcon(row.iconOverride, icon)) return toPatch(row);
+    const at = yield* now;
+    yield* sql`UPDATE patches SET icon_override = ${encodeIcon(icon)},
+        updated_at = ${at}, last_changed_at = ${at}, last_changed_by = ${actor.userId},
+        last_changed_action = 'icon changed'
+        WHERE id = ${patchId}`;
+    return yield* afterChange(patchId);
+  }, sql.withTransaction);
+
   const resolveName = Effect.fn("Patches.resolveName")(function* (
     companyHandle: string,
     name: string
@@ -3515,6 +3573,7 @@ export const make = Effect.gen(function* () {
     rollback,
     reassign,
     setDescription,
+    setIcon,
     listDeleted,
     purgeDeleted,
     delete: delete_

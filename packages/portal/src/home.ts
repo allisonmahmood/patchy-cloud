@@ -150,7 +150,7 @@ const sharedSection = (
     const address = `/${encodeURIComponent(item.company.handle)}/${encodeURIComponent(item.name)}`;
     const open = Option.isNone(item.unavailable);
     return row({
-      lead: patchMark(item.name, item.tier),
+      lead: patchMark(item, item.tier),
       name: title,
       ...(open ? { href: address } : {}),
       unopened: open && item.scope !== "public" && !opens.has(item.patchId),
@@ -196,7 +196,7 @@ export const renderHome = (input: HomeInput): Template => {
   const attention = [
     ...failing.map((entry) =>
       attentionRow({
-        lead: patchMark(entry.patch.name, entry.tier),
+        lead: patchMark(entry.patch, entry.tier),
         name: title(entry),
         href: patchAddress(entry.patch),
         problem: `${plural(failed(entry), "call", "calls")} failed in the last 24 hours`,
@@ -296,7 +296,7 @@ export const renderHome = (input: HomeInput): Template => {
           title: opened.length > 0 ? "Your usual" : `Popular at ${company}`,
           body: usualTiles(
             usual.map((entry) => ({
-              mark: patchMark(entry.patch.name, entry.tier),
+              mark: patchMark(entry.patch, entry.tier),
               name: title(entry),
               meta: `${kind(entry)} · ${owner(entry)}`,
               href: patchAddress(entry.patch)
@@ -318,7 +318,7 @@ export const renderHome = (input: HomeInput): Template => {
   };
   const toolCell = (entry: Row) => {
     const count = manages(entry) ? failedBadge(entry.patch, calls?.get(entry.patch.id)) : "";
-    return `<div class="cell-name">${patchMark(entry.patch.name, entry.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(patchAddress(entry.patch))}">${dotted(entry) ? unopenedName(title(entry)) : escapeHtml(title(entry))}</a></span><span class="row-desc">${escapeHtml(firstClause(entry.patch.description) || "No description")}</span>${count === "" ? "" : `<span class="show-narrow">${count}</span>`}</div></div>`;
+    return `<div class="cell-name">${patchMark(entry.patch, entry.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(patchAddress(entry.patch))}">${dotted(entry) ? unopenedName(title(entry)) : escapeHtml(title(entry))}</a></span><span class="row-desc">${escapeHtml(firstClause(entry.patch.description) || "No description")}</span>${count === "" ? "" : `<span class="show-narrow">${count}</span>`}</div></div>`;
   };
   const toolsSection = region({
     id: "tools",
@@ -350,7 +350,7 @@ export const renderHome = (input: HomeInput): Template => {
   const pages = live.filter(isPage).sort(newest(byTitle));
   const pageRow = (entry: Row, others = 0) =>
     row({
-      lead: patchMark(entry.patch.name, entry.tier),
+      lead: patchMark(entry.patch, entry.tier),
       name: title(entry),
       href: patchAddress(entry.patch),
       unopened: dotted(entry),

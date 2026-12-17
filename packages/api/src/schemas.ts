@@ -1037,6 +1037,21 @@ export class Release extends Schema.Class<Release>("Release")({
  */
 export const LookStamp = Schema.Struct({ revision: Schema.Int, createdAt: IsoTimestamp });
 
+// A patch can name a built-in glyph or draw one with bounded SVG path data.
+// The CLI and publish handler share core's glyph, contrast and geometry checks.
+const iconPath = Schema.NonEmptyString.check(Schema.isMaxLength(1024));
+const iconTint = Schema.optionalKey(
+  Schema.String.check(Schema.isPattern(/^(?:pink|yellow|blue|mint|lilac|coral|#[\da-fA-F]{6})$/))
+);
+export const PatchIcon = Schema.Union([
+  Schema.Struct({
+    glyph: Schema.String.check(Schema.isPattern(/^[a-z]{1,24}$/)),
+    tint: iconTint
+  }),
+  Schema.Struct({ path: iconPath, cutout: Schema.optionalKey(iconPath), tint: iconTint })
+]);
+export type PatchIcon = typeof PatchIcon.Type;
+
 /** What the CLI knows about where a document came from. Every field is optional. */
 export class PublishMetadata extends Schema.Class<PublishMetadata>("PublishMetadata")({
   filename: OptionalText,
@@ -1047,6 +1062,8 @@ export class PublishMetadata extends Schema.Class<PublishMetadata>("PublishMetad
   cliVersion: OptionalText,
   fileSha256: OptionalText,
   description: Schema.optionalKey(Schema.String),
+  /** Omission preserves the published icon. Null clears it. Neither changes a person's override. */
+  icon: Schema.optionalKey(Schema.NullOr(PatchIcon)),
   /**
    * The look a repo's page builds in: null for the Patchy look, or a company revision. Absent
    * means no check: a page without the look, a file publish, or an attempt from an older CLI.

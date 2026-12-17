@@ -9,10 +9,10 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { agentTools, PatchState, capBody } from "@patchy/api";
+import { agentTools, PatchIcon, PatchState, capBody } from "@patchy/api";
 import { AgentConnections, pageResponse, Receipt, RequireSession } from "@patchy/auth";
 import { Companies, Users } from "@patchy/companies";
-import { patchTitle } from "@patchy/core";
+import { isPatchIcon, patchTitle } from "@patchy/core";
 import { Patches } from "@patchy/patches";
 import { ConnectionStore } from "@patchy/integrations";
 import { InvocationLog } from "@patchy/runtime";
@@ -25,6 +25,7 @@ import {
   type PatchAction,
   renderAgentAside,
   renderConfirmation,
+  renderIconDialog,
   renderOverview,
   renderOwnerHistory,
   renderPatchPage,
@@ -53,6 +54,10 @@ import {
   withOverlay
 } from "./shared/handlers.js";
 import { canReassign, cardPath } from "./shared/presentation.js";
+
+const override = Schema.NullOr(PatchIcon);
+const decodeExpectedIcon = Schema.decodeUnknownEffect(Schema.fromJsonString(override));
+const sameOverride = Schema.toEquivalence(override);
 
 const decodeDescription = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -233,6 +238,7 @@ const overview = Effect.fn("PatchPages.overview")(function* (
 type PageTab = Exclude<CardTab, "log">;
 /** Where each act lands once done, and where a stale or refused form of it says so. */
 const tabOf: Record<PatchAction, PageTab> = {
+  icon: "settings",
   description: "settings",
   rollback: "versions",
   retire: "overview",
@@ -272,6 +278,7 @@ const confirmTitles: Record<Confirm["action"], string> = {
 
 /** How a patch's page is drawn: its tab, a dialog over it, and what a refused form of it left to say. */
 interface CardOptions {
+  readonly editIcon?: boolean;
   readonly tab?: PageTab;
   readonly status?: number;
   readonly notice?: string;
@@ -311,6 +318,10 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
     const { patch } = card;
     const now = yield* Clock.currentTimeMillis;
     const manages = canManage(card);
+    if (options.editIcon && (!manages || !card.access.canOpen))
+      return yield* render(name, { status: 403, notice: forbidden });
+    if (options.editIcon && patch.state === "deleted")
+      return yield* render(name, { status: 409, notice: notAvailable(patch.state) });
     const { confirm } = options;
     if (confirm !== undefined) {
       // Identity and permission before state: someone who can't act learns nothing more.
@@ -387,8 +398,9 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
         ? (yield* callSummary([selected]))?.get(patch.id)?.failures
         : undefined;
     const title = patchTitle(patch, viewer.company.name);
-    const confirmation =
-      confirm === undefined
+    const confirmation = options.editIcon
+      ? renderIconDialog(card, title)
+      : confirm === undefined
         ? undefined
         : confirm.action === "reassign"
           ? renderConfirmation({
@@ -408,8 +420,9 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
     const share = yield* shareOverlay([selected], sharing);
     return pageResponse(
       {
-        title:
-          confirm === undefined
+        title: options.editIcon
+          ? `Change icon – ${title}`
+          : confirm === undefined
             ? tabTitle(title, tab)
             : `${confirmTitles[confirm.action]} – ${title}`,
         ...renderPatchPage({
@@ -603,6 +616,28 @@ const post = Effect.fn("PatchPages.post")(function* (name: string, action: Patch
     );
   const run = Effect.gen(function* () {
     switch (action) {
+      case "icon": {
+        if (!selected.access.canOpen)
+          return yield* render(name, { status: 403, notice: forbidden });
+        const expected = yield* decodeExpectedIcon(form.expectedOverride);
+        const { patch } = selected;
+        const current = patch.iconOverride ?? patch.publishedIcon;
+        // A custom drawing can only be recolored while it is still the one the form showed.
+        const recoloring = form.glyph === "custom" && form.reset !== "1";
+        if (
+          recoloring &&
+          (form.expectedCurrentVersionId !== patch.currentVersionId ||
+            !sameOverride(expected, patch.iconOverride ?? null))
+        )
+          return yield* new Patches.StaleAction({ patchId: patch.id });
+        const drawing =
+          recoloring && current && "path" in current ? current : { glyph: form.glyph };
+        const icon = form.reset === "1" ? null : { ...drawing, tint: form.tint };
+        if (icon !== null && !isPatchIcon(icon))
+          return yield* render(name, { tab, status: 422, notice: "Choose an icon and color." });
+        yield* patches.setIcon(patch.id, actor, icon, expected);
+        return landed(icon ? `Changed ${title}’s icon` : `Reset ${title}’s icon`);
+      }
       case "description": {
         const fields = yield* decodeDescription(form);
         yield* patches.setDescription(
@@ -743,6 +778,11 @@ const patchRoutes = [
   },
   {
     method: "GET" as const,
+    path: "/patches/:name/icon" as const,
+    handle: (name: string) => render(name, { tab: "settings", editIcon: true })
+  },
+  {
+    method: "GET" as const,
     path: "/patches/:name/settings" as const,
     handle: (name: string) => render(name, { tab: "settings" })
   },
@@ -761,7 +801,7 @@ const patchRoutes = [
     path: "/patches/:name/rollback" as const,
     handle: servePage
   },
-  ...(["description", "rollback", "retire", "delete", "restore", "reassign"] as const).map(
+  ...(["icon", "description", "rollback", "retire", "delete", "restore", "reassign"] as const).map(
     (action) => ({
       method: "POST" as const,
       path: `/patches/:name/${action}` as const,

@@ -347,11 +347,11 @@ it.layer(socket)("all patches on a socket", (it) => {
       assert.strictEqual(menus.get(workspace.member), `${opening} ${about}`);
       assert.strictEqual(
         menus.get(workspace.owner),
-        `${opening} Share… ${about} Settings Retire… Delete…`
+        `${opening} Share… ${about} Change icon… Settings Retire… Delete…`
       );
       assert.strictEqual(
         menus.get(workspace.admin),
-        `${opening} Share… ${about} Settings Reassign… Retire… Delete…`
+        `${opening} Share… ${about} Change icon… Settings Reassign… Retire… Delete…`
       );
       // Each item says whose it is, its visible label first.
       const named = yield* (yield* request("/patches", workspace.admin)).text;

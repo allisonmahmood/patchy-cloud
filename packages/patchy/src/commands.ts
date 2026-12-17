@@ -668,20 +668,25 @@ const sendPublish = Effect.fn("sendPublish")(function* (
   for (const warning of allWarnings) yield* Output.warn(`Warning: ${warning}`);
 });
 
-/**
- * What a repo publish and its dry run refuse before any work: file-mode options, and a bound repo
- * with no recorded version unless `--allow-behind`. Returns the repo's `patchy.json`.
- */
+// Both modes accept a glyph name as shorthand. A file can pass the same object as JSON.
+const decodeIconFlag = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+/** Validate the same repo metadata and file-only options for publish and its dry run. */
 const checkRepoPublish = Effect.fn("checkRepoPublish")(function* (
   repo: string,
   options: {
     readonly name: Option.Option<string>;
     readonly patch: Option.Option<string>;
     readonly description: Option.Option<string>;
+    readonly icon: Option.Option<string>;
     readonly new: boolean;
     readonly allowBehind: boolean;
   }
 ) {
+  if (Option.isSome(options.icon))
+    return yield* new LocalError({
+      message: "Set the icon field in patchy.json. --icon is for publishing an HTML file."
+    });
   if (Option.isSome(options.description))
     return yield* new LocalError({
       message:
@@ -699,16 +704,16 @@ const checkRepoPublish = Effect.fn("checkRepoPublish")(function* (
       code: "unknown_base_version",
       message: `Unknown base version: patchy.json names patch ${project.patch} but no version, so publish can't tell whether anyone published since this copy. Pull a fresh copy into a new folder with \`patchy pull ${project.patch}\` and make the change there, or, once the person you are working for agrees to replace whatever is live, publish with --allow-behind; that publish records the version.`
     });
-  return project;
+  return { ...project, icon: yield* Project.publishIcon(project.icon) };
 });
 
 /** What `publish --dry-run` checks, said wherever it reports. */
 const dryRunScope =
-  "Checks the release, TypeScript, version, description and repo snapshot without building or sending; publish still runs the build.";
+  "Checks the release, TypeScript, version, icon, description and repo snapshot without building or sending; publish still runs the build.";
 
 /**
  * `publish --dry-run`: the refusals publish makes before it builds, in its order (the version, the
- * installed release, TypeScript, the description), then the snapshot it would keep, with
+ * icon, installed release, TypeScript, description), then the snapshot it would keep, with
  * patchy.json measured as the description sync would leave it. It builds, sends and writes
  * nothing, and leaves a pending publish for the next real one. Each notice is remembered as
  * found, so a later refusal still carries it.
@@ -794,6 +799,12 @@ const publish = Command.make(
       Flag.withDescription("Set the description when publishing an HTML file"),
       Flag.optional
     ),
+    icon: Flag.String("icon").pipe(
+      Flag.withDescription(
+        "Set an HTML file's patch icon with a glyph name, JSON object or null to reset"
+      ),
+      Flag.optional
+    ),
     force: forceFlag,
     allowBehind: Flag.Boolean("allow-behind").pipe(
       Flag.withDescription(
@@ -807,7 +818,7 @@ const publish = Command.make(
     ),
     dryRun: Flag.Boolean("dry-run").pipe(
       Flag.withDescription(
-        "Check the release, TypeScript, version, description and repo snapshot without building or sending, and list what the version would keep; publish still runs the build"
+        "Check the release, TypeScript, version, icon, description and repo snapshot without building or sending, and list what the version would keep; publish still runs the build"
       ),
       Flag.withDefault(false)
     )
@@ -869,6 +880,7 @@ const publish = Command.make(
               publishKey: yield* cryptography.internalId("pub"),
               metadata: new PublishMetadata({
                 ...(yield* Git.metadata(repo)),
+                ...(project.icon === undefined ? {} : { icon: project.icon }),
                 cliVersion: RELEASE,
                 fileSha256: yield* cryptography.sha256(html),
                 ...(yield* publishLookStamp(repo))
@@ -896,6 +908,13 @@ const publish = Command.make(
         const description = Option.isSome(options.description)
           ? yield* Project.normalizeDescription(options.description.value, "--description")
           : undefined;
+        const iconFlag = Option.getOrUndefined(options.icon);
+        const icon =
+          iconFlag === undefined
+            ? undefined
+            : yield* Project.publishIcon(
+                Option.getOrElse(decodeIconFlag(iconFlag), () => iconFlag)
+              );
         const name = Option.isSome(options.name)
           ? yield* decodePublishName(options.name.value).pipe(
               Effect.mapError(
@@ -949,6 +968,7 @@ const publish = Command.make(
             metadata: new PublishMetadata({
               ...(yield* Git.metadata(path.dirname(resolved))),
               ...(description === undefined ? {} : { description }),
+              ...(icon === undefined ? {} : { icon }),
               filename: path.basename(resolved),
               cliVersion: RELEASE,
               fileSha256: yield* cryptography.sha256(html)

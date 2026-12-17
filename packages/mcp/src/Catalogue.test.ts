@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import { agentTools, openPatchAnswer, type HandlerDescriptors } from "@patchy/api";
+import { iconGlyphs, type IconDrawing } from "@patchy/core";
 import { Teams } from "@patchy/companies";
 import { Patches } from "@patchy/patches";
 import { at, call, company, door, harness, objectAt, publish, type Person } from "./test/door.js";
@@ -38,6 +39,8 @@ const wordy = (count: number, size: number): HandlerDescriptors =>
   );
 
 interface Entry {
+  readonly icon?: IconDrawing;
+  readonly canEditIcon?: boolean;
   readonly name: string;
   readonly description: string;
   readonly owner: string;
@@ -70,6 +73,40 @@ it.layer(harness)("the catalogue", (it) => {
     return result["structuredContent"] as Found;
   };
   const names = (answer: Found) => answer.patches.map((entry) => entry.name);
+
+  it.effect(
+    "only visual clients receive the resolved icon and the viewer’s permission to change it",
+    () =>
+      Effect.gen(function* () {
+        const acme = yield* company("icons", [
+          ["Priya Shah", "admin"],
+          ["Ben Lee", "member"],
+          ["Ann Li", "member"]
+        ]);
+        const [admin, owner, member] = acme.people as [Person, Person, Person];
+        const patch = yield* publish(acme.id, owner, "our-tool", { handlers: deals });
+        const icon = { glyph: "receipt", tint: "#FFDEAD" };
+        yield* (yield* Patches.Patches).setIcon(
+          patch.patchId,
+          { userId: owner.id, admin: false },
+          icon,
+          null
+        );
+        const send = yield* door("https://cloud.example", "203.0.113.23");
+        for (const person of [admin, owner, member]) {
+          const plain = found(yield* send(call(person.token, "find_patches")));
+          const visual = found(
+            yield* send(call(person.token, "find_patches", { detail: "icons" }))
+          );
+          assert.notProperty(plain.patches[0]!, "icon");
+          assert.deepStrictEqual(visual.patches[0], {
+            ...plain.patches[0]!,
+            icon: { background: icon.tint, ...iconGlyphs.receipt },
+            canEditIcon: person !== member
+          });
+        }
+      })
+  );
 
   it.effect(
     "lists the live patches the person can open, those with tools first, then by name",
@@ -199,6 +236,11 @@ it.layer(harness)("the catalogue", (it) => {
       assert.strictEqual(first.total, 55);
       assert.deepStrictEqual(names(first), expected.slice(0, 50));
       assert.isString(first.next);
+
+      const visual = found(yield* send(call(priya.token, "find_patches", { detail: "icons" })));
+      const more = found(yield* send(call(priya.token, "find_patches", { cursor: visual.next })));
+      assert.deepStrictEqual([...names(visual), ...names(more)], expected);
+      for (const patch of more.patches) assert.property(patch, "icon");
 
       // A patch that sorts before the cursor and one retired after it change nothing already seen.
       yield* publish(acme.id, priya, "page-000", { description: "Weekly page zero." });

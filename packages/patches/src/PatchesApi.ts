@@ -8,6 +8,7 @@
  */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -88,7 +89,7 @@ import {
   type RepoFile
 } from "@patchy/api";
 import { Companies, Looks, Teams, Users } from "@patchy/companies";
-import { Cryptography, documentTitle } from "@patchy/core";
+import { Cryptography, documentTitle, isPatchIcon } from "@patchy/core";
 import { ConnectionStore } from "@patchy/integrations";
 import { Limits } from "@patchy/limits";
 import { InvocationLog } from "@patchy/runtime";
@@ -391,6 +392,7 @@ const decodePublish = decodeBody(PublishRequest);
 const decodeKey = decodeBody(
   Schema.Struct({
     publishKey: Schema.String.check(Schema.isMinLength(1)),
+    metadata: Schema.optionalKey(Schema.Unknown),
     patchId: Schema.optionalKey(Schema.Unknown),
     manifest: Schema.optionalKey(Schema.Unknown)
   })
@@ -737,6 +739,16 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
           if (manifest.manifestVersion !== MANIFEST_VERSION) {
             return rejected("invalid_manifest", `Manifest version must be ${MANIFEST_VERSION}.`);
           }
+          // Check the original object before decoding could drop unknown or mixed drawing fields.
+          const icon =
+            Predicate.isObject(key.metadata) && "icon" in key.metadata
+              ? key.metadata.icon
+              : undefined;
+          if (icon != null && !isPatchIcon(icon))
+            return rejected(
+              "invalid_manifest",
+              'Invalid metadata.icon. Use a built-in glyph such as {"glyph":"chart"}, a 24×24 path with an optional cutout and light tint, or null to reset.'
+            );
           const payload = yield* decodePublish(json).pipe(
             Effect.catchTags({
               MalformedBody: (error) => Effect.succeed(malformedPublish(error))
@@ -838,6 +850,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
               scopeOnly: payload.audience === undefined && payload.scope !== undefined,
               force: payload.force,
               description: metadata.description ?? manifest.description,
+              icon: metadata.icon,
               title,
               html: payload.html,
               server: payload.server,

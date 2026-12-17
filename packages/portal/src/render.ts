@@ -21,6 +21,7 @@ import {
   escapeHtml,
   facts,
   field,
+  iconPicker,
   idFor,
   input as textInput,
   linkButton,
@@ -68,7 +69,7 @@ type Viewer = RequireSession.Viewer["Service"];
 
 export type CardTab = "overview" | "log" | "versions" | "settings";
 export type ConfirmationAction = "retire" | "delete" | "restore" | "reassign";
-export type PatchAction = "description" | "rollback" | ConfirmationAction;
+export type PatchAction = "icon" | "description" | "rollback" | ConfirmationAction;
 
 /** Admins, and the owner while they can open it, manage a patch: its log, settings and lifecycle. */
 export const canManage = (card: Pick<Patches.ReadPatch, "access">) => card.access.canManage;
@@ -211,7 +212,10 @@ export const renderPatchPage = (frame: PatchFrame): Template => {
 
   const page = detailPage({
     parent: { label: "All patches", href: "/patches" },
-    mark: patchMark(patch.name, card.tier, true),
+    mark:
+      manage && open && patch.state !== "deleted" && !frame.readOnly
+        ? `<a aria-label="Change icon" title="Change icon" href="${escapeAttribute(cardPath(patch, "icon"))}">${patchMark(patch, card.tier, true)}</a>`
+        : patchMark(patch, card.tier, true),
     title,
     meta: [
       card.tier === 1 ? "Page" : "Tool",
@@ -393,7 +397,31 @@ export const renderAgentAside = (input: {
   });
 };
 
-/** Settings, for the owner and admins: the description, who owns it and who can open it, then taking it down. */
+/** Changing the icon changes it for everyone who can open the patch. */
+export const renderIconDialog = (card: Patches.PortalCard, title: string) => {
+  const { patch } = card;
+  const close = cardPath(patch, "settings");
+  const reset = patch.iconOverride
+    ? `<span class="dialog-foot-start">${button("Reset", { kind: "quiet", name: "reset", value: "1", ariaLabel: patch.publishedIcon ? "Reset to published icon" : "Reset to automatic icon" })}</span>`
+    : "";
+  return dialog({
+    id: "patch-icon",
+    title: "Change icon",
+    closeHref: close,
+    form: {
+      action: cardPath(patch, "icon"),
+      fields:
+        hidden("expectedPatchId", patch.id) +
+        hidden("expectedOverride", JSON.stringify(patch.iconOverride ?? null)) +
+        hidden("expectedCurrentVersionId", patch.currentVersionId)
+    },
+    body: iconPicker(patch, card.tier, title),
+    // Enter on a radio submits the first button. Reset sits on the left via dialog-foot-start.
+    foot: `${linkButton("Cancel", close, { kind: "quiet" })}${button("Save icon", { kind: "primary" })}${reset}`
+  });
+};
+
+/** Settings, for the owner and admins: the description, icon, who owns it and who can open it, then taking it down. */
 export const renderSettings = (input: {
   readonly card: Patches.PortalCard;
   readonly viewer: Viewer;
@@ -438,6 +466,16 @@ export const renderSettings = (input: {
         : "";
   const people = uiCard({
     rows: [
+      ...(patchCard.access.canOpen && patch.state !== "deleted"
+        ? [
+            settingRow({
+              title: "Icon",
+              control:
+                patchMark(patch, patchCard.tier) +
+                linkButton("Change icon…", cardPath(patch, "icon"), { size: "sm" })
+            })
+          ]
+        : []),
       settingRow({
         title: "Owner",
         description: "Only they can publish it. Admins can change it and take it down too.",

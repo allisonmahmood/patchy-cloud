@@ -320,6 +320,22 @@ names the owner; ask them or an admin to reassign it. `patch_retired` and
 restoration is refused. Keep the repo id on all these refusals; they never call
 for a fork.
 
+## Choosing a patch icon
+
+For a new patch, pick a familiar object that tells people what it does. Prefer
+a built-in glyph and a light tint from the company look. For a report, use
+`patchy publish report.html --icon chart` or
+`--icon '{"glyph":"chart","tint":"mint"}'`. Other useful glyphs include
+`book`, `calendar`, `check`, `people`, `receipt` and `target`. Patchy draws the
+tile and supplies the favicon.
+
+In a repo, set `"icon": { "glyph": "chart", "tint": "mint" }` in `patchy.json`.
+The generated `patchy-look` skill lists every glyph and explains how to draw
+an original silhouette with SVG path data. The same object works as JSON
+with file mode's `--icon`. If unsure, omit the icon. Patchy chooses one for a
+new patch and keeps the published choice on updates. Use `null` to restore
+automatic selection. An icon chosen in Settings wins until the person resets it.
+
 ## Keeping descriptions current
 
 Repo publish requires a nonempty `patchy.json.description`. File publishing uses

@@ -37,9 +37,16 @@ it.layer(services)("Owner recovery", (it) => {
         const t = yield* team("Recovery", [uploader.user.id, reader.user.id]);
         const input = Fixtures.recordInput(uploader, {
           audience: teamAudience([t.id]),
+          icon: { glyph: "chart" },
           description: "Inside the audience only"
         });
         yield* Fixtures.record(input);
+        yield* patches.setIcon(
+          input.patchId,
+          { userId: uploader.user.id, admin: false },
+          { glyph: "receipt" },
+          null
+        );
         yield* (yield* Teams.Teams).setMemberships({
           ...viewer,
           teamId: t.id,
@@ -74,6 +81,12 @@ it.layer(services)("Owner recovery", (it) => {
           ownerCanOpen: false
         });
         assert.strictEqual(oversight?.patch.description, "");
+        assert.isUndefined(oversight?.patch.publishedIcon);
+        assert.isUndefined(oversight?.patch.iconOverride);
+        assert.equal(
+          (yield* Effect.flip(patches.setIcon(input.patchId, actor, null, null)))._tag,
+          "PatchUnavailable"
+        );
         assert.isFalse(
           (yield* patches.list(access(admin.user.id))).some((row) => row.patch.id === input.patchId)
         );

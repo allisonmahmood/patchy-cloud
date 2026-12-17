@@ -117,12 +117,12 @@ describe("htmlPage app body", () => {
         { id: "pat_1", name: "handbook", title: "Handbook", href: "/northwind/handbook", tier: 1 }
       ]
     });
-    // A tool wears its monogram and a page its sheet, as everywhere else.
+    // Titles remain the accessible links beside the decorative artwork.
     expect(pins).toMatch(
-      /^<nav class="app-pins" aria-labelledby="app-pins-label"><p class="app-pins-label" id="app-pins-label">Pinned<\/p><ul class="app-pin-list"><li class="app-pin"><a class="app-pin-link" href="\/northwind\/kudos"><span class="mono[^"]*" aria-hidden="true">KU<\/span><span class="app-pin-name">Kudos &lt;b&gt; &amp; &quot;co&quot;<\/span><\/a>/
+      /^<nav class="app-pins" aria-labelledby="app-pins-label"><p class="app-pins-label" id="app-pins-label">Pinned<\/p><ul class="app-pin-list"><li class="app-pin"><a class="app-pin-link" href="\/northwind\/kudos"><svg class="mono" aria-hidden="true" .*?<\/svg><span class="app-pin-name">Kudos &lt;b&gt; &amp; &quot;co&quot;<\/span><\/a>/
     );
-    expect(pins).toContain(
-      '<a class="app-pin-link" href="/northwind/handbook"><span class="page-mark" aria-hidden="true"></span><span class="app-pin-name">Handbook</span></a>'
+    expect(pins).toMatch(
+      /href="\/northwind\/handbook"><svg .*?<\/svg><span class="app-pin-name">Handbook<\/span>/
     );
     expect(pins.indexOf("/northwind/kudos")).toBeLessThan(pins.indexOf("/northwind/handbook"));
     // Unpin posts as this person and comes back to the page it was pressed on.

@@ -909,6 +909,85 @@ it.layer(Layer.fresh(publishLayer))("owner lifecycle over machine tokens", (it) 
     })
   );
 
+  it.effect("keeps a person's icon across publishes and reveals the latest drawing on reset", () =>
+    Effect.gen(function* () {
+      const owner = yield* client.pipe(Effect.provide(Fixtures.as(uploader)));
+      const patches = yield* Patches.Patches;
+      const original = { glyph: "chart", tint: "mint" };
+      const { patchId } = yield* owner.publish({
+        payload: publishRequest({ html: html("Numbers"), metadata: { icon: original } })
+      });
+      const current = Effect.map(patches.find(patchId), (found) => Option.getOrThrow(found).patch);
+      assert.deepStrictEqual((yield* current).publishedIcon, original);
+      const actor = { userId: uploader.user.id, admin: false };
+      const picked = { glyph: "receipt", tint: "yellow" };
+      yield* patches.setIcon(patchId, { userId: admin.user.id, admin: true }, picked, null);
+      const icon = { path: "M2 2H22V22H2Z", cutout: "M7 12H17", tint: "#bbedff" };
+      const updated = yield* owner.publish({
+        payload: publishRequest({ patchId, html: html("Numbers v2"), metadata: { icon } })
+      });
+      assert.include(updated.warnings.join(" "), "icon chosen in Patchy");
+      const unchanged = yield* owner.publish({
+        payload: publishRequest({ patchId, html: html("Numbers v3"), metadata: { icon } })
+      });
+      assert.notInclude(unchanged.warnings.join(" "), "icon chosen in Patchy");
+      yield* owner.publish({ payload: publishRequest({ patchId, html: html("Legacy CLI") }) });
+      yield* owner.rollback({
+        params: { patchId },
+        payload: new RollbackRequest({ versionNumber: 1 })
+      });
+      expect(yield* current).toMatchObject({ publishedIcon: icon, iconOverride: picked });
+      assert.instanceOf(
+        yield* patches.setIcon(patchId, actor, original, null).pipe(Effect.flip),
+        Patches.StaleAction
+      );
+      const reset = yield* patches.setIcon(patchId, actor, null, picked);
+      assert.isUndefined(reset.iconOverride);
+      assert.deepStrictEqual(reset.publishedIcon, icon);
+      yield* owner.publish({
+        payload: publishRequest({ patchId, html: html("Automatic"), metadata: { icon: null } })
+      });
+      assert.isUndefined((yield* current).publishedIcon);
+    })
+  );
+
+  it.effect("rejects malformed or mixed icon drawings before they can replace the patch", () =>
+    Effect.gen(function* () {
+      const owner = yield* client.pipe(Effect.provide(Fixtures.as(uploader)));
+      const { patchId, versionId } = yield* owner.publish({
+        payload: publishRequest({ html: html("Original") })
+      });
+      for (const icon of [
+        { glyph: "notaglyph" },
+        { glyph: "chart", path: "M2 2H22V22H2Z" },
+        { glyph: "chart", tint: "#010101" },
+        { path: "M2 2L8" },
+        { path: "<svg onload='alert()'/>" }
+      ]) {
+        const payload = publishRequest({ patchId, html: html("Replacement") });
+        const raw = yield* client.pipe(
+          Effect.provide(
+            HttpApiMiddleware.layerClient(Authorization, ({ next, request }) =>
+              next(
+                request.pipe(
+                  HttpClientRequest.bearerToken(uploader.machine.id),
+                  HttpClientRequest.bodyJsonUnsafe({ ...payload, metadata: { icon } })
+                )
+              )
+            )
+          )
+        );
+        const refusal = yield* raw.publish({ payload, responseMode: "response-only" });
+        assert.strictEqual(refusal.status, 422);
+        assert.include(yield* refusal.json, { code: "invalid_manifest" });
+      }
+      assert.strictEqual(
+        Option.getOrThrow(yield* (yield* Patches.Patches).find(patchId)).version.id,
+        versionId
+      );
+    })
+  );
+
   // Code-point counting, control characters and stamps are the Patches service's.
   it.effect(
     "prefers the metadata description and refuses invalid text and names in wire words",

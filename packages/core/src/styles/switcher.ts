@@ -58,9 +58,7 @@ export const switcher = `
       color: var(--ink); font: var(--text-label); text-decoration: none; cursor: pointer;
     }
     .command-row[aria-selected="true"] { background: var(--selected); }
-    .command-row .mono { width: 24px; height: 24px; border-radius: 6px; font-size: 9px; }
-    .command-row .page-mark { width: 24px; height: 24px; border-radius: 6px; }
-    .command-row .page-mark::after { inset: 6px 5px; }
+    .command-row .mono { width: 24px; height: 24px; border-radius: 6px; }
     .command-icon { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; }
     .command-icon svg { width: 16px; height: 16px; }
     .command-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

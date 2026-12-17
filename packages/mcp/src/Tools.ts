@@ -89,8 +89,9 @@ export const tools: readonly Tool[] = [
         },
         detail: {
           type: "string",
-          enum: ["tools"],
-          description: "tools adds each tool's kind and description."
+          enum: ["tools", "icons"],
+          description:
+            "tools adds each tool's kind and description. icons includes artwork for visual clients."
         }
       },
       required: [],

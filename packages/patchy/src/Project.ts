@@ -20,6 +20,7 @@ import {
   type Release
 } from "@patchy/api";
 import { workerdVersion } from "@patchy/api/guest";
+import { iconGlyphs, isPatchIcon } from "@patchy/core";
 import * as Api from "./Api.js";
 import {
   InstanceMismatch,
@@ -59,6 +60,8 @@ const repoSchema = Schema.Struct({
   patch: Schema.optionalKey(Schema.String),
   /** The version this copy was last published as or pulled from. */
   version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  // Only publish validates the drawing. Other commands can still work on an unfinished icon.
+  icon: Schema.optionalKey(Schema.Unknown),
   description: Schema.optionalKey(Schema.String),
   descriptionSyncedAt: Schema.optionalKey(Schema.NullOr(IsoTimestamp))
 });
@@ -197,6 +200,25 @@ export const readRepo = Effect.fn("Project.readRepo")(function* (cwd: string) {
       })
   });
   return repo;
+});
+
+/** An unfinished drawing is ignored in local preview. Publishing rejects it explicitly. */
+export const previewIcon = (value: unknown) => {
+  const icon = typeof value === "string" ? { glyph: value } : value;
+  return isPatchIcon(icon) ? icon : undefined;
+};
+
+export const publishIcon = Effect.fn("Project.publishIcon")(function* (value: unknown) {
+  if (value === undefined || value === null) return value;
+  const icon = previewIcon(value);
+  if (icon !== undefined) return icon;
+  return yield* new LocalError({
+    code: "invalid_manifest",
+    message:
+      'Invalid icon. Use a glyph name, {"glyph":"chart","tint":"mint"}, a 24×24 SVG path with optional cutout and light tint, or null to reset. Glyphs: ' +
+      Object.keys(iconGlyphs).join(", ") +
+      "."
+  });
 });
 
 export const normalizeDescription = Effect.fn("Project.normalizeDescription")(function* (

@@ -299,7 +299,7 @@ export const renderShareDialog = (input: {
   return dialog({
     id: "share",
     title: `Share ${title}`,
-    mark: patchMark(patch.name, tier),
+    mark: patchMark(patch, tier),
     size: "lg",
     closeHref: input.back,
     body: `${input.receipt === undefined ? "" : receipt(input.receipt)}${warnings}${invite}${people}${access}`,

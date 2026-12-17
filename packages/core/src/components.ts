@@ -1,7 +1,7 @@
 import { escapeAttribute, escapeHtml } from "./escape.js";
 import { pick } from "./patch-marks.js";
 
-export { monogram, patchMark } from "./patch-marks.js";
+export { patchMark } from "./patch-marks.js";
 
 /** A person's initials, tinted from `key`; `waiting` dashes an invitation and `off` mutes a deactivated user. */
 export const avatar = (key: string, label: string, variant?: "waiting" | "off") => {
