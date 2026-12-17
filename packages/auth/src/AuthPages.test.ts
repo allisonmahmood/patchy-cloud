@@ -405,10 +405,13 @@ it.layer(services)("first-party pages in memory", (it) => {
         email: "terms-admin@example.com",
         userName: "Admin"
       });
-      // Someone already here when acceptances began has none recorded.
       yield* sql`
         INSERT INTO users (id, clerk_user_id, company_id, email, name, role)
         VALUES ('usr_terms', 'user_terms', ${company.id}, 'user_terms@example.com', 'Alex', 'member')`;
+      yield* users.acceptTerms({
+        userId: "usr_terms",
+        revisions: { terms: "2026-11-10", privacy: "2026-11-10" }
+      });
       const sessionCookie = cookie("user_terms");
       const page = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
       const viewerOf = (response: Response) =>
