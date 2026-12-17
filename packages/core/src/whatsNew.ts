@@ -60,6 +60,29 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 54,
+    date: "2026-12-17",
+    through: "c8202eaccda7fdba6dce154bb9f97048f58a08cb",
+    changes: [
+      {
+        kind: "New",
+        title: "Spot a patch by its icon",
+        detail:
+          "Every patch now has an icon you can recognize in the sidebar, in search and on its browser tab. Your agent can choose or draw one to match your company's style.",
+        prs: [1818]
+      },
+      {
+        kind: "New",
+        title: "Choose an icon for everyone",
+        detail:
+          "Patch owners and admins with access can change the symbol and color in the patch's settings. Your choice survives updates until you reset it.",
+        prs: [1818]
+      }
+    ],
+    behindTheScenes: [],
+    patchChanges: []
+  },
+  {
     id: 53,
     date: "2026-12-13",
     through: "3f281f81af9447d12acc2a3a82ba0f0475acac01",
