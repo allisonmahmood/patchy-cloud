@@ -33,7 +33,8 @@ import * as MachineTokens from "./MachineTokens.js";
 
 /**
  * What a credential is for: `build` is a machine token's and opens the CLI's API, `work` an
- * agent connection's and opens only Patchy MCP. Each lives in its own store, so a credential
+ * agent connection's and opens Patchy MCP. DesktopDirectoryApi additionally checks the connection's
+ * directory consent. Each lives in its own store, so a credential
  * checked for the other purpose is unknown there, on any release.
  */
 export type Purpose = "build" | "work";

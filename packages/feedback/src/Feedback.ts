@@ -28,10 +28,9 @@ import {
   SubmissionSurface,
   type RequestBrief
 } from "@patchy/api";
-import { Cryptography } from "@patchy/core";
+import { Cryptography, Secrets } from "@patchy/core";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import { withReportedCommit } from "@patchy/sql";
-import * as Secrets from "./Secrets.js";
 
 /** Submissions in one page of a person's list. */
 export const PAGE_SIZE = 50;

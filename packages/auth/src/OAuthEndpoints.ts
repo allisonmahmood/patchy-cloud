@@ -112,6 +112,7 @@ const decodeAnswer = Schema.decodeUnknownEffect(
     userId: Schema.String,
     client: Schema.String,
     shown: Schema.FiniteFromString,
+    directory: Schema.optionalKey(Schema.Literal("1")),
     action: Schema.Literals(["allow", "deny"])
   })
 );
@@ -165,7 +166,7 @@ const formActionSource = (redirectUri: string) => {
  * Its redirect's site joins `form-action`, which browsers hold redirects to.
  */
 const answerForm = (shown: Shown) =>
-  `<form id="answer" method="post" action="${escapeAttribute(`/oauth/authorize${shown.search}`)}"><input type="hidden" name="userId" value="${escapeAttribute(shown.viewer.user.id)}"><input type="hidden" name="client" value="${escapeAttribute(shown.request.client.name)}"><input type="hidden" name="shown" value="${shown.at}"></form>`;
+  `<form id="answer" method="post" action="${escapeAttribute(`/oauth/authorize${shown.search}`)}"><input type="hidden" name="userId" value="${escapeAttribute(shown.viewer.user.id)}"><input type="hidden" name="client" value="${escapeAttribute(shown.request.client.name)}"><input type="hidden" name="shown" value="${shown.at}">${shown.request.desktopDirectory ? '<input type="hidden" name="directory" value="1">' : ""}</form>`;
 
 const answer = (label: string, action: "allow" | "deny", primary = false) =>
   button(label, {
@@ -221,6 +222,14 @@ const consentPage = (shown: Shown, changed: Changed | undefined): DoorSpec => {
         ...(name === "" ? {} : { meta: viewer.user.email })
       }
     )}${canList([
+      ...(request.desktopDirectory
+        ? [
+            {
+              can: true,
+              text: "It can manage your list of computers and assistants and confirm your identity to them"
+            }
+          ]
+        : []),
       ...(shown.signsInWindow
         ? [{ can: true, text: "Its own window on this computer will be signed in as you" }]
         : []),
@@ -568,7 +577,7 @@ export const layer: Layer.Layer<
         Effect.option
       );
       if (Option.isNone(form)) return unread;
-      const { userId, client, shown: shownAt, action } = form.value;
+      const { userId, client, shown: shownAt, action, directory } = form.value;
       // Signed out since: back to the page once signed in, never an answer.
       const returnTo = returnPath(request.url, session.publicBaseUrl) ?? "/";
       return yield* RequireSession.withoutPins(
@@ -587,6 +596,8 @@ export const layer: Layer.Layer<
               yield* WideEvents.enrich({ code: "consent_denied" });
               return answered(consents.deny(shown.request));
             }
+            // A page from an older release didn't disclose directory access.
+            if (shown.request.desktopDirectory && directory !== "1") return unread;
             // The document is fetched again for the answer; its connection keeps this name.
             if (client !== shown.request.client.name) {
               yield* WideEvents.enrich({ code: "consent_client_changed" });
@@ -651,7 +662,14 @@ export const layer: Layer.Layer<
         });
         return {
           tokens: exchanged.tokens,
-          extra: yield* windowSignIn(exchanged, sent("client_id")!, sent("resource"))
+          extra: {
+            ...(exchanged.desktopDirectory &&
+            Option.isSome(desktop) &&
+            sent("client_id") === desktop.value
+              ? { patchy_desktop_directory: true }
+              : {}),
+            ...(yield* windowSignIn(exchanged, sent("client_id")!, sent("resource")))
+          }
         };
       }
       if (grantType === "refresh_token") {

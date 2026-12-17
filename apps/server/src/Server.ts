@@ -28,6 +28,7 @@ import { Cryptography } from "@patchy/core";
 import {
   AgentConnections,
   AuthApi,
+  DesktopDirectoryApi,
   AuthPages,
   Authorization,
   BetaLinkPages,
@@ -532,6 +533,7 @@ export const sweeper = Layer.effectDiscard(
 const api = Layer.mergeAll(HttpApiBuilder.layer(PatchyApi), ApiGuard.notFound).pipe(
   Layer.provide([
     AuthApi.layer,
+    DesktopDirectoryApi.layer,
     ViewerApi.layer,
     PatchesApi.layer,
     ConnectionsApi.layer,

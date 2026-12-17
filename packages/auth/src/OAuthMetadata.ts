@@ -11,7 +11,8 @@
  * plain http only to `localhost` or `127.0.0.1`, not to a dev environment's `<label>.localhost`.
  *
  * Where the instance offers the desktop client a browser sign-in at its code exchange, the
- * authorization server's metadata names that client in `patchy_browser_sign_in_client_id`.
+ * authorization server's metadata names that client in `patchy_browser_sign_in_client_id`
+ * and advertises the directory opt-in alongside it.
  */
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -98,7 +99,10 @@ export const layer = HttpRouter.use((router) =>
           client_id_metadata_document_supported: true,
           authorization_response_iss_parameter_supported: true,
           ...(Option.isSome(desktop) && session.browserSignIn !== undefined
-            ? { patchy_browser_sign_in_client_id: desktop.value }
+            ? {
+                patchy_browser_sign_in_client_id: desktop.value,
+                patchy_desktop_directory_supported: true
+              }
             : {})
         },
         { headers }
