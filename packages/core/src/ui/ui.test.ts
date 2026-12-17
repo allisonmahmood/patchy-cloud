@@ -123,7 +123,6 @@ const shownAt = {
   canList: "Can list",
   flowOutcome: "Flow outcome",
   patchMark: "Marks",
-  monogram: "Marks",
   avatar: "Marks",
   agentMark: "Marks",
   productMark: "Product mark",

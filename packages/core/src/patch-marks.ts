@@ -1,9 +1,5 @@
-import { escapeHtml } from "./escape.js";
-
-/**
- * What a patch is called and the mark it wears, wherever Patchy draws it: server pages and the
- * switcher in the browser. It depends only on escaping, so a browser script can carry it.
- */
+import { escapeAttribute } from "./escape.js";
+import { resolveIcon, type PatchIcon, type IconDrawing } from "./patch-icons.js";
 
 /**
  * What people see a patch called, everywhere Patchy lists or heads it: its title, less the
@@ -28,7 +24,7 @@ export const patchTitle = (
 
 /**
  * A page runs only in the viewer's browser: a tier 1 patch. A tool is tier 2, with code on the
- * server. Shelves and marks tell them apart.
+ * server. Shelves tell them apart.
  */
 export const isPage = (patch: { readonly tier: number }): boolean => patch.tier === 1;
 
@@ -36,23 +32,24 @@ export const isPage = (patch: { readonly tier: number }): boolean => patch.tier 
 export const pick = <T>(key: string, choices: readonly [T, ...T[]]): T =>
   choices[Array.from(key).reduce((sum, char) => sum + char.charCodeAt(0), 0) % choices.length]!;
 
-/**
- * The tint class a patch's monogram wears, picked from its name; `""` is the plain one. The
- * switcher draws marks in the browser with `patchMark` too, so they match the pages Patchy renders.
- */
-const monogramTint = (name: string) =>
-  pick(name, ["", "mono-blue", "mono-green", "mono-amber", "mono-pink"] as const);
+export interface IconSource {
+  readonly name: string;
+  readonly publishedIcon?: PatchIcon;
+  readonly iconOverride?: PatchIcon;
+}
 
-/** Two letters from `name` on a tint picked from it. `large` is the size beside a page heading. */
-export const monogram = (name: string, large = false) => {
-  const words = name.split("-").filter((word) => word !== "");
-  const letters = words.length > 1 ? `${words[0]![0]}${words[1]![0]}` : name.slice(0, 2);
-  const tint = monogramTint(name);
-  return `<span class="mono${tint === "" ? "" : ` ${tint}`}${large ? " mono-lg" : ""}" aria-hidden="true">${escapeHtml(letters.toUpperCase())}</span>`;
+/** A human choice survives every publish. Reset reveals the latest published drawing. */
+export const patchDrawing = (patch: IconSource, tier: number) =>
+  resolveIcon(patch.name, tier, patch.iconOverride ?? patch.publishedIcon);
+
+const artwork = ({ background, path, cutout }: IconDrawing, radius = 0) =>
+  `<rect x="-4" y="-4" width="32" height="32" rx="${radius}" fill="${escapeAttribute(background)}"/><path fill="#12110f" fill-rule="evenodd" d="${escapeAttribute(path)}"/>${cutout === undefined ? "" : `<path fill="none" stroke="${escapeAttribute(background)}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="${escapeAttribute(cutout)}"/>`}`;
+
+/** The shared mark on the portal and in the switcher over an open patch. */
+export const patchMark = (patch: IconSource, tier: number, large = false) =>
+  `<svg class="mono${large ? " mono-lg" : ""}" aria-hidden="true" viewBox="-4 -4 32 32">${artwork(patchDrawing(patch, tier))}</svg>`;
+
+export const patchFavicon = (patch: IconSource, tier: number) => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 32 32">${artwork(patchDrawing(patch, tier), 7)}</svg>`;
+  return `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(svg)}">`;
 };
-
-/** A patch's mark: a ruled sheet for a page, else its monogram. */
-export const patchMark = (name: string, tier: number, large = false) =>
-  isPage({ tier })
-    ? `<span class="page-mark${large ? " page-mark-lg" : ""}" aria-hidden="true"></span>`
-    : monogram(name, large);

@@ -61,6 +61,26 @@ export const uiScript = `(() => {
     show();
   }
 
+  // The chosen drawing at card and sidebar size. Clone only the SVG children we drew.
+  const picker = document.querySelector(".icon-picker");
+  if (picker) {
+    const preview = () => {
+      const color = picker.querySelector(".icon-colors :checked + svg circle").getAttribute("fill");
+      const glyph = picker.querySelector(".icon-glyphs :checked + svg");
+      for (const mark of picker.querySelectorAll(".icon-preview svg")) {
+        if (glyph) mark.replaceChildren(...glyph.cloneNode(true).childNodes);
+        mark.querySelector("rect").setAttribute("fill", color);
+        mark.querySelector("path[stroke]")?.setAttribute("stroke", color);
+      }
+      for (const mark of picker.querySelectorAll(".icon-glyphs svg")) {
+        mark.querySelector("rect").setAttribute("fill", color);
+        mark.querySelector("path[stroke]")?.setAttribute("stroke", color);
+      }
+    };
+    picker.addEventListener("change", preview);
+    addEventListener("pageshow", preview);
+  }
+
   // Pending forms and how their pressed button looked, so a page restored from the back-forward
   // cache gets it back. Captured first, a form already pending turns away the submit; after every
   // other listener, a submit nobody prevented marks its pressed button pending.

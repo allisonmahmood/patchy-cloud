@@ -33,7 +33,7 @@ export const renderAddressNotice = (input: {
     title,
     ...indexPage({
       title,
-      // The address in the code type, as a patch's own page shows it; `mono` is a patch's monogram.
+      // The address in the code type, as a patch's own page shows it; `mono` is a patch's icon.
       meta: [
         `<span class="code">${escapeHtml(patch.companyHandle)}/${escapeHtml(patch.name)}</span>`
       ],

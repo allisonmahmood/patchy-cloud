@@ -12,6 +12,9 @@ _Avoid_: draft, page or tool for every patch (its two kinds, by tier), app (one 
 The human-readable label unique within a company's patch namespace, forming the patch's address rather than its identity. Retire and delete reserve its names until reclamation; renaming keeps the former name as a redirect until another patch takes it.
 _Avoid_: id (the stable identity), title (the document's display text), slug
 
+**Patch icon**:
+The mark people recognize in the portal and Desktop. The owner or an admin who can open the patch can choose one for everyone. That choice takes precedence over the published icon until reset. With neither, Patchy picks a mark automatically. Serving an older version leaves both choices alone.
+
 **Tier**:
 Where a patch's code runs, counted from 1. Tier 1 runs in the reader's browser and reaches only its own patch; tier 2 adds request-scoped server handlers while a viewer has the patch open or their worker agent is calling it, and only tier 2 declares connections, shared sources or the member directory. It is not a pricing plan. In what a person reads, a tier 1 patch is a **page** and a tier 2 patch is a **tool**, the kinds All patches filters by.
 _Avoid_: runtime (the thing a tier names), level, plan (tiers are capability, not pricing)

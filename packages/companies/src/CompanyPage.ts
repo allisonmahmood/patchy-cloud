@@ -7,7 +7,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as UrlParams from "effect/http/UrlParams";
 import type { SqlError } from "effect/sql/SqlError";
 import { Analytics } from "@patchy/analytics";
-import { capBody, type PatchState } from "@patchy/api";
+import { capBody, type PatchState, type PatchIcon } from "@patchy/api";
 import {
   ago,
   avatar,
@@ -96,6 +96,7 @@ export const OwnedPatches = Context.Reference<
 
 /** A patch shared with a guest, who shared it and when. */
 export interface GuestPatch {
+  readonly publishedIcon?: PatchIcon;
   readonly name: string;
   readonly title: string;
   readonly tier: number;
@@ -391,7 +392,7 @@ const guestRemoval = (viewer: Viewer, guest: Guest) => {
     body: `<p class="prose">${escapeHtml(guest.name)}’s guest access to these ends. Public ones stay open to anyone with the link. Their ${escapeHtml(guest.companyName)} account stays as it is.</p>${rows(
       guest.patches.map((patch) =>
         row({
-          lead: patchMark(patch.name, patch.tier),
+          lead: patchMark(patch, patch.tier),
           name: patchTitle(patch, viewer.company.name),
           end: offBadge(patch)
         })
@@ -602,7 +603,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
           guest.patches
             .map(
               (patch) =>
-                `<div class="cell-name">${patchMark(patch.name, patch.tier)}<div class="row-main"><span>${patchLink(viewer, patch)} ${offBadge(patch)}</span><span class="row-desc">Shared by ${escapeHtml(patch.sharedBy)} · ${time(patch.sharedAt)}</span></div></div>`
+                `<div class="cell-name">${patchMark(patch, patch.tier)}<div class="row-main"><span>${patchLink(viewer, patch)} ${offBadge(patch)}</span><span class="row-desc">Shared by ${escapeHtml(patch.sharedBy)} · ${time(patch.sharedAt)}</span></div></div>`
             )
             .join("")
         ]

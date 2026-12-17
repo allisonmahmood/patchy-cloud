@@ -1,8 +1,7 @@
 /**
- * Marks: the Patchy glyph, patches (rounded squares: initials for a tool, a ruled sheet for a
- * page), people (circles) and other products (white squares holding their logo, an icon or their
- * letters). Flat in lists; the tilt and hard shadow belong to the glyph and to a mark at hero size
- * only.
+ * Marks: the Patchy glyph, patches (rounded squares), people (circles) and other products
+ * (white squares holding their logo, an icon or their letters). Flat in lists. The tilt and hard
+ * shadow belong to the glyph and to a mark at hero size only.
  */
 export const marks = `
     .glyph {
@@ -23,32 +22,42 @@ export const marks = `
     .brand { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--ink); font-weight: var(--weight-strong); text-decoration: none; }
 
     .mono {
-      display: inline-grid; place-items: center; flex: none;
+      display: block; flex: none; overflow: hidden;
       width: 28px; height: 28px;
       border: 1px solid var(--ink); border-radius: 7px;
-      background: var(--tint-yellow);
-      color: var(--ink);
-      font: 600 11px/1 var(--font-ui); letter-spacing: .02em;
+      forced-color-adjust: none;
     }
-    .mono-blue { background: var(--tint-blue); }
-    .mono-green { background: var(--tint-green); }
-    .mono-amber { background: var(--tint-amber); }
-    .mono-pink { background: var(--tint-pink); }
     .mono-lg {
       width: 52px; height: 52px; border: 2px solid var(--ink); border-radius: 12px;
-      box-shadow: var(--lift-tile); font-size: 17px; transform: rotate(-3deg);
+      box-shadow: var(--lift-tile); transform: rotate(-3deg);
     }
-    .mono-placeholder { border-style: dashed; border-color: var(--border-strong); background: transparent; color: var(--muted); }
-    /* A page: a ruled sheet in a patch mark's square. */
-    .page-mark {
-      position: relative; display: inline-block; flex: none;
-      width: 28px; height: 28px;
-      border: 1px solid var(--ink); border-radius: 7px;
-      background: var(--surface);
+    .mono-placeholder { border-style: dashed; border-color: var(--border-strong); color: var(--muted); }
+
+    .icon-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+    .icon-preview, .icon-preview > span { display: flex; align-items: center; justify-content: center; }
+    .icon-preview {
+      gap: var(--space-5); padding: var(--space-4);
+      background: var(--sunken); border-radius: var(--r-container);
     }
-    .page-mark::after { content: ""; position: absolute; inset: 8px 7px; background: repeating-linear-gradient(transparent 0 3px, var(--border-strong) 3px 4.5px); }
-    .page-mark-lg { width: 52px; height: 52px; border: 2px solid var(--ink); border-radius: 12px; box-shadow: var(--lift-tile); transform: rotate(-3deg); }
-    .page-mark-lg::after { inset: 14px 12px; background: repeating-linear-gradient(transparent 0 5px, var(--border-strong) 5px 7px); }
+    .icon-preview > span { gap: var(--space-2); color: var(--ink); font: var(--text-label); min-width: 0; overflow-wrap: anywhere; }
+    .icon-preview > span .mono { width: 18px; height: 18px; border-radius: 4px; }
+    .icon-colors { display: flex; flex-wrap: wrap; justify-content: center; }
+    .icon-glyphs { display: grid; grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); gap: var(--space-1); }
+    .icon-choice {
+      display: grid; place-items: center; position: relative; min-width: 44px; min-height: 44px;
+      border-radius: var(--r-control); cursor: pointer;
+    }
+    .icon-choice:has(:focus-visible) { outline: 2px solid var(--ink); }
+    .icon-colors svg { width: 26px; height: 26px; border-radius: 50%; }
+    .icon-colors circle { stroke: var(--ink); stroke-width: 1px; }
+    .icon-colors :checked + svg { outline: 2px solid var(--ink); outline-offset: 2px; }
+    .icon-glyphs .mono { width: 34px; height: 34px; border-radius: 8px; border-color: transparent; }
+    .icon-glyphs .icon-choice:not(:hover) :not(:checked) + .mono rect { fill: var(--surface); }
+    .icon-glyphs .icon-choice:not(:hover) :not(:checked) + .mono path[stroke] { stroke: var(--surface); }
+    .icon-glyphs :checked + .mono { border-color: var(--ink); }
+    @media (hover: hover) {
+      .icon-choice:hover { background: var(--hover); }
+    }
 
     .avatar {
       display: inline-grid; place-items: center; flex: none;

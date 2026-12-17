@@ -26,6 +26,8 @@ export const navigation = Layer.effect(
       return entries.map(({ patch, tier }) => ({
         id: patch.id,
         name: patch.name,
+        ...(patch.iconOverride && { iconOverride: patch.iconOverride }),
+        ...(patch.publishedIcon && { publishedIcon: patch.publishedIcon }),
         title: patchTitle(patch, viewer.company.name),
         tier,
         href: patchAddress(patch)

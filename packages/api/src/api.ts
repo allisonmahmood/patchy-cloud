@@ -393,6 +393,10 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           "`manifest.description` or file mode's `metadata.description` updates the description; omitted, the " +
           "cloud text remains. Descriptions collapse whitespace, permit at most 500 Unicode code points and " +
           "no control characters, and are returned with `descriptionUpdatedAt`. " +
+          '`metadata.icon` accepts a built-in glyph (for example `{ glyph: "chart" }`) or a 24×24 SVG path with optional cutout. ' +
+          "Each path is at most 1,024 characters. Either form can add a light `tint` (pink, yellow, blue, mint, lilac, coral or an opaque `#RRGGBB` with 4.5:1 contrast against `#12110f`). " +
+          "An invalid icon answers 422 `invalid_manifest`. Omit it to keep the published icon or send null to restore automatic selection. " +
+          "A person's choice in Settings wins until reset. Publishing an icon under that choice returns a warning. Rollback leaves both choices in place. " +
           "`metadata.look` names the look a repo's page builds in, null for the Patchy look or " +
           "`{ revision, createdAt }` for a company revision; when it isn't the company's current look, " +
           "`warnings` names the current revision and how to catch up. The check is advisory: a failed " +

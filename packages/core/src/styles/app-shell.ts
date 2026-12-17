@@ -48,9 +48,7 @@ export const appShell = `
     /* A list that scrolls clips what leaves it, so a row's focus rings are drawn inside the row. */
     .app-pin > :is(.app-pin-link, .btn):focus-visible { outline-offset: -2px; }
     .app-pin-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .app-pin-link .mono { width: 24px; height: 24px; border-radius: 6px; font-size: 9px; }
-    .app-pin-link .page-mark { width: 24px; height: 24px; border-radius: 6px; }
-    .app-pin-link .page-mark::after { inset: 6px 5px; }
+    .app-pin-link .mono { width: 24px; height: 24px; border-radius: 6px; }
     .app-pin:has(> .menu:popover-open) { background: var(--hover); }
     /* With a pointer, a row's menu button waits for the row to be hovered or to hold focus. */
     @media (hover: hover) {

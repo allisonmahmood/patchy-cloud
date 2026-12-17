@@ -24,6 +24,7 @@ import {
   toolRefusal
 } from "@patchy/api";
 import type { AgentConnections } from "@patchy/auth";
+import { patchDrawing } from "@patchy/core";
 import { Patches } from "@patchy/patches";
 import * as Tools from "./Tools.js";
 
@@ -33,7 +34,7 @@ const PAGE_SIZE = 50;
 const FindArgs = Schema.Struct({
   search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(Tools.SEARCH_CHARS))),
   cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(Tools.CURSOR_CHARS))),
-  detail: Schema.optionalKey(Schema.Literal("tools"))
+  detail: Schema.optionalKey(Schema.Literals(["tools", "icons"]))
 });
 const OpenArgs = Schema.Struct({
   patch: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(Tools.PATCH_CHARS))
@@ -46,7 +47,7 @@ const decodeOpen = Schema.decodeUnknownResult(OpenArgs, strict);
 const Cursor = Schema.Struct({
   after: Schema.Struct({ tools: Schema.Boolean, name: Schema.String, id: Schema.String }),
   search: Schema.optionalKey(Schema.String),
-  detail: Schema.optionalKey(Schema.Literal("tools"))
+  detail: Schema.optionalKey(Schema.Literals(["tools", "icons"]))
 });
 type Cursor = typeof Cursor.Type;
 const CursorText = Schema.StringFromBase64Url.pipe(Schema.decodeTo(Schema.fromJsonString(Cursor)));
@@ -172,7 +173,11 @@ export const find = Effect.fn("Catalogue.find")(
       return invalidArgs("find_patches", problemOf(decoded.failure), findFix);
     const given = decoded.success;
     const words = wordsOf(given.search);
-    let walk: { readonly search?: string; readonly detail?: "tools"; readonly after?: Key } = {
+    let walk: {
+      readonly search?: string;
+      readonly detail?: "tools" | "icons";
+      readonly after?: Key;
+    } = {
       ...(words === undefined ? {} : { search: words }),
       ...(given.detail === undefined ? {} : { detail: given.detail })
     };
@@ -205,8 +210,8 @@ export const find = Effect.fn("Catalogue.find")(
     const entryOf = (
       { row, tools }: Listed,
       form: "detail" | "names" | "none" = walk.detail === "tools" ? "detail" : "names"
-    ) =>
-      openPatchAnswer(
+    ) => ({
+      ...openPatchAnswer(
         {
           name: row.patch.name,
           description: row.patch.description,
@@ -214,7 +219,15 @@ export const find = Effect.fn("Catalogue.find")(
           address: Patches.address(publicUrl.href, row.patch.companyHandle, row.patch.name)
         },
         form === "detail" ? tools : form === "names" ? tools.map(({ name }) => name) : []
-      );
+      ),
+      // Only a visual client asks for artwork; ordinary tool calls spend no tokens on icons.
+      ...(walk.detail === "icons"
+        ? {
+            icon: patchDrawing(row.patch, row.tier),
+            canEditIcon: row.access.canManage && row.access.canOpen
+          }
+        : {})
+    });
     const nextAfter = (key: Key) =>
       encodeCursor({
         after: key,

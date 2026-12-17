@@ -245,6 +245,24 @@ const publish = (
   );
 
 it.layer(layer)("pages", (it) => {
+  it.effect("uses the current icon in the tab without republishing the page", () =>
+    Effect.gen(function* () {
+      const { patchId, path } = yield* publish("Workshop calendar");
+      const original = yield* (yield* get(path)).text;
+      const actor = { userId: DEV_SEED.userId, admin: false };
+      const patches = yield* Patches.Patches;
+      const icon = { glyph: "pencil", tint: "#ABFDEE" };
+      yield* patches.setIcon(patchId, actor, icon, null);
+      const edited = yield* (yield* get(path)).text;
+      assert.match(edited, /<link rel="icon"[^>]+data:image\/svg\+xml,[^>]+%23ABFDEE/);
+      yield* patches.setIcon(patchId, actor, null, icon);
+      const reset = yield* (yield* get(path)).text;
+      const favicon = (html: string) => html.match(/<link rel="icon"[^>]*>/)?.[0];
+      assert.notStrictEqual(favicon(original), favicon(edited));
+      assert.strictEqual(favicon(original), favicon(reset));
+    })
+  );
+
   it.effect(
     "team audiences protect direct, alias, historical and raw-content URLs after membership removal",
     () =>

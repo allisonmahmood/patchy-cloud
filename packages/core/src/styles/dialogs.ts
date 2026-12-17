@@ -26,7 +26,7 @@ export const dialogs = `
       padding: var(--space-3) var(--space-4) var(--space-3) var(--space-5);
       border-top: 1px solid var(--border-subtle); border-radius: 0 0 var(--r-modal) var(--r-modal); background: var(--sunken);
     }
-    .dialog-foot > .dialog-foot-start { margin-right: auto; }
+    .dialog-foot > .dialog-foot-start { order: -1; margin-right: auto; }
     @media (max-width: 639px) {
       .dialog {
         top: auto; right: 0; bottom: 0; left: 0; width: auto; max-height: 88dvh;

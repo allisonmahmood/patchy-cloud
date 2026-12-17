@@ -150,6 +150,18 @@ it("keeps the machine credential for a Notion-only dev project", () => {
 });
 
 it.layer(NodeServices.layer)("DevPreparation.prepare", (it) => {
+  it.effect("previews the repo icon locally even before the first publish", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { root, prepare } = yield* harness({ index: currentIndex });
+      const file = (yield* Path.Path).join(root, "patchy.json");
+      yield* fs.writeFileString(file, JSON.stringify({ instance: apiUrl, icon: "receipt" }));
+      assert.deepStrictEqual((yield* prepare).icon, { glyph: "receipt" });
+      yield* fs.writeFileString(file, JSON.stringify({ instance: apiUrl, icon: { path: "M" } }));
+      assert.isUndefined((yield* prepare).icon);
+    })
+  );
+
   it.effect(
     "discovers server modules without evaluating them or rewriting refresh-owned types",
     () =>

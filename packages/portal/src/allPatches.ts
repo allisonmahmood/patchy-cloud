@@ -340,7 +340,7 @@ export const renderAllPatches = (input: {
       patch.state === "live" && row.access.canOpen ? patchAddress(patch) : cardPath(patch);
     const title = patchTitle(patch, viewer.company.name);
     const line = firstClause(patch.description);
-    return `<div class="cell-name">${patchMark(patch.name, row.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(href)}">${unopened(row, viewer, input.opens) ? unopenedName(title) : escapeHtml(title)}</a></span>${line ? `<span class="row-desc">${escapeHtml(line)}</span>` : ""}${phone ? `<span class="show-sm">${phone}</span>` : ""}</div></div>`;
+    return `<div class="cell-name">${patchMark(patch, row.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(href)}">${unopened(row, viewer, input.opens) ? unopenedName(title) : escapeHtml(title)}</a></span>${line ? `<span class="row-desc">${escapeHtml(line)}</span>` : ""}${phone ? `<span class="show-sm">${phone}</span>` : ""}</div></div>`;
   };
   // The owner by first name, as the avatar beside it narrows them down, or You; a deactivated one
   // says so under it.

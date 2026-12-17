@@ -1,3 +1,12 @@
+export { iconPicker } from "./icon-picker.js";
+export {
+  iconGlyphs,
+  iconTints,
+  isPatchIcon,
+  type PatchIcon,
+  type IconDrawing
+} from "./patch-icons.js";
+export { patchDrawing, patchFavicon, type IconSource } from "./patch-marks.js";
 export { documentTitle, headStart } from "./html-policy.js";
 export {
   escapeAttribute,
@@ -40,7 +49,6 @@ export {
   menuCopy,
   menuLink,
   menuPost,
-  monogram,
   patchMark,
   rowMenu,
   searchField,

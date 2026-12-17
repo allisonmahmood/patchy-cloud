@@ -20,6 +20,7 @@ import {
   usesRefusal
 } from "@patchy/api";
 import { Looks } from "@patchy/companies";
+import { iconGlyphs, iconTints } from "@patchy/core";
 import { ConnectionStore, IntegrationCatalog, ModelsGenerate } from "@patchy/integrations";
 import type { CompanyDatabases } from "@patchy/company-database";
 import { Audiences, Patches } from "@patchy/patches";
@@ -527,6 +528,8 @@ export const generate = Effect.fn("Generation.generate")(function* (
       "patchy-look",
       new Map([
         ["<!-- look-state -->", () => lookState(look, restored)],
+        ["<!-- icon-glyphs -->", () => Object.keys(iconGlyphs).sort().join(", ")],
+        ["<!-- icon-tints -->", () => Object.keys(iconTints).join(", ")],
         ["<!-- look-brief -->", () => lookFiles["LOOK.md"].trim()]
       ])
     ]

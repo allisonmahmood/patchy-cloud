@@ -131,11 +131,35 @@ it.layer(
       run: (service, id, actor) => service.setDescription(id, actor, "New description")
     },
     {
+      name: "icon",
+      allowed: ["live", "retired"],
+      run: (service, id, actor) => service.setIcon(id, actor, { glyph: "chart" }, null)
+    },
+    {
       name: "reassign",
       allowed: ["live", "retired", "deleted"],
       run: (service, id, actor) => service.reassign(id, actor, reader.user.id)
     }
   ];
+
+  it.effect("refuses a stale recolor when a publish changed the custom drawing", () =>
+    Effect.gen(function* () {
+      const service = yield* Patches.Patches;
+      const original = { path: "M2 2H22V22H2Z", cutout: "M7 12H17" };
+      const { patchId } = yield* create({ icon: original });
+      const replacement = { ...original, cutout: "M12 7V17" };
+      yield* update(patchId, { icon: replacement });
+      assert.instanceOf(
+        yield* service
+          .setIcon(patchId, owner, { ...original, tint: "blue" }, null)
+          .pipe(Effect.flip),
+        Patches.StaleAction
+      );
+      const recolored = { ...replacement, tint: "blue" };
+      const changed = yield* service.setIcon(patchId, owner, recolored, null);
+      assert.deepStrictEqual(changed.iconOverride, recolored);
+    })
+  );
 
   it.effect("wakes source consumers after each committed sharing and lifecycle change", () =>
     Effect.gen(function* () {

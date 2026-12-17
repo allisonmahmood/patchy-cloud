@@ -554,7 +554,7 @@ it.layer(socket)("Home and the guide on a socket", (it) => {
         const tools = sectionOf(html, "tools");
         assert.deepStrictEqual(names(html, "tools"), ["busy-tool", "quiet-tool", "their-tool"]);
         // The calls show on the rows the viewer manages; a colleague's row leaves them out.
-        assert.include(text(tools), "Patch Owner Failures (24 h) Share Actions BT busy-tool");
+        assert.include(text(tools), "Patch Owner Failures (24 h) Share Actions busy-tool");
         assert.include(text(tools), "busy-tool Find the right person P You None");
         assert.include(text(tools), "quiet-tool Find the right person P You No calls yet");
         assert.include(text(tools), "their-tool Find the right person A Alex");

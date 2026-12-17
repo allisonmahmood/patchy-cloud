@@ -83,19 +83,22 @@ const answer = Effect.fn("SwitcherList.answer")(
       whatsNewUnseen: WhatsNew.changesSince(viewer.whatsNewSeen).length,
       patches: rows.map(({ patch, tier }) => {
         const open = opens.get(patch.id);
+        const icon = patch.iconOverride ?? patch.publishedIcon;
         return {
           id: patch.id,
           name: patch.name,
           title: patch.title,
           tier,
+          ...(icon && { icon }),
           mine: patch.ownerUserId === viewer.user.id,
           ...(open === undefined ? {} : { openedAt: open.lastOpenedAt, score: open.score })
         };
       }),
       shared: shared
         .filter((entry) => Option.isNone(entry.unavailable) && entry.scope !== "public")
-        .map(({ patchId, company, name, title, tier }) => ({
+        .map(({ patchId, company, name, title, tier, publishedIcon }) => ({
           id: patchId,
+          ...(publishedIcon && { icon: publishedIcon }),
           company,
           name,
           title,

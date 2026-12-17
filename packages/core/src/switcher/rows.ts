@@ -14,7 +14,7 @@
  * Every address comes from the current list, never from storage, so a flip from a historical
  * version lands on the patch's current one, and a renamed patch goes by its new name.
  */
-import { patchTitle } from "../patch-marks.js";
+import { patchTitle, type IconSource } from "../patch-marks.js";
 import { pagePlaces, type Place, places, whatsNewPath } from "../places.js";
 import type { Kept } from "./cache.js";
 import { byTitle, rank } from "./rank.js";
@@ -39,7 +39,7 @@ export interface Row {
   readonly href: string;
   readonly title: string;
   readonly mark:
-    { readonly patch: { readonly name: string; readonly tier: number } } | { readonly icon: Icon };
+    { readonly patch: IconSource & { readonly tier: number } } | { readonly icon: Icon };
   /** When the viewer last opened it, or whose a shared patch is. */
   readonly detail?: string | undefined;
   /** What's new has changes the viewer hasn't seen. */
@@ -165,7 +165,13 @@ export const sections = (
             key: `patch:${patch.id}`,
             href: path(list.company.handle, patch.name),
             title: patchTitle(patch, list.company.name),
-            mark: { patch: { name: patch.name, tier: patch.tier } },
+            mark: {
+              patch: {
+                name: patch.name,
+                tier: patch.tier,
+                ...(patch.icon && { publishedIcon: patch.icon })
+              }
+            },
             detail: openedAt === undefined ? undefined : sinceLabel(openedAt, now),
             name: patch.name,
             score: patch.score,
@@ -180,7 +186,13 @@ export const sections = (
           key: `patch:${patch.id}`,
           href: path(patch.company.handle, patch.name),
           title: patchTitle(patch, patch.company.name),
-          mark: { patch: { name: patch.name, tier: patch.tier } },
+          mark: {
+            patch: {
+              name: patch.name,
+              tier: patch.tier,
+              ...(patch.icon && { publishedIcon: patch.icon })
+            }
+          },
           detail: patch.company.name,
           name: patch.name
         }))

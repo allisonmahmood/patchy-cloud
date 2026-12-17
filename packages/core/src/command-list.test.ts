@@ -15,13 +15,13 @@ describe("the command list", () => {
     const row = {
       id: "row-0",
       href: "/northsound/sales-hq",
-      mark: patchMark("sales-hq", 2),
+      mark: patchMark({ name: "sales-hq" }, 2),
       title: "Sales HQ",
       detail: "1 h"
     };
     const lit = commandRow(row, true);
     expect(lit).toMatch(
-      /^<a class="command-row" role="option" id="row-0" href="\/northsound\/sales-hq" tabindex="-1" aria-selected="true"><span class="mono[^"]*" aria-hidden="true">SH<\/span><span class="command-title">Sales HQ<\/span><span class="command-detail">1 h<\/span><kbd class="kbd kbd-sm" aria-hidden="true"><svg [^>]*>.*<\/svg><\/kbd><\/a>$/
+      /^<a class="command-row" role="option" id="row-0" href="\/northsound\/sales-hq" tabindex="-1" aria-selected="true"><svg class="mono" aria-hidden="true" .*?<\/svg><span class="command-title">Sales HQ<\/span><span class="command-detail">1 h<\/span><kbd class="kbd kbd-sm" aria-hidden="true"><svg [^>]*>.*<\/svg><\/kbd><\/a>$/
     );
     expect(commandRow(row)).toContain('aria-selected="false"');
     expect(commandRow(row)).not.toContain("<kbd");
@@ -80,7 +80,6 @@ describe("the command list", () => {
       ".command-empty {",
       ".switcher[open] {",
       ".mono {",
-      ".page-mark {",
       ".shelf-label {",
       "mark {",
       ".whats-new-dot {",

@@ -25,6 +25,36 @@ import {
 } from "./test/cli.js";
 
 describe("repo publish checks", () => {
+  it("checks repo icons on dry run and keeps the published drawing in patchy.json", async () => {
+    const instance = await stubInstance((request, respond, disconnect) => {
+      if (request.url === "/api/publish")
+        return respond(201, { ...publish(201, "abcdefghijkl", 1), tier: 1 });
+      projectHandler(request, respond, disconnect);
+    });
+    const dir = publishTree(instance.url);
+    const options = { cwd: dir, stateDir: tempDir(), env: { PATCHY_API_TOKEN: "pp_owner" } };
+    expect((await runCli(["refresh", "--json"], options)).status).toBe(0);
+    const file = path.join(dir, "patchy.json");
+    const metadata = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...metadata, icon: { glyph: "chart", tint: "#101010" } }));
+    const refused = await runCli(["publish", "--dry-run", "--json"], options);
+    expect(refused.status).toBe(1);
+    expect(JSON.parse(refused.stderr)).toMatchObject({ kind: "local", code: "invalid_manifest" });
+    const icon = { glyph: "chart", tint: "mint" };
+    writeFileSync(file, JSON.stringify({ ...metadata, icon }));
+    const result = await runCli(["publish", "--json"], options);
+    expect(result, result.stderr).toMatchObject({ status: 0 });
+    const sent = decodePublishRequest(
+      instance.requests.find((r) => r.url === "/api/publish")?.body
+    );
+    expect(sent.metadata?.icon).toEqual(icon);
+    const snapshot = sent.repo?.find((entry) => entry.path === "patchy.json");
+    expect(JSON.parse(Buffer.from(snapshot!.contents, "base64").toString())).toMatchObject({
+      icon
+    });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ icon, version: 1 });
+  });
+
   // Instance.test.ts resolves every target source; this proves refresh and publish both check it.
   it("refuses a foreign flag target before refreshing or publishing a bound repo", async () => {
     const stored = await stubInstance(projectHandler);
@@ -143,7 +173,7 @@ describe("repo publish checks", () => {
     expect(report).toMatchObject({
       ok: true,
       dryRun: true,
-      note: "Checks the release, TypeScript, version, description and repo snapshot without building or sending; publish still runs the build.",
+      note: "Checks the release, TypeScript, version, icon, description and repo snapshot without building or sending; publish still runs the build.",
       repo: { limits: { files: 2000, bytes: 10 * 1024 * 1024 } },
       warnings: []
     });

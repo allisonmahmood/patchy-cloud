@@ -63,6 +63,34 @@ and that changing it is its own request, which only an admin can carry out.
   current look; a `patchy dev` that joins a running session doesn't, so refresh to bring a new
   look into it. Put every change in your own CSS.
 
+## The patch icon
+
+On a new patch, choose one object that says what the tool does. Try a receipt for
+expenses or a target for sales. Set `"icon": { "glyph": "receipt", "tint": "mint" }`
+in `patchy.json`. Patchy draws the tile, edge and dark ink in the sidebar and tab.
+Keep an existing icon unless asked to change it. When nothing fits, omit the
+field and Patchy picks an icon automatically.
+
+- Available glyphs are <!-- icon-glyphs -->.
+- Optional tints are <!-- icon-tints -->. For a company color, choose a light
+  shade from the brief below or lighten its accent. Use an opaque `#RRGGBB`
+  with at least 4.5:1 contrast against `#12110f`.
+
+Draw an original only when the shape is distinctive at 16 px. Match the brief's
+corners and proportions. Fill about 20 units of a 24×24 grid with one solid
+silhouette. Leave at least 2.5 units between details. Skip lettering, gradients,
+the company logo and tile backgrounds. A luggage tag might use this drawing.
+
+```json
+{ "icon": { "path": "M2 2H13L23 12L12 23L2 13Z", "cutout": "M7 7h1", "tint": "#c7e9ef" } }
+```
+
+`path` is filled with the even-odd rule. An optional `cutout` draws a round
+2.4-unit line in the tile color. Supply only SVG path data, each starting with
+`M` or `m`, on one line of up to 1,024 characters. No markup or external files.
+A fresh `pnpm patchy dev` start previews the repo icon in the tab.
+`pnpm patchy publish --dry-run` checks the drawing and tint.
+
 ## The tokens
 
 | Token                 | Holds                                                                     |

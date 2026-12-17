@@ -10,11 +10,6 @@ export const servedStyles = `
       --paper-blue: #eaf5ff;
       --paper-green: #eff9e8;
       --paper-amber: #fff7e4;
-      /* Mark tints: stronger than the papers, so a patch's mark reads at a glance beside its name. */
-      --tint-green: #cdeebb;
-      --tint-blue: #cfe4ff;
-      --tint-amber: #ffe2a8;
-      --tint-pink: #f6d3e4;
       --white: #fffefa;
       --ink: #12110f;
       --ink-soft: #36332d;
@@ -257,20 +252,7 @@ export const servedStyles = `
     .shell-scrim .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     .shell-scrim .actions:has(> [hidden]) { display: none; }
     /* Marks, labels and the field, shared by app pages and the served shell, where the switcher draws them. */
-    /* mono: a tool's two-letter mark, tinted from its name and turned like the glyph; mono-blue, mono-green and
-       mono-amber vary the tint. page-mark: a page's ruled sheet in the same footprint. */
-    .mono { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border: 2px solid var(--ink); border-radius: var(--radius); background: var(--yellow); color: var(--ink); font-size: .72rem; font-weight: 900; letter-spacing: .02em; line-height: 1; transform: rotate(-3deg); }
-    .mono-blue { background: var(--tint-blue); }
-    .mono-green { background: var(--tint-green); }
-    .mono-amber { background: var(--tint-amber); }
-    .mono-pink { background: var(--tint-pink); }
-    /* mono-lg and page-mark-lg: the mark at a page heading's size, as on a patch's card. */
-    .mono-lg { width: 56px; height: 56px; border-radius: 14px; box-shadow: 3px 3px 0 var(--ink); font-size: 1.05rem; }
-    .page-mark { position: relative; flex: none; width: 26px; height: 32px; margin-inline: 4px; border: 2px solid var(--ink); border-radius: 3px 9px 3px 3px; background: var(--white); }
-    .page-mark::after { content: ""; position: absolute; inset: 7px 5px 6px; background: repeating-linear-gradient(transparent 0 4px, var(--line-strong) 4px 6px); }
-    /* After the base rules, which would otherwise win at equal specificity. */
-    .page-mark-lg { width: 44px; height: 54px; margin-inline: 6px; border-radius: 4px 14px 4px 4px; box-shadow: 3px 3px 0 var(--ink); }
-    .page-mark-lg::after { inset: 12px 9px 10px; background: repeating-linear-gradient(transparent 0 6px, var(--line-strong) 6px 8px); }
+    .mono { display: block; flex: none; overflow: hidden; width: 24px; height: 24px; border: 1px solid var(--ink); border-radius: 6px; forced-color-adjust: none; }
     mark { padding: 0 2px; border-radius: 3px; background: rgba(255, 191, 53, .6); color: var(--ink); }
     /* tag: a small label after a name, such as You. */
     .tag { display: inline-flex; align-items: center; min-height: 20px; margin-left: 6px; padding: 1px 7px; border: 1.5px solid var(--line-strong); border-radius: var(--radius-pill); color: var(--ink-soft); font-size: .7rem; font-weight: 800; letter-spacing: .04em; line-height: 1; text-transform: uppercase; vertical-align: 2px; }
@@ -323,9 +305,6 @@ export const servedStyles = `
     .command-group { display: flex; flex-direction: column; }
     .command-row { display: flex; align-items: center; gap: 10px; flex: none; min-width: 0; min-height: 34px; padding: 4px 10px 4px 8px; border-radius: var(--field-radius); color: var(--ink); font-size: .92rem; font-weight: 600; text-decoration: none; cursor: pointer; }
     .command-row[aria-selected="true"] { background: color-mix(in srgb, var(--yellow) 45%, var(--white)); }
-    .command-row .mono { width: 24px; height: 24px; border-width: 1.5px; border-radius: 6px; font-size: .55rem; }
-    .command-row .page-mark { width: 19px; height: 24px; margin-inline: 2.5px; border-width: 1.5px; border-radius: 2px 7px 2px 2px; }
-    .command-row .page-mark::after { inset: 5px 3.5px 4px; background: repeating-linear-gradient(transparent 0 3px, var(--line-strong) 3px 4.5px); }
     .command-icon { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; }
     .command-icon svg { width: 17px; height: 17px; }
     .command-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

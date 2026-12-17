@@ -179,6 +179,9 @@ export const openItems = (
     ...(live && manages(row)
       ? [menuLink(shareHref(here, patch.name), "Share…", false, title)]
       : []),
-    ...(about ? [menuLink(cardPath(patch), "About this patch", false, title)] : [])
+    ...(about ? [menuLink(cardPath(patch), "About this patch", false, title)] : []),
+    ...(live && row.access.canOpen && manages(row)
+      ? [menuLink(cardPath(patch, "icon"), "Change icon…", false, title)]
+      : [])
   ];
 };

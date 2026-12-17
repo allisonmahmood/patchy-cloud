@@ -7,7 +7,14 @@ import {
   switcherRelay,
   switcherTag
 } from "@patchy/core/html";
-import { doorCard, doorPage, headStart, linkButton } from "@patchy/core";
+import {
+  patchFavicon,
+  type IconSource,
+  doorCard,
+  doorPage,
+  headStart,
+  linkButton
+} from "@patchy/core";
 import type { HandlerKind, Manifest } from "@patchy/api";
 import { brokerDigest } from "./generated/broker-script.js";
 
@@ -32,7 +39,7 @@ export function withSwitcherRelay(html: string): string {
 export const brokerSrc = `/~shell/broker.js?v=${brokerDigest}`;
 
 interface PatchPage {
-  readonly patch: { readonly id: string; readonly title: string };
+  readonly patch: { readonly id: string; readonly title: string } & Partial<IconSource>;
   readonly version: {
     readonly id: string;
     readonly versionNumber: number;
@@ -108,7 +115,7 @@ export function renderPatchWrapper(options: PatchPage): string {
   ${switcherRelay}
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title}</title>
-  ${faviconLink}
+  ${options.patch.name === undefined ? faviconLink : patchFavicon({ ...options.patch, name: options.patch.name }, options.version.tier)}
   ${switcher}
   ${options.head ?? ""}
   <script defer src="${brokerSrc}"></script>

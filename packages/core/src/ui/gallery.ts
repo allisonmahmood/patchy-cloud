@@ -132,7 +132,7 @@ const stateTable = (
 const demo = (title: string, body: string, states?: string) =>
   section({ title, body: `<div class="box box-pad">${body}</div>${states ?? ""}` });
 
-const patch = (name: string, tier = 2) => patchMark(name, tier);
+const patch = (name: string, tier = 2) => patchMark({ name }, tier);
 
 /** The face titles draw in on this instance: the display font where it has the file. */
 const titleFace = hasDisplayFont ? displayFont.family : "Geist";
@@ -287,14 +287,14 @@ const choices = demo(
         value: "sales",
         name: "sales@acme.example",
         text: "Connected to this key",
-        mark: patchMark("sales", 2),
+        mark: patchMark({ name: "sales" }, 2),
         checked: true
       },
       {
         value: "help",
         name: "help@acme.example",
         text: "Already connected",
-        mark: patchMark("help", 2),
+        mark: patchMark({ name: "help" }, 2),
         disabled: true
       },
       {
@@ -540,13 +540,10 @@ const wideParts = demo(
 
 const marks = demo(
   "Marks",
-  `<div class="cluster">${'<span class="glyph glyph-lg" aria-hidden="true"></span><span class="glyph" aria-hidden="true"></span>'}${patchMark("new-business", 2, true)}${patch("spend")}${patch("kudos")}${patchMark("brief", 1, true)}${patch("brief", 1)}${avatar("ada@example.com", "Ada Lovelace")}${avatar("grace@example.com", "Grace Hopper")}${avatar("invite@example.com", "invite@example.com", "waiting")}${avatar("gone@example.com", "Ex Member", "off")}${agentMark}</div>`,
+  `<div class="cluster">${'<span class="glyph glyph-lg" aria-hidden="true"></span><span class="glyph" aria-hidden="true"></span>'}${patchMark({ name: "new-business" }, 2, true)}${patch("spend")}${patch("kudos")}${patchMark({ name: "brief" }, 1, true)}${patch("brief", 1)}${avatar("ada@example.com", "Ada Lovelace")}${avatar("grace@example.com", "Grace Hopper")}${avatar("invite@example.com", "invite@example.com", "waiting")}${avatar("gone@example.com", "Ex Member", "off")}${agentMark}</div>`,
   stateTable("Marks", [
     ["Glyph", "Patchy's mark, tilted with its shadow"],
-    [
-      "Patch",
-      "a rounded square: initials for a tool, a ruled sheet for a page; tilted and lifted only at hero size"
-    ],
+    ["Patch", "a solid symbol on a tinted square, tilted and lifted only at hero size"],
     ["Person", "a circle of initials; dashed for an invitation, faded for someone deactivated"],
     ["Another product", "a white square on a hairline"]
   ])
@@ -1252,7 +1249,7 @@ const indexDemo = indexPage({
 
 const detailSpec = {
   parent: { label: "All patches", href: link("index") },
-  mark: patchMark("new-business", 2, true),
+  mark: patchMark({ name: "new-business" }, 2, true),
   title: "New Business",
   meta: ["Tool", "<code>acme/new-business</code>"],
   actions: `${button("Share", { type: "button", icon: "share" })}${linkButton("Open", link("detail"), { kind: "primary", icon: "external" })}`,

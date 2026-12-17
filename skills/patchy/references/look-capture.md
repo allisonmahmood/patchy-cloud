@@ -118,6 +118,10 @@ most 32 KiB, in these nine sections in order.
    segmented filter, a select and a small button, beside the brand's own:
    secondary and danger buttons, a card or panel, a stat, a page header with the
    logo, a form, a table beyond the plain one, an empty state.
+   Include a short patch icon recipe. Describe the brand's corners and proportions,
+   suggest two job-specific silhouettes, and give two or three light `#RRGGBB`
+   tile colors that contrast at least 4.5:1 with `#12110f`. Each patch needs
+   its own recognizable shape at 16 px. Reserve the company logo for the page.
 7. **Voice.** Sentence length, formality, punctuation and favoured words, with
    tool copy in that voice: a button label, an empty state, an error, a
    confirmation.

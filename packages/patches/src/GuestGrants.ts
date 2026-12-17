@@ -16,7 +16,14 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
-import { GuestReason, guestReasonText, Manifest, PatchState, SharingScope } from "@patchy/api";
+import {
+  PatchIcon,
+  GuestReason,
+  guestReasonText,
+  Manifest,
+  PatchState,
+  SharingScope
+} from "@patchy/api";
 import { type CompanyPage, Teams, Users } from "@patchy/companies";
 import { ConnectionStore } from "@patchy/integrations";
 import * as Patches from "./Patches.js";
@@ -142,6 +149,7 @@ const named =
     new Row({ ...row, name: Users.displayName(row) });
 
 class SharedRow extends Schema.Class<SharedRow>("SharedRow")({
+  icon: Schema.NullOr(Schema.fromJsonString(PatchIcon)),
   patchId: Schema.String,
   name: Schema.String,
   title: Schema.String,
@@ -180,6 +188,7 @@ class HolderRow extends Schema.Class<HolderRow>("HolderRow")({
 
 /** A patch shared with a person, and why they can't open it now, if they can't. */
 export interface Shared {
+  readonly publishedIcon?: PatchIcon;
   readonly patchId: string;
   readonly name: string;
   readonly title: string;
@@ -448,6 +457,7 @@ export const make = Effect.gen(function* () {
     Result: SharedRow,
     execute: (userId) => sql`
       SELECT p.id AS "patchId", p.name, p.title, c.handle AS "companyHandle",
+        COALESCE(p.icon_override, p.published_icon) AS icon,
         c.name AS "companyName", s.name AS "sharedBy", g.granted_at AS "grantedAt",
         ${state} AS state, p.scope, v.tier, v.manifest->'uses' AS uses
       FROM patch_guest_grants g
@@ -566,20 +576,22 @@ export const make = Effect.gen(function* () {
     const [viewer] = yield* teams.people(companyId, [viewerId]);
     // An admin oversees every patch; anyone else sees the patches they can open, and the guests
     // of those alone, so a team patch's title stays with its audience.
-    const openable =
-      viewer?.active === true && viewer.role === "admin"
-        ? undefined
-        : new Set(
-            (yield* patches
-              .list({ companyId, userId: viewerId, state: "all", canOpen: () => true })
-              .pipe(
-                Effect.catchTags({ PatchUnavailable: Effect.die, WrongState: Effect.die })
-              )).map((listed) => listed.patch.id)
-          );
+    const admin = viewer?.active === true && viewer.role === "admin";
+    const grants = yield* companyGrantRows(companyId);
+    if (grants.length === 0) return [];
+    const openable = new Map(
+      (yield* patches
+        .list({ companyId, userId: viewerId, state: "all", canOpen: () => true })
+        .pipe(Effect.catchTags({ PatchUnavailable: Effect.die, WrongState: Effect.die }))).map(
+        ({ patch }) => [patch.id, patch.iconOverride ?? patch.publishedIcon]
+      )
+    );
     const found = new Map<string, CompanyPage.Guest & { patches: CompanyPage.GuestPatch[] }>();
-    for (const row of yield* companyGrantRows(companyId)) {
-      if (openable !== undefined && !openable.has(row.patchId)) continue;
+    for (const row of grants) {
+      if (!admin && !openable.has(row.patchId)) continue;
+      const icon = openable.get(row.patchId);
       const patch: CompanyPage.GuestPatch = {
+        ...(icon && { publishedIcon: icon }),
         name: row.patchName,
         title: row.title,
         tier: row.tier,
@@ -622,17 +634,21 @@ export const make = Effect.gen(function* () {
   const sharedWith = Effect.fn("GuestGrants.sharedWith")(function* (userId: string) {
     const rows = yield* sharedRows(userId);
     const blocked = yield* blockedAmong(rows.map(versionOf));
-    return rows.map((row): Shared => ({
-      patchId: row.patchId,
-      name: row.name,
-      title: row.title,
-      tier: row.tier,
-      company: { handle: row.companyHandle, name: row.companyName },
-      sharedBy: row.sharedBy,
-      scope: row.scope,
-      grantedAt: row.grantedAt,
-      unavailable: unavailable(row, versionOf(row), blocked)
-    }));
+    return rows.map((row): Shared => {
+      const reason = unavailable(row, versionOf(row), blocked);
+      return {
+        ...(Option.isNone(reason) && row.icon ? { publishedIcon: row.icon } : {}),
+        patchId: row.patchId,
+        name: row.name,
+        title: row.title,
+        tier: row.tier,
+        company: { handle: row.companyHandle, name: row.companyName },
+        sharedBy: row.sharedBy,
+        scope: row.scope,
+        grantedAt: row.grantedAt,
+        unavailable: reason
+      };
+    });
   }, Effect.catchTags(dieOnSchemaError));
   const host = Effect.fn("GuestGrants.host")(function* ({
     state,

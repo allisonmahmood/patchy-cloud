@@ -19,6 +19,7 @@ import { sha256 } from "../../../test/crypto.js";
 import { CURRENT_RELEASE, integrations, PublishRequest } from "@patchy/api";
 import {
   type CliResult,
+  decodePublishRequest,
   htmlFile,
   identity,
   pendingFile,
@@ -33,6 +34,31 @@ import {
 } from "./test/cli.js";
 
 describe("patchy publish", async () => {
+  it("publishes file icons by name or drawing, refusing malformed JSON without clearing one", async () => {
+    const dir = tempDir();
+    const file = htmlFile(dir, "page.html", validHtml);
+    const instance = await stubPublishingInstance((_, respond) =>
+      respond(201, publish(201, "abcdefghijkl", 1))
+    );
+    const options = {
+      stateDir: dir,
+      env: { PATCHY_API_URL: instance.url, PATCHY_API_TOKEN: "pp_owner" }
+    };
+    const drawing = { path: "M12 2L22 22H2Z", tint: "#b1ddee" };
+    for (const flag of ["chart", JSON.stringify(drawing), "null"]) {
+      const result = await runCli(["publish", file, "--new", "--icon", flag, "--json"], options);
+      expect(result, result.stderr).toMatchObject({ status: 0 });
+    }
+    const failed = await runCli(["publish", file, "--icon", '{"glyph":', "--json"], options);
+    expect(failed.status).toBe(1);
+    expect(JSON.parse(failed.stderr)).toMatchObject({ kind: "local", code: "invalid_manifest" });
+    expect(
+      instance.requests
+        .filter((r) => r.url === "/api/publish")
+        .map((r) => decodePublishRequest(r.body).metadata?.icon)
+    ).toEqual([{ glyph: "chart" }, drawing, null]);
+  });
+
   // Api.test.ts owns which refusals keep an attempt; these prove a kept one recovers intact.
   it.each([
     { status: 401, route: "/api/me", body: { ok: false, error: "Missing or invalid API token." } },
