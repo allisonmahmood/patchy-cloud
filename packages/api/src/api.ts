@@ -1017,8 +1017,9 @@ const runtimeAdmission =
   "tier 2 handlers reach them. Tier 2 documents admit handle redemption (`files.redeem`) but " +
   "also refuse direct name-based tables and files, even after rollback to a lower served tier. A loaded " +
   "lower-tier document cannot redeem handles and gets only `me` while tier 2 is served. " +
-  "Wire compatibility is checked before dispatch (`shell_outdated`). Per-viewer per-patch calls " +
-  "are limited to 300 per minute by the release contract; `rate_limited` is 429 with `Retry-After` seconds. " +
+  "Wire compatibility is checked before dispatch (`shell_outdated`). The 300 calls per viewer per patch " +
+  "per minute include refused attempts. Public and unverified callers count by address. " +
+  "Repeats can receive `rate_limited` before version or session lookup (429 with `Retry-After` seconds). " +
   "Company admission also uses a per-host-replica token bucket, 100 calls/second with burst 200 by default, " +
   "overridable per company. It counts company-scoped operations even without a database connection; " +
   "public `me` calls spend only their per-caller allowance. Company admission refuses with " +
@@ -1238,8 +1239,8 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "Postgres failures include `relation_unknown`, `invalid_query`, `shape_mismatch`, " +
           "`invalid_cursor`, `offset_exhausted` and integration boundary codes. `invalid_query` " +
           "details retain the source message, SQLSTATE and position. Integration attempts are " +
-          "logged before execution, including denials and failures with trusted attribution; " +
-          "only query logs SQL text (up to 8 KiB), never parameters. " +
+          "logged after the viewer rate check and before execution, including later denials and failures. " +
+          "Only query logs SQL text (up to 8 KiB), never parameters. " +
           "`pidgeon.read { connection, operation, input }` and `pidgeon.write { connection, operation, input }` " +
           "run the operations Patchy writes for one declared Pidgeon inbox, which Patchy fills in: " +
           "reads `threads.list`, `threads.get`, `messages.get`, `messages.search` and `labels.list`; " +

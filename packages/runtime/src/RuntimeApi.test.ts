@@ -455,7 +455,10 @@ it.effect("reserved PUT enforces browser headers and its viewer limit before ref
       assert.notProperty(yield* response.json, "correlationId");
       if (attempt === 3) assert.isAbove(Number(response.headers["retry-after"]), 0);
     }
-  }).pipe(Effect.provide(Fixtures.socket), Effect.provide(Fixtures.layer()))
+  }).pipe(
+    Effect.provide(Fixtures.socket),
+    Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 3 }))
+  )
 );
 
 it.effect("a size refusal answers 413, then closes a connection whose body never finishes", () =>

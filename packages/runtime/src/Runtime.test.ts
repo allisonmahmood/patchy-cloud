@@ -87,6 +87,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const api = yield* Fixtures.client;
         const query = `SELECT $1 -- ${"é".repeat(5000)}`;
+        const headers = authenticatedHeaders();
         const args = {
           connection: "sales",
           sql: query,
@@ -96,7 +97,7 @@ it.effect(
         for (const payload of [{ ...args, connectionId: "forged-connection" }, args]) {
           const response = yield* api.call({
             payload: envelope("postgres.query", payload),
-            headers: authenticatedHeaders(),
+            headers,
             responseMode: "response-only"
           });
           assert.strictEqual(response.status, 403);
@@ -115,27 +116,41 @@ it.effect(
           assert.isTrue(query.startsWith(call!.sql!));
           assert.notInclude(JSON.stringify(call), "parameter-secret");
         }
+        for (const cookie of [headers.cookie, `${headers.cookie}; extra=1`]) {
+          const repeat = yield* api.call({
+            payload: envelope("postgres.query", args),
+            headers: { ...headers, cookie },
+            responseMode: "response-only"
+          });
+          assert.strictEqual(repeat.status, 429);
+          const early = decodeFailure(yield* repeat.json);
+          assert.strictEqual(early.code, "rate_limited");
+          assert.isUndefined(early.correlationId);
+        }
         assert.strictEqual(executions, 0);
       }).pipe(
         Effect.provide(
-          Fixtures.layer({
-            "postgres.query": Runtime.handler(
-              {
-                kind: "integration",
-                access: "read",
-                argsLimitId: "runtime.postgres.bytes",
-                input: PostgresQuery,
-                output: PostgresRows,
-                connectionId,
-                sql: queryText
-              },
-              () =>
-                Effect.sync(() => {
-                  executions++;
-                  return { ok: true as const, rows: [] };
-                })
-            )
-          })
+          Fixtures.layer(
+            {
+              "postgres.query": Runtime.handler(
+                {
+                  kind: "integration",
+                  access: "read",
+                  argsLimitId: "runtime.postgres.bytes",
+                  input: PostgresQuery,
+                  output: PostgresRows,
+                  connectionId,
+                  sql: queryText
+                },
+                () =>
+                  Effect.sync(() => {
+                    executions++;
+                    return { ok: true as const, rows: [] };
+                  })
+              )
+            },
+            { "runtime.calls.perMinute": 2 }
+          )
         )
       );
     })
@@ -206,8 +221,8 @@ it.effect("meters a name the host serves nowhere, after the retained document's 
     const retained = yield* call("typo.call", Fixtures.staleTier1VersionId);
     assert.strictEqual(retained.status, 403);
     assert.strictEqual(decodeFailure(yield* retained.json).code, "server_required");
-    // The fixtures allow three calls a minute, and the refusal above spent none of them.
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // The retained version's refusal spent the first of this viewer's three calls.
+    for (let attempt = 0; attempt < 2; attempt++) {
       const unknown = yield* call("typo.call", Fixtures.versionId);
       assert.strictEqual(unknown.status, 400);
       assert.strictEqual(decodeFailure(yield* unknown.json).code, "invalid_request");
@@ -215,7 +230,7 @@ it.effect("meters a name the host serves nowhere, after the retained document's 
     const next = yield* call("me", Fixtures.versionId);
     assert.strictEqual(next.status, 429);
     assert.strictEqual(decodeFailure(yield* next.json).code, "rate_limited");
-  }).pipe(Effect.provide(Fixtures.layer()))
+  }).pipe(Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 3 })))
 );
 
 // A made-up name is unknown whatever it resembles: an integration's or a primitive's prefix
@@ -241,7 +256,7 @@ it.effect("answers a made-up name as unknown on either tier, and meters it", () 
     // Those three were the minute's three calls.
     const next = yield* call("me", Fixtures.tier1VersionId);
     assert.strictEqual(next.status, 429);
-  }).pipe(Effect.provide(Fixtures.layer()))
+  }).pipe(Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 3 })))
 );
 
 it.effect(

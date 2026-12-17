@@ -24,7 +24,7 @@ export interface ConsumeOptions {
   readonly window: Duration.Input;
 }
 
-export type ConsumeResult =
+type Decision =
   | {
       readonly allowed: true;
       readonly remaining: number;
@@ -46,6 +46,9 @@ export type ConsumeResult =
  * can wait out a window.
  */
 export const MAX_TRACKED_KEYS = registry["rate.trackedKeys"].default;
+
+/** The exact end of a spent window, including on the attempt that spends its last slot. */
+export type ConsumeResult = Decision & { readonly exhaustedUntil?: number };
 
 export class Limits extends Context.Service<
   Limits,
@@ -99,12 +102,19 @@ export const make = Effect.sync(() => {
         return {
           allowed: false,
           reason: "rate",
+          exhaustedUntil: window.resetAt,
           remaining: 0,
           retryAfterSeconds: retryAfterSeconds(at, window.resetAt)
         };
       }
       window.count += 1;
-      return { allowed: true, remaining: options.limit - window.count, retryAfterSeconds: 0 };
+      const remaining = options.limit - window.count;
+      return {
+        allowed: true,
+        remaining,
+        retryAfterSeconds: 0,
+        ...(remaining === 0 ? { exhaustedUntil: window.resetAt } : {})
+      };
     }
 
     if (window === undefined && windows.size >= MAX_TRACKED_KEYS) {
@@ -119,8 +129,14 @@ export const make = Effect.sync(() => {
       }
     }
 
-    windows.set(options.key, { count: 1, resetAt: at + Duration.toMillis(options.window) });
-    return { allowed: true, remaining: options.limit - 1, retryAfterSeconds: 0 };
+    const resetAt = at + Duration.toMillis(options.window);
+    windows.set(options.key, { count: 1, resetAt });
+    return {
+      allowed: true,
+      remaining: options.limit - 1,
+      retryAfterSeconds: 0,
+      ...(options.limit === 1 ? { exhaustedUntil: resetAt } : {})
+    };
   });
 
   return Limits.of({ consume });

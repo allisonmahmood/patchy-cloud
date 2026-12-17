@@ -14,7 +14,7 @@ import { me } from "./me.js";
 
 const decodeFailure = Schema.decodeUnknownSync(RuntimeFailure);
 
-it.effect("public me keeps its caller limit without spending company admission tokens", () =>
+it.effect("public calls share a caller limit and spend no company tokens", () =>
   Effect.gen(function* () {
     const limits = yield* OperatingLimits.OperatingLimits;
     yield* limits.setOverride({
@@ -41,11 +41,9 @@ it.effect("public me keeps its caller limit without spending company admission t
         },
         responseMode: "response-only"
       });
-    for (let index = 0; index < 2; index++) {
-      const response = yield* send(true);
-      assert.strictEqual(response.status, 200);
-      assert.deepStrictEqual(yield* response.json, { ok: true, value: null });
-    }
+    const response = yield* send(true);
+    assert.strictEqual(response.status, 200);
+    assert.deepStrictEqual(yield* response.json, { ok: true, value: null });
     for (const op of ["tables.insert", "server.call"]) {
       assert.include(decodeFailure(yield* (yield* send(true, op)).json), {
         code: "not_available_on_public"
@@ -60,16 +58,65 @@ it.effect("public me keeps its caller limit without spending company admission t
       limitId: "company.admission.rate",
       scope: "company"
     });
-    assert.strictEqual((yield* send(true)).status, 200);
     const callerRefusal = yield* send(true);
     assert.strictEqual(callerRefusal.status, 429);
     assert.include(decodeFailure(yield* callerRefusal.json), {
       code: "rate_limited",
       limitId: "runtime.calls.perMinute",
       scope: "viewer",
-      value: 3
+      value: 3,
+      retryAfter: 60
     });
-  }).pipe(Effect.provide(Fixtures.layer()))
+    assert.strictEqual(callerRefusal.headers["retry-after"], "60");
+  }).pipe(Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 3 })))
+);
+
+it.effect("address limits cover refused calls and leave signed-in callers alone", () =>
+  Effect.gen(function* () {
+    const api = yield* Fixtures.client;
+    const send = (wire: number, cookie?: string, patchId = Fixtures.patchId) =>
+      api.call({
+        payload: {
+          patchId,
+          versionId: Fixtures.tier1VersionId,
+          principal: null,
+          wire,
+          op: "me",
+          args: {}
+        },
+        headers: {
+          ...Fixtures.headers(),
+          "x-patchy-wire": String(wire),
+          ...(cookie === undefined ? {} : { cookie })
+        },
+        responseMode: "response-only"
+      });
+    const foreign = signedInCookies(
+      signSession({ sub: "user_other", email: "other@patchy.local" })
+    );
+    assert.include(yield* (yield* send(WIRE_VERSION + 1)).json, { code: "shell_outdated" });
+    for (const id of ["unknownpatch", Fixtures.patchId]) {
+      assert.include(yield* (yield* send(WIRE_VERSION, foreign, id)).json, {
+        code: "access_denied"
+      });
+    }
+    assert.include(yield* (yield* send(WIRE_VERSION)).json, { code: "session_expired" });
+    // A changed cookie can miss the shortcut but cannot reset either address limit.
+    for (const cookie of [
+      undefined,
+      foreign,
+      signedInCookies(signSession({ exp: 1 })),
+      `${foreign}; extra=1`
+    ]) {
+      const refused = yield* send(WIRE_VERSION, cookie);
+      assert.strictEqual(refused.status, 429);
+      assert.include(yield* refused.json, { code: "rate_limited", retryAfter: 60 });
+    }
+    // A stale shell can hit the address limit just before it reloads with the same session.
+    const signedIn = signedInCookies();
+    assert.strictEqual((yield* send(WIRE_VERSION + 1, signedIn)).status, 429);
+    assert.strictEqual((yield* send(WIRE_VERSION, signedIn)).status, 200);
+  }).pipe(Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 2 })))
 );
 
 it.effect("admission burst peaks exclude refused calls and fall after refill", () =>
