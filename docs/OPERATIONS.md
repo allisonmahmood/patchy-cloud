@@ -998,7 +998,9 @@ to the app's host and keeps the Clerk domain and keys.
   A person who already has an account signs in as usual, so their link stays
   "sent"; `list` still shows their company. Every send counts against Clerk's
   instance-wide limit of 100 invitations an hour, shared with company
-  invitations.
+  invitations. Patchy limits each company to 20 send attempts in a rolling
+  hour across all hosts, including resends and failed sends. Several companies
+  together can still exhaust Clerk's allowance and block beta link emails.
 - **Keys** come from
   `clerk env pull --app app_3ImZuFeZJb8038U0oFds84rupA2 --instance prod --file <file>`.
   Keep them out of output, chat and git.

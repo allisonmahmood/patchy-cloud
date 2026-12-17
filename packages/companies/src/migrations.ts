@@ -194,5 +194,13 @@ export const migrations: Migrations = {
       FOREIGN KEY (company_id, actor_id) REFERENCES users(company_id, id)
     )`,
     `CREATE INDEX company_team_changes_team ON company_team_changes(company_id, team_id, revision)`
+  ),
+  // A resend spends another attempt. Neither revoking nor consuming an invite refunds one.
+  "0052_invite_send_attempts": ddl(
+    `CREATE TABLE invite_send_attempts (
+      company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      attempted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    )`,
+    `CREATE INDEX invite_send_attempts_company ON invite_send_attempts(company_id, attempted_at)`
   )
 };

@@ -450,6 +450,48 @@ it.layer(services)("company page and actions", (it) => {
     })
   );
 
+  it.effect(
+    "a slow send leaves another invite intact and offers a retry on resend",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* createCompany("company-mail-busy");
+        const companies = yield* Companies.Companies;
+        const path = "/settings/people/invites";
+        redirected(
+          yield* send(path, post(owner.user, { email: "one@busy.example", role: "member" }))
+        );
+        const [original] = yield* companies.listInvites(owner.company.id);
+        const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const slow = yield* send(
+          path,
+          post(owner.user, { email: "two@busy.example", role: "member" })
+        ).pipe(
+          Effect.provideService(InviteMail.InviteMail, {
+            create: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.as("clerk_inv_busy")
+              ),
+            revoke: () => Effect.void
+          }),
+          Effect.forkChild
+        );
+        yield* Deferred.await(started);
+        const response = yield* send(`${path}/${original!.id}/resend`, post(owner.user)).pipe(
+          Effect.ensuring(Deferred.succeed(finish, undefined))
+        );
+        redirected(yield* Fiber.join(slow));
+        assert.strictEqual(response.status, 503);
+        assert.include(
+          main(yield* Effect.promise(() => response.text())),
+          "Another invitation is still sending"
+        );
+        assert.deepInclude(yield* companies.listInvites(owner.company.id), original);
+      }),
+    15_000
+  );
+
   // Delivery commits even when the browser disconnects; its event must follow it.
   it.effect("reports an invitation that commits after its request was interrupted", () =>
     Effect.gen(function* () {
@@ -632,7 +674,7 @@ it.layer(services)("company page and actions", (it) => {
         for (const [email, problem] of [
           ["ok@example.com <b>bad</b>", "&lt;b&gt;bad&lt;/b&gt; is not an email address"],
           [" \n ", "Enter at least one email address."],
-          [tooMany.join("\n"), "That is 51 addresses. Send up to 50 at a time."]
+          [tooMany.join("\n"), "That is 51 addresses. Enter up to 50 at a time."]
         ] as const) {
           const response = yield* send(
             "/settings/people/invites",
@@ -661,7 +703,7 @@ it.layer(services)("company page and actions", (it) => {
   );
 
   it.effect(
-    "reads a full batch of the longest addresses it accepts, and counts a paste twice that long",
+    "keeps only the rate-limited addresses from a full batch and still counts an oversized paste",
     () =>
       Effect.gen(function* () {
         const owner = yield* createCompany("company-batch-longest");
@@ -678,15 +720,32 @@ it.layer(services)("company page and actions", (it) => {
         });
         assert.strictEqual(longest(0).length, 254);
         const sent = yield* send("/settings/people/invites", post(owner.user, form(50)));
-        assert.strictEqual(sent.status, 303);
+        assert.strictEqual(sent.status, 429);
+        const html = main(yield* Effect.promise(() => sent.text()));
+        assert.include(html, "limit of 20 invite emails per hour");
+        assert.include(html, "Invited 20 people.");
+        assert.include(
+          html,
+          `>${Array.from({ length: 30 }, (_, i) => longest(i + 20)).join("\n")}</textarea>`
+        );
         const invites = yield* (yield* Companies.Companies).listInvites(owner.company.id);
-        assert.strictEqual(invites.length, 50);
+        assert.strictEqual(invites.length, 20);
+        const resend = yield* send(
+          `/settings/people/invites/${invites[0]!.id}/resend`,
+          post(owner.user)
+        );
+        assert.strictEqual(resend.status, 429);
+        assert.include(
+          yield* Effect.promise(() => resend.text()),
+          "limit of 20 invite emails per hour"
+        );
+        assert.lengthOf(reported(owner.company.id), 20);
 
         const counted = yield* send("/settings/people/invites", post(owner.user, form(100)));
         assert.strictEqual(counted.status, 422);
         assert.include(
           main(yield* Effect.promise(() => counted.text())),
-          "That is 100 addresses. Send up to 50 at a time."
+          "That is 100 addresses. Enter up to 50 at a time."
         );
       })
   );
@@ -1109,7 +1168,8 @@ it.layer(services)("company page and actions", (it) => {
         assert.include(open, '<form method="post" action="/settings/people/invites" novalidate>');
         assert.include(open, '<label class="field-label" for="invite-email">Emails</label>');
         assert.include(open, '<legend class="field-label">Role</legend>');
-        assert.include(open, "Separate them with commas or new lines. Up to 50 at once.");
+        assert.include(open, "Paste up to 50 addresses, separated by commas or new lines.");
+        assert.include(open, "Your company can send 20 invites per hour, including resends.");
         assert.include(open, "Invites expire after 30 days");
         assert.match(open, /name="role" value="member" checked/);
         assert.match(open, /<textarea\b[^>]*autofocus/);

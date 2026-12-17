@@ -2055,6 +2055,16 @@ export const registry = {
     refusal: null,
     overridable: false
   },
+  "invites.sends.perHour": {
+    kind: "contract",
+    default: 20,
+    unit: "attempts/hour",
+    scope: "company",
+    measure:
+      "Invitation email attempts per company in the preceding hour across all hosts, including resends and failed deliveries",
+    refusal: "rate_limited",
+    overridable: false
+  },
   "oauth.clientDocuments.perMinute": {
     kind: "operating",
     default: 30,

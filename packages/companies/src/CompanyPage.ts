@@ -351,7 +351,7 @@ const inviteDialog = (draft: Draft | undefined, filter: Filter) =>
     body: `${field({
       id: "invite-email",
       label: "Emails",
-      hint: `Separate them with commas or new lines. Up to ${inviteBatch} at once.`,
+      hint: `Paste up to ${inviteBatch} addresses, separated by commas or new lines. Your company can send ${registry["invites.sends.perHour"].default} invites per hour, including resends.`,
       ...(draft?.problem === undefined ? {} : { error: draft.problem }),
       control: (aria) =>
         textarea(aria, {
@@ -829,13 +829,14 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
           : invalid.length > 0
             ? `${invalid.join(", ")} ${invalid.length === 1 ? "is not an email address" : "are not email addresses"}. Fix ${invalid.length === 1 ? "it" : "them"} and send again.`
             : list.length > inviteBatch
-              ? `That is ${list.length} addresses. Send up to ${inviteBatch} at a time.`
+              ? `That is ${list.length} addresses. Enter up to ${inviteBatch} at a time.`
               : undefined;
       if (problem) return yield* render(viewer, { filter, draft: { text, role, problem } });
-      // Each address is its own invitation: a refusal or a failed save stops that address only.
-      // A repeat of the same list sends nothing twice: a live invitation refuses its address.
-      const outcomes = yield* Effect.forEach(list, (email) =>
-        Invitations.create({
+      // An address-specific refusal skips one address. A company-wide one pauses the batch.
+      const outcomes: Delivery[] = [];
+      let paused: Invitations.InviteSendLimited | Invitations.InviteSendBusy | undefined;
+      for (const email of list) {
+        const result = yield* Invitations.create({
           email,
           role,
           companyId: viewer.company.id,
@@ -856,10 +857,17 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
           Effect.catchTags({
             AlreadyInCompany: () => Effect.succeed<Delivery>({ email, outcome: "member" }),
             AlreadyInvited: () => Effect.succeed<Delivery>({ email, outcome: "invited" }),
+            InviteSendLimited: (error) => Effect.succeed(error),
+            InviteSendBusy: (error) => Effect.succeed(error),
             SqlError: () => Effect.succeed<Delivery>({ email, outcome: "failed" })
           })
-        )
-      );
+        );
+        if ("_tag" in result) {
+          paused = result;
+          break;
+        }
+        outcomes.push(result);
+      }
       const emails = (kind: Delivery["outcome"]) =>
         outcomes.filter((entry) => entry.outcome === kind).map((entry) => entry.email);
       const sent = emails("sent");
@@ -867,14 +875,19 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
       const members = emails("member");
       const invited = emails("invited");
       const failed = emails("failed");
-      if (sent.length === outcomes.length)
+      const remaining = list.slice(outcomes.length);
+      if (sent.length === list.length)
         return done(
           sent.length === 1 ? `Invited ${sent[0]}` : `Invited ${sent.length} people`,
           peopleHref(filter.show, filter.query)
         );
-      // Anything short of every address sent is explained per address, not receipted.
+      // Leave the rest of a paused batch in the box instead of repeating every address.
       const lines = [
-        sent.length ? `Invited ${listed(sent)}.` : "",
+        paused && sent.length > 1
+          ? `Invited ${sent.length} people.`
+          : sent.length
+            ? `Invited ${listed(sent)}.`
+            : "",
         unsent.length
           ? `Saved the invite for ${listed(unsent)}, but the email did not go out. Resend it from the list.`
           : "",
@@ -884,6 +897,7 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
         invited.length
           ? `${listed(invited)} already ${invited.length === 1 ? "has an invite" : "have invites"}. Resend from the list instead.`
           : "",
+        paused?.message ?? "",
         failed.length
           ? `Could not save the invite for ${listed(failed)}. ${failed.length === 1 ? "It is" : "They are"} still in the box; send again.`
           : ""
@@ -892,11 +906,18 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
       return yield* render(viewer, {
         filter,
         draft: {
-          text: failed.join("\n"),
+          text: [...failed, ...remaining].join("\n"),
           role,
           outcome: {
             message: lines.filter(Boolean).join(" "),
-            status: failed.length ? 503 : unsent.length ? 502 : 409,
+            status:
+              failed.length || paused?._tag === "InviteSendBusy"
+                ? 503
+                : paused
+                  ? 429
+                  : unsent.length
+                    ? 502
+                    : 409,
             // Some sent and the rest only skipped is a warning; anything lost or none sent, danger.
             tone: sent.length > 0 && !failed.length && !unsent.length ? "warning" : "danger"
           }
@@ -994,6 +1015,8 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
     Effect.catchTags({
       SchemaError: () => refuse(viewer, "Choose Member or Admin.", 422),
       InviteUnavailable: (error) => refuse(viewer, error.message, 404),
+      InviteSendBusy: (error) => refuse(viewer, error.message, 503),
+      InviteSendLimited: (error) => refuse(viewer, error.message, 429),
       CompanyNotFound: (error) => refuse(viewer, error.message, 404),
       UserNotFound: (error) => refuse(viewer, error.message, 404),
       LastAdmin: (error) => refuse(viewer, error.message, 409)

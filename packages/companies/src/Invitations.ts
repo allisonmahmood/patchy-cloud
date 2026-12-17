@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
+import { registry } from "@patchy/limits/registry";
 import * as Companies from "./Companies.js";
 import * as InviteMail from "./InviteMail.js";
 import type { AlreadyInCompany } from "./Users.js";
@@ -55,12 +56,69 @@ const lockPending = Effect.fn("Invitations.lockPending")(function* (input: Invit
   return row.value;
 });
 
+const sendsPerHour = registry["invites.sends.perHour"].default;
+
+export class InviteSendBusy extends Schema.TaggedError<InviteSendBusy>()("InviteSendBusy", {
+  cause: Schema.Defect()
+}) {
+  override get message() {
+    return "Another invitation is still sending. Try again in a moment.";
+  }
+}
+
+export class InviteSendLimited extends Schema.TaggedError<InviteSendLimited>()(
+  "InviteSendLimited",
+  {
+    retryAfterMinutes: Schema.Int
+  }
+) {
+  override get message() {
+    const minutes = this.retryAfterMinutes;
+    return `Your company reached its limit of ${sendsPerHour} invite emails per hour. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+  }
+}
+
+// When the window is full, the oldest of the last N attempts determines the next opening.
+const nextSend = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: Schema.Struct({ retryAfterMinutes: Schema.Int }),
+  execute: Effect.fn("Invitations.nextSend")(function* (companyId) {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql`
+      SELECT ceil(extract(epoch FROM attempted_at + interval '1 hour' - statement_timestamp()) / 60)::int
+        AS "retryAfterMinutes"
+      FROM invite_send_attempts
+      WHERE company_id = ${companyId} AND attempted_at > statement_timestamp() - interval '1 hour'
+      ORDER BY attempted_at DESC OFFSET ${sendsPerHour - 1} LIMIT 1`;
+  })
+});
+
+// Serialize only this company's sends across hosts. Check before revoking a previous link,
+// then hold the lock through delivery so nobody else can spend the last slot in between.
+const checkSend = Effect.fn("Invitations.checkSend")(function* (companyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  // A slow delivery should not tie up other admins' connections indefinitely.
+  yield* sql`SET LOCAL lock_timeout = '3s'`;
+  yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`invite-send:${companyId}`}, 0))`.pipe(
+    Effect.mapError((cause) =>
+      cause.reason._tag === "LockTimeoutError" ? new InviteSendBusy({ cause }) : cause
+    )
+  );
+  yield* sql`SET LOCAL lock_timeout TO DEFAULT`;
+  const limited = yield* nextSend(companyId).pipe(Effect.catchTags({ SchemaError: Effect.die }));
+  if (Option.isSome(limited)) return yield* new InviteSendLimited(limited.value);
+});
+
 const deliver = Effect.fn("Invitations.deliver")(function* (
   invite: Companies.Invite,
   expiresAt: Date
 ) {
   const sql = yield* SqlClient.SqlClient;
   const mail = yield* InviteMail.InviteMail;
+  // Use the database clock on every host. Failed creates count, failed revocations do not.
+  yield* sql`DELETE FROM invite_send_attempts WHERE company_id = ${invite.companyId}
+    AND attempted_at <= statement_timestamp() - interval '1 hour'`;
+  yield* sql`INSERT INTO invite_send_attempts (company_id) VALUES (${invite.companyId})`;
   const id = yield* mail
     .create(invite.email)
     .pipe(Effect.catchTags({ InviteMailError: () => Effect.succeed(null) }));
@@ -81,7 +139,12 @@ export const create = Effect.fn("Invitations.create")(function* (
   input: Companies.InviteInput
 ): Effect.fn.Return<
   DeliveryResult,
-  Companies.CompanyNotFound | AlreadyInCompany | Companies.AlreadyInvited | SqlError,
+  | Companies.CompanyNotFound
+  | AlreadyInCompany
+  | Companies.AlreadyInvited
+  | InviteSendBusy
+  | InviteSendLimited
+  | SqlError,
   Companies.Companies | SqlClient.SqlClient | InviteMail.InviteMail
 > {
   const sql = yield* SqlClient.SqlClient;
@@ -89,6 +152,7 @@ export const create = Effect.fn("Invitations.create")(function* (
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       const invite = yield* companies.createInvite(input);
+      yield* checkSend(invite.companyId);
       return yield* deliver(invite, invite.expiresAt);
     })
   );
@@ -127,7 +191,7 @@ export const resend = Effect.fn("Invitations.resend")(function* (
   input: ResendInput
 ): Effect.fn.Return<
   ResendResult,
-  Companies.InviteUnavailable | SqlError,
+  Companies.InviteUnavailable | InviteSendBusy | InviteSendLimited | SqlError,
   SqlClient.SqlClient | InviteMail.InviteMail
 > {
   const sql = yield* SqlClient.SqlClient;
@@ -138,6 +202,7 @@ export const resend = Effect.fn("Invitations.resend")(function* (
       // Checked under the row lock, so of two presses of one form only the first emails.
       if (input.shownExpiry !== undefined && invite.expiresAt.getTime() !== input.shownExpiry)
         return { invite, mailFailed: false, repeated: true };
+      yield* checkSend(invite.companyId);
       if (invite.clerkInvitationId !== null) {
         const revokeFailed = yield* mail.revoke(invite.clerkInvitationId).pipe(
           Effect.as(false),
