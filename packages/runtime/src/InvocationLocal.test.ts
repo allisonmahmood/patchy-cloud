@@ -35,6 +35,7 @@ import { mint } from "./MutationTransaction.js";
 import * as Runtime from "./Runtime.js";
 import * as RuntimeLog from "./RuntimeLog.js";
 import * as ServerBundles from "./ServerBundles.js";
+import { Deployment } from "@patchy/core";
 
 const viewer = {
   user: { id: "usr_dev", name: "Dev", email: "dev@patchy.local" },
@@ -180,9 +181,8 @@ it.live(
       };
       const executor = yield* Local.make({
         companyId: binding.companyId,
-        callbackUrls: [listener.url],
-        environment: "test"
-      }).pipe(Effect.provide(WideEvents.layerNoop));
+        callbackUrls: [listener.url]
+      }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
       yield* executor.bind(bundle);
       const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
         Effect.provideService(Executor.Executor, executor),
@@ -419,9 +419,8 @@ it.live(
       };
       const executor = yield* Local.make({
         companyId: resourceFree.companyId,
-        callbackUrls: [listener.url],
-        environment: "test"
-      }).pipe(Effect.provide(WideEvents.layerNoop));
+        callbackUrls: [listener.url]
+      }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
       yield* executor.bind(bundle);
       const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
         Effect.provideService(Executor.Executor, executor),
@@ -529,9 +528,8 @@ it.live(
       };
       const executor = yield* Local.make({
         companyId: marked.companyId,
-        callbackUrls: [listener.url],
-        environment: "test"
-      }).pipe(Effect.provide(WideEvents.layerNoop));
+        callbackUrls: [listener.url]
+      }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
       // The loader decodes the bundle's own description of its handlers.
       yield* executor.bind(bundle);
       const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
@@ -658,9 +656,8 @@ it.live(
       };
       const executor = yield* Local.make({
         companyId: area.companyId,
-        callbackUrls: [listener.url],
-        environment: "test"
-      }).pipe(Effect.provide(WideEvents.layerNoop));
+        callbackUrls: [listener.url]
+      }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
       yield* executor.bind(bundle);
       const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
         Effect.provideService(Executor.Executor, executor),

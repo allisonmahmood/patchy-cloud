@@ -18,13 +18,12 @@ import * as MachineTokens from "./MachineTokens.js";
 import * as RequireSession from "./RequireSession.js";
 import { DEV_SEED } from "./seed.js";
 import * as Session from "./Session.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const base = "http://brightline.localhost:20480";
 const env = {
   PATCHY_PUBLIC_BASE_URL: base,
-  PATCHY_DEV_PERSONAS_SECRET: "test-secret",
-  NODE_ENV: "development"
+  PATCHY_DEV_PERSONAS_SECRET: "test-secret"
 };
 const probe = HttpRouter.use((router) =>
   router.add(
@@ -48,7 +47,7 @@ const sendUnder = (config: typeof settings) =>
     headers: Readonly<Record<string, string>> = {}
   ) {
     const app = yield* HttpRouter.toHttpEffect(routes).pipe(
-      Effect.provide([config, NodeCryptography.layer])
+      Effect.provide([config, NodeCryptography.layer, Deployment.layerDevelopment])
     );
     const response = yield* app.pipe(
       Effect.provideService(
@@ -90,7 +89,7 @@ const services = Layer.mergeAll(
   Layer.provideMerge(Analytics.layerNoop),
   Layer.provide(Limits.layer),
   Layer.provideMerge(Testing.layer()),
-  Layer.provide(settings),
+  Layer.provide([settings, Deployment.layerDevelopment]),
   Layer.provideMerge(NodeCryptography.layer)
 );
 
@@ -227,7 +226,7 @@ it.layer(services)("dev personas", (it) => {
       const { browserSignIn } = yield* Session.Session;
       assert.isDefined(browserSignIn);
       const app = yield* HttpRouter.toHttpEffect(routes).pipe(
-        Effect.provide([settings, NodeCryptography.layer])
+        Effect.provide([settings, NodeCryptography.layer, Deployment.layerDevelopment])
       );
       const open = (address: string, cookie?: string) =>
         app.pipe(
@@ -275,18 +274,22 @@ it.layer(services)("dev personas", (it) => {
   );
 });
 
-it.effect("refuses outside development, without NODE_ENV, and on a public origin", () =>
+it.effect("refuses on Patchy Cloud and on a public origin", () =>
   Effect.gen(function* () {
-    for (const [settings, tag] of [
-      [{ ...env, NODE_ENV: "production" }, "DevPersonasOutsideDevelopment"],
-      [{ PATCHY_PUBLIC_BASE_URL: base, PATCHY_DEV_PERSONAS_SECRET: "s" }, "ConfigError"],
-      [{ ...env, PATCHY_PUBLIC_BASE_URL: "https://patchy.example/" }, "DevPersonasOnPublicOrigin"]
+    for (const [deployment, settings, tag] of [
+      [Deployment.layerPatchyCloud, env, "DevPersonasOutsideDevelopment"],
+      [
+        Deployment.layerDevelopment,
+        { ...env, PATCHY_PUBLIC_BASE_URL: "https://patchy.example/" },
+        "DevPersonasOnPublicOrigin"
+      ]
     ] as const) {
       const error = yield* DevPersonas.make.pipe(
         Effect.flip,
         Effect.provide([
           ConfigProvider.layer(ConfigProvider.fromUnknown(settings)),
-          NodeCryptography.layer
+          NodeCryptography.layer,
+          deployment
         ])
       );
       assert.strictEqual(error._tag, tag);

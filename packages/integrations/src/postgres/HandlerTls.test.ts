@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { assert, it } from "@effect/vitest";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { CURRENT_RELEASE, WIRE_VERSION, type GuestProtocol } from "@patchy/api";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { newInternalId, sha256 } from "../../../../test/crypto.js";
 import { OperatingLimits } from "@patchy/limits";
 import {
@@ -363,9 +363,8 @@ it.layer(Layer.merge(services, Layer.effect(TlsSource, tlsPostgres)), {
         };
         const executor = yield* Local.make({
           companyId: binding.companyId,
-          callbackUrls: [listener.url],
-          environment: "test"
-        }).pipe(Effect.provide(WideEvents.layerNoop));
+          callbackUrls: [listener.url]
+        }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
         const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
           Effect.provideService(Executor.Executor, executor),
           Effect.provideService(ServerBundles.ServerBundles, { load: () => Effect.succeed(bundle) })

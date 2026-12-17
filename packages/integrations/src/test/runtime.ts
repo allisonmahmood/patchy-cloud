@@ -31,6 +31,7 @@ import { build } from "esbuild";
 import * as Local from "../../../execution/src/local.js";
 import type { PidgeonReader, PidgeonSender } from "../../../patchy/src/pidgeon.js";
 import { generate } from "../pidgeon/Generate.js";
+import { Deployment } from "@patchy/core";
 
 /**
  * Patches as the runtime runs them, for an integration's journeys: a generated client calling
@@ -222,9 +223,8 @@ export const invoker = Effect.fn("RuntimeTest.invoker")(function* (
   };
   const executor = yield* Local.make({
     companyId: binding.companyId,
-    callbackUrls: [callbackUrl],
-    environment: "test"
-  }).pipe(Effect.provide(WideEvents.layerNoop));
+    callbackUrls: [callbackUrl]
+  }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
   const invocations = yield* Invocation.make({ callbackUrl }).pipe(
     Effect.provideService(Executor.Executor, executor),
     Effect.provideService(ServerBundles.ServerBundles, { load: () => Effect.succeed(guest) })
