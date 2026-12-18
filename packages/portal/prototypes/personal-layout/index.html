@@ -1,0 +1,1491 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Personal Patchy layout · throwaway prototype</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --paper: #fffdf4;
+        --surface: #fffefa;
+        --ink: #12110f;
+        --muted: #5e5950;
+        --border: #d9d7cf;
+        --selected: #ffeec4;
+        --blue: #1263e6;
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+        color: var(--ink);
+        background: var(--paper);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background-image:
+          linear-gradient(#12110f09 1px, transparent 1px),
+          linear-gradient(90deg, #12110f09 1px, transparent 1px);
+        background-size: 24px 24px;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      button,
+      input,
+      select,
+      textarea,
+      .card {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--surface);
+      }
+      button,
+      input,
+      select {
+        min-height: 40px;
+        padding: 6px 12px;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      button[aria-current],
+      button[aria-pressed="true"] {
+        background: var(--selected);
+      }
+      button.primary {
+        color: white;
+        background: var(--blue);
+        border-color: var(--blue);
+      }
+      :focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: 2px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 30px;
+        line-height: 1.15;
+      }
+      h2 {
+        font-size: 17px;
+      }
+      header {
+        padding: 18px clamp(16px, 4vw, 48px);
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      header p,
+      .muted {
+        color: var(--muted);
+      }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      #status {
+        margin-top: 8px;
+        overflow-wrap: anywhere;
+      }
+      .frame {
+        display: grid;
+        grid-template-columns: 220px minmax(0, 1fr);
+        grid-template-areas: "nav main";
+        min-height: 75vh;
+      }
+      .frame[data-nav="right"] {
+        grid-template-columns: minmax(0, 1fr) 220px;
+        grid-template-areas: "main nav";
+      }
+      .frame[data-nav="top"] {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "nav" "main";
+        grid-template-rows: auto 1fr;
+      }
+      nav {
+        grid-area: nav;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        padding: 24px 16px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+      }
+      nav strong {
+        padding: 0 8px;
+        font-size: 19px;
+      }
+      nav button {
+        text-align: left;
+      }
+      nav #query {
+        width: 100%;
+      }
+      [data-nav="top"] nav {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      [data-nav="top"] nav #query {
+        width: min(100%, 260px);
+      }
+      main {
+        grid-area: main;
+        width: min(100%, 1000px);
+        padding: clamp(16px, 4vw, 48px);
+        margin-inline: auto;
+      }
+      #controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-block: 16px;
+        align-items: center;
+      }
+      #query {
+        min-width: 0;
+        width: min(100%, 320px);
+      }
+      #groups {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-block: 16px;
+      }
+      .card {
+        padding: 0;
+        margin-block: 12px;
+        overflow: hidden;
+      }
+      .row {
+        padding: 12px 16px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 4px 16px;
+        align-items: center;
+      }
+      .row + .row {
+        border-top: 1px solid var(--border);
+      }
+      .row a {
+        font-weight: 650;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+      }
+      .row p {
+        font-size: 13px;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      .row a,
+      .row p {
+        grid-column: 1;
+      }
+      .row span {
+        grid-area: 1 / 2 / span 2;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      dialog {
+        width: min(calc(100% - 32px), 600px);
+        padding: 24px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+        color: var(--ink);
+      }
+      dialog::backdrop {
+        background: #12110f55;
+      }
+      dialog p {
+        margin-block: 8px;
+      }
+      textarea {
+        width: 100%;
+        min-height: 230px;
+        padding: 10px;
+        font-family: ui-monospace, monospace;
+      }
+      @media (max-width: 680px) {
+        .frame,
+        .frame[data-nav="right"],
+        .frame[data-nav="top"] {
+          grid-template-areas: "nav" "main";
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: auto 1fr;
+        }
+        .frame nav {
+          flex-direction: row;
+          flex-wrap: wrap;
+          align-items: center;
+          padding: 12px;
+        }
+        nav strong {
+          width: 100%;
+        }
+        .row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .row span {
+          grid-area: auto;
+        }
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+      a {
+        color: var(--ink);
+      }
+      button,
+      summary,
+      input,
+      select {
+        min-height: 44px;
+      }
+      summary {
+        cursor: pointer;
+        padding: 8px;
+      }
+      .lab {
+        padding: 16px clamp(16px, 4vw, 48px);
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .lab p {
+        max-width: 85ch;
+      }
+      .lab details {
+        margin-top: 8px;
+      }
+      .lab pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: 13px;
+      }
+      #state {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 24px;
+        margin-block: 12px;
+      }
+      #state div {
+        min-width: 130px;
+      }
+      #state dt {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      #state dd {
+        margin: 0;
+        font-weight: 600;
+      }
+      #steps {
+        padding-left: 24px;
+      }
+      #steps li {
+        margin-block: 8px;
+      }
+      .workspace-head {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: start;
+      }
+      #nav-search,
+      #nav-settings {
+        width: 100%;
+      }
+      #search-unit {
+        display: block;
+      }
+      #search-unit input {
+        width: 100%;
+      }
+      #nav-search:empty,
+      #nav-settings:empty,
+      #main-search:empty,
+      #header-settings:empty {
+        display: none;
+      }
+      #settings-unit {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--surface);
+        min-width: 160px;
+      }
+      #settings-menu {
+        padding: 8px;
+        display: grid;
+        gap: 6px;
+      }
+      #settings-menu p {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      #destinations {
+        display: grid;
+        gap: 6px;
+      }
+      .row {
+        grid-template-columns: minmax(0, 1fr) auto;
+      }
+      .row {
+        grid-template-rows: min-content min-content 1fr;
+      }
+      .row > a,
+      .row > p,
+      .row > .owner {
+        align-self: start;
+      }
+      .row .actions {
+        grid-column: 2;
+        grid-row: 1 / span 3;
+      }
+      .row .owner {
+        grid-column: 1;
+        grid-row: auto;
+      }
+      .actions details {
+        max-width: 200px;
+      }
+      .actions button {
+        display: block;
+        width: 100%;
+        margin-block: 4px;
+        text-align: left;
+      }
+      .actions p {
+        max-width: 180px;
+      }
+      .empty {
+        padding: 16px;
+        border: 1px dashed var(--border);
+        margin-block: 12px;
+      }
+      #fallback {
+        border-left: 3px solid var(--blue);
+        padding: 12px;
+        margin-bottom: 16px;
+        background: var(--selected);
+      }
+      #recovery {
+        position: relative;
+      }
+      @media (max-width: 680px) {
+        input,
+        select {
+          font-size: 16px;
+        }
+        .row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .row .actions {
+          grid-column: 1;
+          grid-row: auto;
+        }
+        #nav-search,
+        #nav-settings {
+          width: auto;
+          flex: 1 1 180px;
+        }
+        #destinations {
+          display: flex;
+          flex-wrap: wrap;
+        }
+        main {
+          padding: 20px 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header id="recovery">
+      <p><strong>Personal Patchy · throwaway prototype · #1709</strong></p>
+      <p>
+        Can complete controls move once, keep their state, and survive a release? Fictional
+        Northstar company; actions and access checks are simulated. Only this browser saves a
+        design.
+      </p>
+      <div class="toolbar">
+        <button id="open-proposal">Open agent proposal</button>
+        <button id="export-context">Download agent context</button>
+        <button id="apply" class="primary" disabled>Apply reviewed revision</button>
+        <button id="discard" disabled>Discard preview</button>
+        <button id="reset">Restore standard Patchy</button>
+      </div>
+      <p id="status" role="status"></p>
+    </header>
+    <section class="lab" aria-label="Prototype controls and state">
+      <div class="toolbar">
+        <label
+          >Simulated release
+          <select id="release">
+            <option value="1">Release 1</option>
+            <option value="2">Release 2</option>
+          </select></label
+        >
+        <label
+          >Fixture viewer
+          <select id="viewer">
+            <option value="alex">Alex (owner)</option>
+            <option value="maya">Maya (colleague)</option>
+          </select></label
+        >
+        <button id="download-design">Download saved design</button>
+      </div>
+      <dl id="state"></dl>
+      <details id="walkthrough">
+        <summary>Guided walkthroughs · move, review, release and recover</summary>
+        <div class="toolbar" id="scenarios" role="group" aria-label="Walkthroughs">
+          <button data-scenario="move" aria-pressed="true">Move and review</button>
+          <button data-scenario="release" aria-pressed="false">Release changes</button>
+          <button data-scenario="recovery" aria-pressed="false">Invalid and recovery</button>
+        </div>
+        <p id="scenario-note" class="muted"></p>
+        <button id="start-scenario">Start walkthrough (clears this fixture’s saved design)</button>
+        <ol id="steps"></ol>
+      </details>
+      <details>
+        <summary>Saved, preview and effective design</summary>
+        <pre id="design-state"></pre>
+      </details>
+      <details>
+        <summary>Current component contract and release changes (for agents)</summary>
+        <pre id="contract-state"></pre>
+      </details>
+    </section>
+    <div class="frame" id="frame">
+      <nav id="nav" aria-label="Patchy" data-unit="navigation">
+        <strong>Patchy · Northstar</strong>
+        <div id="nav-search"></div>
+        <div id="destinations"></div>
+        <div id="nav-settings"></div>
+      </nav>
+      <main id="main">
+        <p id="fallback" role="status" hidden></p>
+        <div class="workspace-head">
+          <h1 id="heading" tabindex="-1">All patches</h1>
+          <div id="header-settings"></div>
+        </div>
+        <div id="main-search"></div>
+        <section id="catalog" aria-label="Patch catalog">
+          <div id="controls">
+            <div id="catalog-tabs" class="toolbar" role="group" aria-label="Catalog kind"></div>
+            <label id="kind-label"
+              >Kind
+              <select id="kind">
+                <option value="">All kinds</option>
+                <option>Tool</option>
+                <option>Page</option>
+              </select></label
+            >
+          </div>
+          <div id="groups" role="group" aria-label="Patch groups"></div>
+          <p id="count" class="muted" aria-live="polite"></p>
+          <div id="rows" data-unit="catalog"></div>
+        </section>
+        <p id="place-note" class="muted" hidden>
+          This destination is simulated. Choose All patches to return to the working catalog.
+        </p>
+      </main>
+    </div>
+    <template id="search-template"
+      ><label id="search-unit" data-unit="search"
+        >Search patches or owners<input
+          id="query"
+          type="search"
+          placeholder="Try Maya or invoice" /></label
+    ></template>
+    <template id="settings-template"
+      ><details id="settings-unit" data-unit="settings">
+        <summary id="settings-trigger">Settings</summary>
+        <div id="settings-menu">
+          <button id="people">People</button><button id="integrations">Integrations</button
+          ><button id="preferences">Preferences</button>
+          <p>Fixture menu. These destinations are simulated.</p>
+        </div>
+      </details></template
+    >
+    <dialog id="proposal-dialog" aria-labelledby="proposal-title">
+      <h2 id="proposal-title">Open agent proposal</h2>
+      <p>
+        Choose the file your agent prepared. Opening it previews a separate revision; it does not
+        save your workspace.
+      </p>
+      <label
+        >Proposal file <input id="proposal-file" type="file" accept=".json,application/json"
+      /></label>
+      <details>
+        <summary>Paste proposal JSON instead</summary>
+        <label for="proposal-text">Proposal JSON</label
+        ><textarea id="proposal-text" spellcheck="false"></textarea>
+      </details>
+      <p id="proposal-error" role="alert"></p>
+      <div class="toolbar">
+        <button id="preview-proposal" class="primary">Preview proposal</button
+        ><button id="cancel-proposal">Cancel</button>
+      </div>
+    </dialog>
+    <dialog id="patch-dialog" aria-labelledby="patch-title">
+      <h2 id="patch-title"></h2>
+      <p id="patch-description"></p>
+      <p id="patch-owner" class="muted"></p>
+      <p>Fictional patch opened locally. No hosted patch or live product operation is called.</p>
+      <button id="close-patch">Back to catalog</button>
+    </dialog>
+    <script id="composition-model">
+      // Pure prototype model. Layout owns placement, maintained units own capabilities.
+      const clone = (value) => JSON.parse(JSON.stringify(value));
+      const catalog = [
+        {
+          id: "invoice-follow-up",
+          title: "Invoice follow-up",
+          description: "Invoices that need a reply",
+          owner: "Alex",
+          ownerId: "alex",
+          kind: "Tool"
+        },
+        {
+          id: "renewal-calendar",
+          title: "Renewal calendar",
+          description: "Upcoming customer renewals",
+          owner: "Maya Chen",
+          ownerId: "maya",
+          kind: "Tool"
+        },
+        {
+          id: "incident-review",
+          title: "Incident review",
+          description: "Review recent incidents",
+          owner: "Alex",
+          ownerId: "alex",
+          kind: "Tool"
+        },
+        {
+          id: "field-notes",
+          title: "Field notes",
+          description: "Notes from customer visits",
+          owner: "Maya Chen",
+          ownerId: "maya",
+          kind: "Page"
+        },
+        {
+          id: "team-handbook",
+          title: "Team handbook",
+          description: "How Northstar works",
+          owner: "Jordan Lee",
+          ownerId: "jordan",
+          kind: "Page"
+        },
+        {
+          id: "launch-checklist",
+          title: "Launch checklist",
+          description: "Prepare the next launch",
+          owner: "Jordan Lee",
+          ownerId: "jordan",
+          kind: "Page"
+        }
+      ];
+      const standard = {
+        navigation: "left",
+        search: "navigation",
+        catalog: "tabs",
+        settings: { placement: "navigation", menu: "standard" },
+        groups: []
+      };
+      const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+      function keys(value, allowed, required = allowed) {
+        if (
+          !record(value) ||
+          Object.keys(value).some((key) => !allowed.includes(key)) ||
+          required.some((key) => !Object.hasOwn(value, key))
+        )
+          throw Error(
+            "Missing or unknown fields. Read the current contract; each unit has one placement."
+          );
+      }
+      function validateDesign(design) {
+        keys(design, ["navigation", "search", "catalog", "settings", "groups"]);
+        for (const [key, values] of Object.entries({
+          navigation: ["left", "right", "top"],
+          search: ["navigation", "main"],
+          catalog: ["tabs", "combined"]
+        })) {
+          if (!values.includes(design[key]))
+            throw Error("Unsupported " + key + " placement or mode. Use one supported value.");
+        }
+        keys(design.settings, ["placement", "menu"]);
+        if (
+          !["navigation", "header"].includes(design.settings.placement) ||
+          !["standard", "legacy"].includes(design.settings.menu)
+        )
+          throw Error("Unsupported Settings configuration.");
+        if (!Array.isArray(design.groups)) throw Error("Groups must be a list.");
+        const names = new Set(["all"]);
+        for (const group of design.groups) {
+          keys(group, ["name", "patchIds", "rule"], ["name"]);
+          if (
+            typeof group.name !== "string" ||
+            !group.name.trim() ||
+            group.name.length > 60 ||
+            names.has(group.name.trim().toLowerCase())
+          )
+            throw Error("Groups need unique names of 1–60 characters; All is reserved.");
+          names.add(group.name.trim().toLowerCase());
+          if (Object.hasOwn(group, "patchIds") === Object.hasOwn(group, "rule"))
+            throw Error("Use selected patchIds or a rule for each group.");
+          if (
+            Object.hasOwn(group, "patchIds") &&
+            (!Array.isArray(group.patchIds) ||
+              new Set(group.patchIds).size !== group.patchIds.length ||
+              group.patchIds.some((id) => !catalog.some((patch) => patch.id === id)))
+          )
+            throw Error("Use unique fixture patch IDs.");
+          if (Object.hasOwn(group, "rule")) {
+            keys(group.rule, ["kind", "owner"], []);
+            if (
+              !Object.keys(group.rule).length ||
+              Object.entries(group.rule).some(
+                ([key, value]) => !catalog.some((patch) => patch[key] === value)
+              )
+            )
+              throw Error("Rules match a catalog owner, kind, or both.");
+          }
+        }
+        return clone(design);
+      }
+      function effectiveDesign(saved, release) {
+        try {
+          const design = validateDesign(saved);
+          if (release === 2 && design.settings.menu === "legacy") {
+            design.settings = clone(standard.settings);
+            return {
+              design,
+              fallback:
+                "Settings uses its standard location and menu: Release 2 removed legacy menus. Your navigation, search, catalog and groups are preserved. Ask your agent to adapt Settings."
+            };
+          }
+          return { design, fallback: "" };
+        } catch {
+          return {
+            design: clone(standard),
+            fallback:
+              "The saved design is unreadable. Standard Patchy is available; restore it above or give your agent the current context."
+          };
+        }
+      }
+      function contract(release) {
+        return {
+          version: release,
+          units: {
+            navigation: {
+              placement: ["left", "right", "top"],
+              contains: ["search (optional)", "settings (optional)", "maintained destinations"]
+            },
+            search: {
+              placement: ["navigation", "main"],
+              contains: ["label", "input", "query state"]
+            },
+            catalog: {
+              mode: ["tabs", "combined"],
+              contains: ["Tools", "Pages", "maintained row actions"],
+              order:
+                "Tools then Pages; title A–Z within each; one query and group filter across both"
+            },
+            settings: {
+              placement: ["navigation", "header"],
+              menu: release === 1 ? ["standard", "legacy"] : ["standard"],
+              contains: ["trigger", "menu", "open state", "focus behavior"]
+            }
+          },
+          containment:
+            "Only navigation may contain movable search or settings. Main holds catalog; main/header holds detached Settings. Scalar placements forbid duplicates and cycles. Recovery is outside the design.",
+          groups:
+            "Preserve existing groups unless requested. Each has name and patchIds OR rule matching owner/kind. All remains available.",
+          proposal: {
+            id: "nonempty string",
+            revision: "positive integer",
+            contractVersion: release,
+            baseRevision: "current saved revision",
+            design: standard
+          },
+          changes:
+            release === 1
+              ? ["Initial contract. Legacy Settings menu supported."]
+              : [
+                  "People action now reads People & teams and opens an updated simulation.",
+                  "Catalog row actions gain Copy patch link for every accessible fixture patch.",
+                  "Navigation gains What’s new.",
+                  "Breaking: legacy Settings menus removed. Only Settings falls back to standard; read context and propose menu: standard."
+                ],
+          apply:
+            "Apply exactly the reviewed snapshot only if its contractVersion and baseRevision still match. Release switches never apply a proposal."
+        };
+      }
+      function validateProposal(proposal, release, savedRevision) {
+        keys(proposal, ["id", "revision", "contractVersion", "baseRevision", "design"]);
+        if (
+          typeof proposal.id !== "string" ||
+          !proposal.id.trim() ||
+          !Number.isSafeInteger(proposal.revision) ||
+          proposal.revision < 1
+        )
+          throw Error("Proposal needs an ID and positive revision.");
+        if (proposal.contractVersion !== release)
+          throw Error(
+            "Contract changed. Download current agent context, adapt the proposal and preview a new revision. Apply refused."
+          );
+        if (proposal.baseRevision !== savedRevision)
+          throw Error(
+            "Saved design changed. Read current context and propose again. Apply refused."
+          );
+        const design = validateDesign(proposal.design);
+        if (effectiveDesign(design, release).fallback)
+          throw Error(
+            "Legacy Settings is incompatible. Read Release 2 changes and use menu: standard."
+          );
+        return { ...clone(proposal), design };
+      }
+      function results(design, groupName, query, kind) {
+        const group = design.groups.find((group) => group.name === groupName);
+        const text = query.trim().toLowerCase();
+        return catalog
+          .filter(
+            (patch) =>
+              (!group ||
+                (group.patchIds
+                  ? group.patchIds.includes(patch.id)
+                  : Object.entries(group.rule).every(([key, value]) => patch[key] === value))) &&
+              [patch.title, patch.description, patch.owner].some((value) =>
+                value.toLowerCase().includes(text)
+              ) &&
+              (!kind || patch.kind === kind)
+          )
+          .sort((a, b) => a.title.localeCompare(b.title));
+      }
+    </script>
+    <script>
+      const byId = (id) => document.getElementById(id);
+      const storagePrefix = "patchy-personal-layout-1709-prototype:northstar:";
+      let release = 1,
+        viewer = "alex",
+        saved = { revision: 0, design: clone(standard) },
+        draft = null;
+      let groupName = "All",
+        place = "All patches",
+        scenario = "move",
+        proposalRevision = 0,
+        dialogOrigin = null;
+      const pins = new Map(); // Fixture interactions are memory-only, independent of placement.
+      byId("nav-search").append(byId("search-template").content.cloneNode(true));
+      byId("nav-settings").append(byId("settings-template").content.cloneNode(true));
+      function announce(message) {
+        byId("status").textContent = message;
+      }
+      function node(tag, text, attrs = {}) {
+        const element = document.createElement(tag);
+        if (text !== undefined) element.textContent = text;
+        for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+        return element;
+      }
+      function button(label, action, id) {
+        const element = node("button", label, id ? { id } : {});
+        element.onclick = action;
+        return element;
+      }
+      function load() {
+        draft = null;
+        saved = { revision: 0, design: clone(standard) };
+        try {
+          const raw = localStorage.getItem(storagePrefix + viewer);
+          if (raw !== null) {
+            const data = JSON.parse(raw);
+            if (
+              !record(data) ||
+              !Number.isSafeInteger(data.revision) ||
+              data.revision < 0 ||
+              !Object.hasOwn(data, "design")
+            )
+              throw Error("Unreadable saved envelope");
+            saved = data;
+          }
+        } catch {
+          saved.design = null; // Keep recovery reachable even with corrupt JSON or unavailable storage.
+        }
+      }
+      function save(next) {
+        localStorage.setItem(storagePrefix + viewer, JSON.stringify(next));
+        saved = clone(next);
+      }
+      function showPatch(patch, origin) {
+        dialogOrigin = origin;
+        byId("patch-title").textContent = patch.title;
+        byId("patch-description").textContent = patch.description;
+        byId("patch-owner").textContent = patch.kind + " · " + patch.owner;
+        byId("patch-dialog").showModal();
+      }
+      function closeDialog(id) {
+        byId(id).close();
+      }
+      for (const id of ["patch-dialog", "proposal-dialog"])
+        byId(id).addEventListener("close", () => {
+          if (dialogOrigin?.isConnected) dialogOrigin.focus();
+          else byId("heading").focus();
+        });
+      function renderRows(design) {
+        const focusId = document.activeElement?.id;
+        const openMenus = new Set(
+          Array.from(byId("rows").querySelectorAll("details[open]")).map((item) => item.id)
+        );
+        const patches = results(design, groupName, byId("query").value, byId("kind").value);
+        const content = [];
+        const kinds =
+          design.catalog === "combined" ? ["Tool", "Page"] : [byId("kind").value || "All"];
+        for (const kind of kinds) {
+          const section = node("section", undefined, {
+            "aria-label": kind === "All" ? "All patches" : kind + "s"
+          });
+          const rows = kind === "All" ? patches : patches.filter((patch) => patch.kind === kind);
+          if (design.catalog === "combined")
+            section.append(node("h2", kind + "s · " + rows.length));
+          const card = node("div", undefined, { class: "card" });
+          for (const patch of rows) {
+            const row = node("div", undefined, { class: "row", "data-patch": patch.id });
+            const title = node("a", patch.title, { href: "#" + patch.id, id: "open-" + patch.id });
+            title.onclick = (event) => {
+              event.preventDefault();
+              showPatch(patch, title);
+            };
+            row.append(
+              title,
+              node("p", patch.description),
+              node("span", patch.owner + " · " + patch.kind, { class: "owner" })
+            );
+            const actions = node("div", undefined, { class: "actions" });
+            const menu = node("details", undefined, { id: "actions-" + patch.id });
+            menu.open = openMenus.has(menu.id);
+            menu.append(node("summary", "Actions", { "aria-label": "Actions for " + patch.title }));
+            const pinKey = viewer + ":" + patch.id;
+            menu.append(
+              button(
+                pins.has(pinKey) ? "Unpin" : "Pin",
+                () => {
+                  if (pins.has(pinKey)) pins.delete(pinKey);
+                  else pins.set(pinKey, true);
+                  renderRows(design);
+                  announce("Fixture pin updated for " + patch.title + ".");
+                },
+                "pin-" + patch.id
+              )
+            );
+            if (patch.ownerId === viewer) {
+              for (const action of ["Share", "Manage"])
+                menu.append(
+                  button(
+                    action,
+                    () =>
+                      announce(
+                        action +
+                          " simulation for " +
+                          patch.title +
+                          ": available to its fixture owner; no live change."
+                      ),
+                    action.toLowerCase() + "-" + patch.id
+                  )
+                );
+            } else
+              menu.append(
+                node(
+                  "p",
+                  "Sharing and management belong to " +
+                    patch.owner +
+                    ". Read-only for this fixture viewer."
+                )
+              );
+            if (release === 2)
+              menu.append(
+                button(
+                  "Copy patch link",
+                  async () => {
+                    const link = "https://northstar.example/patches/" + patch.id;
+                    try {
+                      await navigator.clipboard.writeText(link);
+                      announce("Copied fictional link: " + link);
+                    } catch {
+                      announce("Fictional link (clipboard unavailable): " + link);
+                    }
+                  },
+                  "copy-" + patch.id
+                )
+              );
+            actions.append(menu);
+            row.append(actions);
+            card.append(row);
+          }
+          section.append(
+            rows.length
+              ? card
+              : node(
+                  "p",
+                  "No " +
+                    (kind === "All" ? "patches" : kind.toLowerCase() + "s") +
+                    " match this search and group. Clear search or choose All.",
+                  { class: "empty" }
+                )
+          );
+          content.push(section);
+        }
+        byId("rows").replaceChildren(...content);
+        byId("count").textContent =
+          patches.length + " patches · " + groupName + " · title A–Z within each section";
+        if (focusId && byId(focusId)) byId(focusId).focus({ preventScroll: true });
+      }
+      function updateState(effective) {
+        const pairs = {
+          Viewer: viewer === "alex" ? "Alex · Northstar" : "Maya · Northstar",
+          Release: release,
+          "Saved revision": saved.revision,
+          Preview: draft ? draft.id + " / r" + draft.revision : "None",
+          Navigation: effective.design.navigation,
+          Search: effective.design.search,
+          Settings:
+            effective.design.settings.placement +
+            (byId("settings-unit").open ? " · open" : " · closed"),
+          Catalog: effective.design.catalog,
+          Recovery: effective.fallback ? "Standard fallback active" : "Available above"
+        };
+        byId("state").replaceChildren(
+          ...Object.entries(pairs).map(([label, value]) => {
+            const item = node("div");
+            item.append(node("dt", label), node("dd", String(value)));
+            return item;
+          })
+        );
+        byId("design-state").textContent = JSON.stringify(
+          {
+            saved,
+            preview: draft,
+            effective: effective.design,
+            query: byId("query").value,
+            group: groupName,
+            kind: byId("kind").value,
+            destination: place
+          },
+          null,
+          2
+        );
+        byId("contract-state").textContent = JSON.stringify(contract(release), null, 2);
+      }
+      // Reparent actual units, never clone a control for an alternative position.
+      function move(unit, parent, first = false) {
+        if (unit.parentElement !== parent || (first && parent.firstElementChild !== unit)) {
+          if (first) parent.prepend(unit);
+          else parent.append(unit);
+        }
+      }
+      function render(message) {
+        const active = document.activeElement;
+        const activeId = active?.id;
+        const effective = effectiveDesign(draft ? draft.design : saved.design, release);
+        const design = effective.design;
+        byId("frame").dataset.nav = design.navigation;
+        const phone = matchMedia("(max-width: 680px)").matches;
+        move(byId("nav"), byId("frame"), design.navigation !== "right" || phone);
+        // When navigation moves right it must follow main in both visual and DOM order.
+        if (
+          design.navigation === "right" &&
+          !phone &&
+          byId("frame").lastElementChild !== byId("nav")
+        )
+          byId("frame").append(byId("nav"));
+        move(byId("search-unit"), byId(design.search === "main" ? "main-search" : "nav-search"));
+        move(
+          byId("settings-unit"),
+          byId(design.settings.placement === "header" ? "header-settings" : "nav-settings")
+        );
+        byId("people").textContent = release === 2 ? "People & teams" : "People";
+        byId("fallback").hidden = !effective.fallback;
+        byId("fallback").textContent = effective.fallback;
+        const destinations = [
+          "Home",
+          "All patches",
+          "Your agents",
+          ...(release === 2 ? ["What’s new"] : [])
+        ];
+        if (!destinations.includes(place)) place = "All patches";
+        byId("destinations").replaceChildren(
+          ...destinations.map((name, index) => {
+            const item = button(
+              name,
+              () => {
+                place = name;
+                render();
+                byId("heading").focus();
+              },
+              "destination-" + index
+            );
+            if (place === name) item.setAttribute("aria-current", "page");
+            return item;
+          })
+        );
+        byId("heading").textContent = place;
+        byId("catalog").hidden = place !== "All patches";
+        byId("place-note").hidden = place === "All patches";
+        if (!design.groups.some((group) => group.name === groupName)) groupName = "All";
+        byId("groups").replaceChildren(
+          ...["All", ...design.groups.map((group) => group.name)].map((name, index) => {
+            const item = button(
+              name,
+              () => {
+                groupName = name;
+                render();
+              },
+              "group-" + index
+            );
+            item.setAttribute("aria-pressed", String(name === groupName));
+            return item;
+          })
+        );
+        byId("catalog-tabs").hidden = design.catalog !== "tabs";
+        byId("kind-label").hidden = design.catalog === "tabs";
+        byId("catalog-tabs").replaceChildren(
+          ...[
+            ["", "All kinds"],
+            ["Tool", "Tools"],
+            ["Page", "Pages"]
+          ].map(([kind, label], index) => {
+            const item = button(
+              label,
+              () => {
+                byId("kind").value = kind;
+                render();
+              },
+              "kind-tab-" + index
+            );
+            item.setAttribute("aria-pressed", String(byId("kind").value === kind));
+            return item;
+          })
+        );
+        byId("apply").disabled = !draft;
+        byId("apply").textContent = draft
+          ? "Apply " + draft.id + " r" + draft.revision
+          : "Apply reviewed revision";
+        byId("discard").disabled = !draft;
+        renderRows(design);
+        // appendChild can drop browser focus. Reattach it to the same control/identity.
+        const target = active?.isConnected ? active : activeId ? byId(activeId) : null;
+        if (target && !target.disabled && !target.closest("[hidden]"))
+          target.focus({ preventScroll: true });
+        else if (active && active !== document.body) byId("heading").focus({ preventScroll: true });
+        updateState(effective);
+        if (message) announce(message);
+      }
+      function preview(proposal) {
+        draft = validateProposal(proposal, release, saved.revision); // Snapshot detached from editable file/text.
+        place = "All patches";
+        render(
+          "Previewing " +
+            draft.id +
+            " r" +
+            draft.revision +
+            ". Saved revision " +
+            saved.revision +
+            " is unchanged."
+        );
+      }
+      function propose(change, id = "layout") {
+        const design = clone(draft ? draft.design : effectiveDesign(saved.design, release).design);
+        change(design);
+        preview({
+          id,
+          revision: ++proposalRevision,
+          contractVersion: release,
+          baseRevision: saved.revision,
+          design
+        });
+      }
+      function apply() {
+        try {
+          const reviewed = validateProposal(draft, release, saved.revision);
+          save({ revision: saved.revision + 1, design: reviewed.design });
+          draft = null;
+          render("Applied the exact reviewed revision. Reopen this file to see your saved layout.");
+        } catch (error) {
+          announce(error.message);
+        }
+      }
+      function restore() {
+        try {
+          // Increment revision so an old proposal cannot overwrite a reset.
+          save({ revision: saved.revision + 1, design: clone(standard) });
+          draft = null;
+          groupName = "All";
+          place = "All patches";
+          byId("query").value = "";
+          byId("kind").value = "";
+          render("Standard Patchy restored for this fixture viewer.");
+        } catch {
+          announce(
+            "Browser storage is unavailable. Standard Patchy is shown for this session; reopening may use the old saved design."
+          );
+          saved.design = clone(standard);
+          draft = null;
+          render();
+        }
+      }
+      function changeRelease(value) {
+        release = value;
+        byId("release").value = String(value);
+        try {
+          localStorage.setItem(storagePrefix + "release", String(value));
+        } catch {
+          /* In-memory release remains usable. */
+        }
+        render(
+          "Simulated Release " +
+            release +
+            ". Saved design unchanged; review any fallback. Existing proposals are never applied automatically."
+        );
+      }
+      function download(name, value) {
+        const url = URL.createObjectURL(
+          new Blob([JSON.stringify(value, null, 2)], { type: "application/json" })
+        );
+        const link = node("a", "Download", { href: url, download: name });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      function context() {
+        return {
+          prototype: true,
+          company: "Northstar",
+          viewer,
+          saved,
+          effective: effectiveDesign(saved.design, release),
+          contract: contract(release),
+          catalog,
+          access:
+            "All fixture patches can open and pin. Only ownerId === viewer can share/manage. Simulated only."
+        };
+      }
+      const walkthroughs = {
+        move: {
+          note: "Start from standard. Each button makes a proposal; explore the workspace before applying. Existing groups are preserved by unrelated proposals.",
+          steps: [
+            [
+              "Preview navigation right + search above catalog",
+              () =>
+                propose((d) => {
+                  d.navigation = "right";
+                  d.search = "main";
+                })
+            ],
+            [
+              "Revise: combine Tools and Pages",
+              () =>
+                propose((d) => {
+                  d.catalog = "combined";
+                })
+            ],
+            [
+              "Open Settings, then preview moving it to the header",
+              () => {
+                byId("settings-unit").open = true;
+                byId("people").focus();
+                propose((d) => {
+                  d.settings.placement = "header";
+                });
+              }
+            ],
+            [
+              "Discard this preview",
+              () => {
+                draft = null;
+                render("Preview discarded. Saved design unchanged.");
+              }
+            ],
+            [
+              "Preview combined layout with existing example groups",
+              () =>
+                propose((d) => {
+                  d.navigation = "right";
+                  d.search = "main";
+                  d.catalog = "combined";
+                  d.settings.placement = "header";
+                  d.groups = [
+                    { name: "Daily work", patchIds: ["invoice-follow-up", "renewal-calendar"] },
+                    { name: "My tools", rule: { owner: "Alex", kind: "Tool" } }
+                  ];
+                })
+            ],
+            ["Apply reviewed revision", apply],
+            [
+              "Reopen saved design (also try a browser reload)",
+              () => {
+                load();
+                render("Reopened this viewer’s browser-local saved design.");
+              }
+            ],
+            ["Restore standard Patchy", restore]
+          ]
+        },
+        release: {
+          note: "Start on Release 1. Apply the legacy Settings example, open its menu, then switch release. Compare updated controls, new actions, and the Settings fallback. An outdated preview must be refused.",
+          steps: [
+            [
+              "Preview compatible custom layout",
+              () =>
+                propose((d) => {
+                  d.navigation = "right";
+                  d.search = "main";
+                  d.catalog = "combined";
+                  d.settings = { placement: "header", menu: "standard" };
+                }, "compatible")
+            ],
+            ["Apply compatible layout", apply],
+            [
+              "Switch to Release 2: inspect updated Settings, new row action and destination",
+              () => changeRelease(2)
+            ],
+            ["Return to Release 1 for the incompatibility case", () => changeRelease(1)],
+            [
+              "Preview Release 1 custom layout with legacy Settings",
+              () =>
+                propose((d) => {
+                  d.navigation = "right";
+                  d.search = "main";
+                  d.catalog = "combined";
+                  d.settings = { placement: "header", menu: "legacy" };
+                }, "release-demo")
+            ],
+            ["Apply the custom layout", apply],
+            [
+              "Prepare a second Release 1 proposal; leave it in preview",
+              () =>
+                propose((d) => {
+                  d.navigation = "top";
+                }, "outdated")
+            ],
+            ["Switch to Release 2", () => changeRelease(2)],
+            ["Try applying the outdated proposal (must refuse)", apply],
+            [
+              "Discard outdated preview to inspect saved layout fallback",
+              () => {
+                draft = null;
+                render("Saved design shown with Settings fallback; compatible choices survive.");
+              }
+            ],
+            [
+              "Download changed contract and saved design for your agent",
+              () => download("agent-context-release-2.json", context())
+            ],
+            [
+              "Preview an example agent adaptation under Release 2",
+              () =>
+                propose((d) => {
+                  d.settings = { placement: "header", menu: "standard" };
+                }, "adapted")
+            ],
+            ["Apply the reviewed adaptation", apply]
+          ]
+        },
+        recovery: {
+          note: "Start from standard. Invalid proposals leave the workspace unchanged. Corrupt storage and broken saved designs use standard fallback with recovery outside navigation.",
+          steps: [
+            [
+              "Try conflicting Settings placements (must reject)",
+              () => {
+                try {
+                  propose((d) => {
+                    d.settings.placement = ["navigation", "header"];
+                  });
+                } catch (error) {
+                  announce("Rejected: " + error.message);
+                }
+              }
+            ],
+            [
+              "Simulate an unreadable saved design",
+              () => {
+                try {
+                  save({ revision: saved.revision + 1, design: { broken: true } });
+                  draft = null;
+                  render("Unreadable design injected into this browser fixture.");
+                } catch {
+                  announce("Browser storage unavailable.");
+                }
+              }
+            ],
+            [
+              "Reopen with fallback",
+              () => {
+                load();
+                render("Reopened; standard fallback keeps the catalog and recovery usable.");
+              }
+            ],
+            ["Restore standard Patchy", restore]
+          ]
+        }
+      };
+      function showScenario() {
+        byId("scenario-note").textContent = walkthroughs[scenario].note;
+        for (const item of byId("scenarios").children)
+          item.setAttribute("aria-pressed", String(item.dataset.scenario === scenario));
+        byId("steps").replaceChildren(
+          ...walkthroughs[scenario].steps.map(([label, action]) => {
+            const item = node("li");
+            item.append(button(label, action));
+            return item;
+          })
+        );
+      }
+      byId("scenarios").onclick = (event) => {
+        if (event.target.dataset.scenario) {
+          scenario = event.target.dataset.scenario;
+          showScenario();
+        }
+      };
+      byId("start-scenario").onclick = () => {
+        restore();
+        changeRelease(1);
+        byId("settings-unit").open = false;
+        proposalRevision = 0;
+        render(
+          "Walkthrough started from standard for this fixture viewer. Follow the steps in order."
+        );
+      };
+      byId("open-proposal").onclick = () => {
+        dialogOrigin = byId("open-proposal");
+        byId("proposal-error").textContent = "";
+        byId("proposal-dialog").showModal();
+      };
+      byId("proposal-file").onchange = async (event) => {
+        const file = event.target.files[0];
+        if (!file) return;
+        try {
+          byId("proposal-text").value = await file.text();
+          byId("proposal-error").textContent = "File loaded. Choose Preview proposal.";
+        } catch {
+          byId("proposal-error").textContent = "Could not read the proposal file.";
+        }
+      };
+      byId("preview-proposal").onclick = () => {
+        try {
+          preview(JSON.parse(byId("proposal-text").value));
+          closeDialog("proposal-dialog");
+        } catch (error) {
+          byId("proposal-error").textContent = error.message;
+        }
+      };
+      byId("cancel-proposal").onclick = () => closeDialog("proposal-dialog");
+      byId("close-patch").onclick = () => closeDialog("patch-dialog");
+      byId("export-context").onclick = () => download("agent-context.json", context());
+      byId("download-design").onclick = () => download("saved-design.json", saved);
+      byId("apply").onclick = apply;
+      byId("discard").onclick = () => {
+        draft = null;
+        render("Preview discarded. Saved design unchanged.");
+      };
+      byId("reset").onclick = restore;
+      byId("release").onchange = (event) => changeRelease(Number(event.target.value));
+      byId("viewer").onchange = (event) => {
+        viewer = event.target.value;
+        groupName = "All";
+        place = "All patches";
+        byId("query").value = "";
+        byId("settings-unit").open = false;
+        load();
+        render(
+          "Switched fixture viewer. Separate browser keys simulate personal designs, not authorization."
+        );
+      };
+      byId("query").oninput = () => {
+        place = "All patches";
+        render();
+      };
+      byId("kind").onchange = () => render();
+      byId("settings-unit").addEventListener("toggle", () =>
+        updateState(effectiveDesign(draft ? draft.design : saved.design, release))
+      );
+      // Arrow keys provide a route into disclosures even when macOS Tab skips buttons.
+      function disclosureKeys(event, disclosure) {
+        if (!disclosure) return;
+        const trigger = disclosure.querySelector("summary");
+        const items = Array.from(disclosure.querySelectorAll("button"));
+        if (event.key === "Escape") {
+          event.preventDefault();
+          disclosure.open = false;
+          trigger.focus();
+        } else if (event.target === trigger && ["Enter", " "].includes(event.key)) {
+          event.preventDefault();
+          disclosure.open = !disclosure.open;
+        } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+          event.preventDefault();
+          disclosure.open = true;
+          const current = items.indexOf(event.target);
+          const index =
+            event.key === "Home"
+              ? 0
+              : event.key === "End"
+                ? items.length - 1
+                : event.key === "ArrowDown"
+                  ? (current + 1) % items.length
+                  : current <= 0
+                    ? items.length - 1
+                    : current - 1;
+          items[index]?.focus();
+        }
+      }
+      byId("settings-unit").addEventListener("keydown", (event) =>
+        disclosureKeys(event, byId("settings-unit"))
+      );
+      byId("settings-menu").onclick = (event) => {
+        if (event.target.tagName === "BUTTON") {
+          announce(
+            event.target.textContent +
+              " simulation · " +
+              (release === 2 && event.target.id === "people"
+                ? "Release 2 includes team management. "
+                : "") +
+              "No live change."
+          );
+          byId("settings-unit").open = false;
+          byId("settings-trigger").focus();
+        }
+      };
+      byId("rows").addEventListener("keydown", (event) =>
+        disclosureKeys(event, event.target.closest("details"))
+      );
+      matchMedia("(max-width: 680px)").addEventListener("change", () => render());
+      try {
+        release = localStorage.getItem(storagePrefix + "release") === "2" ? 2 : 1;
+      } catch {
+        /* Recovery remains usable without storage. */
+      }
+      byId("release").value = String(release);
+      load();
+      showScenario();
+      render("Browser-local prototype loaded. Choose a walkthrough or open an agent proposal.");
+    </script>
+  </body>
+</html>
