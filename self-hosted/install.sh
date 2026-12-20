@@ -4,8 +4,10 @@ set -eu
 umask 077
 fail() { echo "$*" >&2; exit 1; }
 [ -f compose.yaml ] || fail "Run sh install.sh in the folder containing compose.yaml."
-[ ! -e .env ] && [ ! -L .env ] || fail ".env already exists. Keep it and use docker compose up -d to start this instance."
-case "${1-}" in ''|--prepare) ;; *) fail "Usage: sh install.sh" ;; esac
+[ ! -e .env ] && [ ! -L .env ] || fail ".env already exists. Keep it and use docker compose up -d --pull never to start this instance."
+case "${1-}" in ''|--prepare) ;; *) fail "Usage: sh install.sh [--prepare]" ;; esac
+echo "Patchy self-hosted public beta. Use test data and keep backups." >&2
+echo "Official images enable daily usage reports and feedback. To opt out, set PATCHY_TELEMETRY=off and PATCHY_FEEDBACK=off in .env.instance." >&2
 
 # Neither a checkout's Compose settings nor exported database credentials belong to this install.
 unset COMPOSE_FILE COMPOSE_ENV_FILES POSTGRES_PASSWORD PATCHY_DB_PASSWORD PATCHY_PUBLIC_BASE_URL PATCHY_BIND_ADDRESS

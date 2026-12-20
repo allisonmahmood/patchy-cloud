@@ -136,7 +136,7 @@ export const body = ({ release, image, releases }) => {
     data === null
       ? ""
       : `\n<!-- patchy-whats-new:1 ${Buffer.from(JSON.stringify(data)).toString("base64")} -->\n`;
-  let written = `The self-hosted image of Patchy ${release} is \`${escaped(image)}\`. To update an instance to it, run \`sh update.sh\` beside its \`compose.yaml\`.\n\n`;
+  let written = `**Self-hosted public beta.** [Install Patchy ${release}](https://github.com/allisonmahmood/patchy-cloud/blob/v${release}/docs/SELF_HOSTING.md) with \`${escaped(image)}\`. To update an existing instance, run \`sh update.sh\` beside its \`compose.yaml\`.\n\n`;
   if (own.length === 0) written += "This release has no changes to tell.\n";
   const more = "See What’s new in Patchy after updating for the remaining changes.\n";
   let remaining = GITHUB_LIMIT - Buffer.byteLength(written + marker);

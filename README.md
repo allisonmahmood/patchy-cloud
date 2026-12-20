@@ -6,6 +6,13 @@ People at a company build **patches** — anything from a single page to a full 
 
 A patch runs at one of two built tiers: tier 1 runs in the viewer's browser and reaches only its own patch, and tier 2 adds request-scoped server handlers. Patches use their own tables and files; tier 2 handlers also reach company connections, other patches' shared data and the member directory through Patchy, never through credentials of their own. Postgres, PostHog, Pidgeon and Attio are the integrations so far. [docs/product.md](docs/product.md) records the built contracts and pending work.
 
+## Self-hosted public beta
+
+[Run Patchy for one company](docs/SELF_HOSTING.md) on a Linux x64 machine with Docker.
+The instance serves the portal, CLI, SDK and MCP. You supply your own integration
+credentials. Start with test data and keep backups. The guide covers installation,
+outbound reporting and recovery.
+
 ## Where it is today
 
 Patchy Cloud is live at [cloud.patchyhq.com](https://cloud.patchyhq.com). Companies join from the [waitlist](https://accounts.patchyhq.com/waitlist), and we let them in as fast as we can help them.

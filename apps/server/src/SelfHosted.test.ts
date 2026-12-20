@@ -236,7 +236,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
             installId,
             installId
           ]);
-          expect((yield* fs.stat(`${data}/install-id`)).mode & 0o777).toBe(0o644);
+          // A private host umask may also remove group and other read access.
+          const mode = (yield* fs.stat(`${data}/install-id`)).mode & 0o777;
+          expect(mode & ~0o044).toBe(0o600);
         })
     );
 

@@ -67,11 +67,14 @@ jobs:
           node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:release --public-project-token "$PUBLIC_TOKEN" --output "$RUNNER_TEMP/self-hosted.tar"
           docker load --input "$RUNNER_TEMP/self-hosted.tar"
           node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:release --public-project-token "$PUBLIC_TOKEN"
-          node scripts/whats-new-json.mjs > "$RUNNER_TEMP/whats-new.json"
+          mkdir "$RUNNER_TEMP/notes"
+          node scripts/whats-new-json.mjs > "$RUNNER_TEMP/notes/whats-new.json"
+          git archive --format=tar.gz -o "$RUNNER_TEMP/notes/patchy-self-hosted.tar.gz" \
+            HEAD:self-hosted compose.yaml install.sh update.sh
       - uses: actions/upload-artifact@v7
         with:
           name: self-hosted-notes
-          path: ${{ runner.temp }}/whats-new.json
+          path: ${{ runner.temp }}/notes/
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -146,6 +149,13 @@ jobs:
         with:
           name: self-hosted-notes
           path: ${{ runner.temp }}/notes
+      # GHCR starts a new package private. Never announce an image people cannot pull.
+      - name: Pull without signing in
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+        run: |
+          repository=$(node scripts/self-hosted-publish.mjs repository)
+          docker --config "$(mktemp -d)" pull --quiet "$repository:$RELEASE"
       - name: Announce the published version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -155,7 +165,8 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           if sha=$(gh api "$repo/commits/$tag" --jq .sha 2>"$RUNNER_TEMP/tag.err"); then
             [[ "$sha" == "$COMMIT" ]] || { echo "::error::$tag names a different commit"; exit 1; }
-            if gh api "$repo/releases/tags/$tag" --silent 2>"$RUNNER_TEMP/release.err"; then
+            if existing=$(gh api "$repo/releases/tags/$tag" 2>"$RUNNER_TEMP/release.err"); then
+              jq -e '((.draft or .prerelease) | not) and any(.assets[]; .name == "patchy-self-hosted.tar.gz" and .state == "uploaded")' <<<"$existing" >/dev/null
               echo "Already announced $tag at $sha." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
@@ -171,6 +182,7 @@ jobs:
             current=""
           fi
           latest=$(node scripts/self-hosted-release-notes.mjs newer --release "$RELEASE" --than "$current")
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "Patchy $RELEASE" \
+          gh release create "$tag" "$RUNNER_TEMP/notes/patchy-self-hosted.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "Patchy $RELEASE (self-hosted public beta)" \
             --notes-file "$RUNNER_TEMP/notes.md" --latest="$latest"
           echo "Announced $tag at $COMMIT." >> "$GITHUB_STEP_SUMMARY"
