@@ -33,6 +33,8 @@ and the stable runtime wire; this ADR owns the CLI's observable contract.
 A decoded wire refusal is `rejected`, including the API's declared 503
 `busy` and `source_unavailable` responses. Otherwise HTTP 4xx maps to `rejected`;
 transport failures, unmodelled 5xx and unreadable bodies map to `unreachable`.
+A 503 marked `Patchy-Setup: required` keeps exit 3 and points to first-run
+setup without offering feedback.
 An invalid local URL or a request that cannot be encoded is `local`.
 `CliError` and `exitCode(kind)` supply one ladder, and `Output.contract` renders
 command failures. A defect is `Unexpected error: <message>`, exit 1, with a
@@ -50,7 +52,7 @@ of `patchy feedback` itself, nor any failure after the command read the
 instance's release and it said `feedback: false`, as one with requests and
 feedback turned off does; a release without the field keeps the offer. A command relaying the installed CLI's failure keeps
 its hint.
-`UnreachableError` records which it was, transport, response or decode, where
+`UnreachableError` records which it was, transport, setup, response or decode, where
 it is created; exit 3 covers all three.
 
 `--json` is global, accepted before or after the subcommand:
