@@ -3,7 +3,7 @@
  * The pinned dial an OpenAI-compatible provider is reached through, the one place Patchy's host
  * dials an address a company chose, with its key attached. An address is admitted (`admit`) as
  * IMAP's mail servers are: `https` on port 443, by a name and never an IP address, the name
- * resolved once and every answer checked with `isPublicAddress`, IPv4 first. Its one client
+ * resolved once and every answer checked against the integration settings, IPv4 first. Its one client
  * (`client`) then connects to the address admitted and no other: Effect's Node HTTP client over an
  * `https.Agent` of its own, never pooled, whose `lookup` answers that address alone for that name,
  * with the name kept for TLS, its certificate and `Host`, and which sends nothing outside the
@@ -18,6 +18,7 @@ import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { isIP, type LookupFunction } from "node:net";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as Addresses from "../IntegrationAddresses.js";
 import { isPublicAddress } from "@patchy/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -56,6 +57,7 @@ export class Network extends Context.Service<
     /** Every address `host` resolves to. A dial asks once and connects only to the answer. */
     readonly resolve: (host: string) => Effect.Effect<ReadonlyArray<string>, LookupFailed>;
     /** Whether `address`, resolved for `host`, may be dialled: production admits public ones only. */
+    readonly policy?: Addresses.Policy | undefined;
     readonly admits: (host: string, address: string) => boolean;
     /** Where an admitted address is dialled: production dials it on port 443. */
     readonly destination: (target: Target) => { readonly address: string; readonly port: number };
@@ -81,15 +83,18 @@ const system = Effect.fn("ModelsNetwork.lookup")((host: string) =>
   }).pipe(Effect.map((found) => found.map(({ address }) => address)))
 );
 
-/** Production's network: the system's resolver, public addresses only, the system's CAs. */
-export const layer = Layer.succeed(
+/** Use the system resolver and CAs. Only self-hosting can allow private addresses. */
+export const layer = Layer.effect(
   Network,
-  Network.of({
-    resolve: system,
-    admits: (_host, address) => isPublicAddress(address),
-    destination: ({ address, port }) => ({ address, port }),
-    ca: () => undefined
-  })
+  Effect.map(Addresses.policy, (policy) =>
+    Network.of({
+      policy,
+      resolve: system,
+      admits: (_host, address) => Addresses.admits(policy, address),
+      destination: ({ address, port }) => ({ address, port }),
+      ca: () => undefined
+    })
+  )
 );
 
 /**
@@ -144,9 +149,10 @@ export const loopback = (gateways: () => ReadonlyArray<LoopbackGateway>) => {
  * Why an address isn't dialled; nothing was sent. `form`: not one Patchy keeps
  * (`Models.canonicalAddress`). `unresolved`: its name resolves to nothing. `unavailable`: its
  * name couldn't be resolved for now. `private`: it resolves, wholly or in part, to an address
- * that isn't public, such as a private network's, loopback, link-local or a cloud's metadata.
+ * the instance doesn't allow, such as loopback, link-local or a cloud's metadata.
  */
 export class AddressRefused extends Schema.TaggedError<AddressRefused>()("ModelsAddressRefused", {
+  privateDisabled: Schema.optionalKey(Schema.Boolean),
   reason: Schema.Literals(["form", "unresolved", "unavailable", "private"]),
   host: Schema.optionalKey(Schema.String)
 }) {
@@ -159,7 +165,8 @@ export class AddressRefused extends Schema.TaggedError<AddressRefused>()("Models
       case "unavailable":
         return `${this.host ?? "The address"} couldn't be resolved for now.`;
       case "private":
-        return `${this.host ?? "The address"} resolves to an address that isn't public, which Patchy never dials.`;
+        if (this.privateDisabled) return Addresses.hint;
+        return `${this.host ?? "The address"} resolves to an address this Patchy doesn't allow.`;
     }
   }
 }
@@ -197,8 +204,13 @@ export const admit = Effect.fn("ModelsNetwork.admit")(function* (address: string
     )
   );
   if (addresses.length === 0) return yield* new AddressRefused({ reason: "unresolved", host });
-  if (addresses.some((found) => !network.admits(host, found)))
-    return yield* new AddressRefused({ reason: "private", host });
+  const refused = addresses.find((found) => !network.admits(host, found));
+  if (refused !== undefined)
+    return yield* new AddressRefused({
+      reason: "private",
+      host,
+      privateDisabled: network.policy?.privateAddresses === "deny" && Addresses.isPrivate(refused)
+    });
   const picked = [...addresses].sort((a, b) => Number(isIP(a) !== 4) - Number(isIP(b) !== 4))[0]!;
   const dial = network.destination({ host, address: picked, port: PORT });
   return {

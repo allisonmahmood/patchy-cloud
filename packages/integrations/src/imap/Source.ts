@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { ImapFlow, type ImapFlowError, type ImapTransport, type ListResponse } from "imapflow";
 import * as Network from "./Network.js";
+import * as Addresses from "../IntegrationAddresses.js";
 
 /**
  * One IMAP mailbox, read through a login an admin typed: host, port, security, username and
@@ -127,15 +128,17 @@ export class HostNotFound extends Schema.TaggedError<HostNotFound>()("ImapHostNo
     return `${this.host} doesn't resolve to an address. Check the mail server's name in your mail settings.`;
   }
 }
-/** One of the host's addresses isn't on the public internet. */
+/** One of the host's addresses is outside the networks this instance allows. */
 export class PrivateAddress extends Schema.TaggedError<PrivateAddress>()("ImapPrivateAddress", {
+  privateDisabled: Schema.optionalKey(Schema.Boolean),
   host: Schema.String,
   address: Schema.String
 }) {
   readonly code = "imap_private_address";
   readonly status = 422;
   override get message() {
-    return `${this.host} resolves to ${this.address}, which isn't a public address. Patchy connects only to mail servers reachable from the internet.`;
+    if (this.privateDisabled) return Addresses.hint;
+    return `${this.host} resolves to ${this.address}, which this Patchy doesn't allow. Check the mail server's address.`;
   }
 }
 /** A port other than 993 with TLS or 143 with STARTTLS. */
@@ -159,7 +162,7 @@ export class TlsFailed extends Schema.TaggedError<TlsFailed>()("ImapTlsFailed", 
     return `The TLS handshake with ${this.host} failed. The mail server must offer TLS 1.2 or later.`;
   }
 }
-/** The certificate isn't from a public authority, or isn't valid now. */
+/** The certificate isn't from a trusted authority, or isn't valid now. */
 export class CertificateUntrusted extends Schema.TaggedError<CertificateUntrusted>()(
   "ImapCertificateUntrusted",
   { host: Schema.String, reason: Schema.String }
@@ -167,7 +170,7 @@ export class CertificateUntrusted extends Schema.TaggedError<CertificateUntruste
   readonly code = "imap_certificate_untrusted";
   readonly status = 422;
   override get message() {
-    return `${this.host}'s certificate isn't one Patchy trusts (${this.reason}). The mail server must present a valid certificate from a public certificate authority.`;
+    return `${this.host}'s certificate isn't one Patchy trusts (${this.reason}). The mail server must present a valid certificate from an authority this Patchy trusts.`;
   }
 }
 /** The certificate is trusted but names other hosts: the names it does carry. */
@@ -716,7 +719,11 @@ export const make = Effect.gen(function* () {
     if (addresses.length === 0) return yield* new HostNotFound({ host: settings.host });
     const refused = addresses.find((address) => !network.admits(settings.host, address));
     if (refused !== undefined)
-      return yield* new PrivateAddress({ host: settings.host, address: refused });
+      return yield* new PrivateAddress({
+        host: settings.host,
+        address: refused,
+        privateDisabled: network.policy?.privateAddresses === "deny" && Addresses.isPrivate(refused)
+      });
     // IPv4 first, so a host without IPv6 egress still reaches a dual-stack server.
     return [...addresses].sort((a, b) => Number(isIP(a) !== 4) - Number(isIP(b) !== 4))[0]!;
   });

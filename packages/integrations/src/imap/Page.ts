@@ -114,9 +114,9 @@ export const consequences = {
 
 const requirements = [
   "IMAP over TLS 1.2 or later, on port 993, or 143 with STARTTLS",
-  "A certificate from a public authority naming the host you type",
+  "A trusted certificate naming the host you type",
   "A username and password, or an app password",
-  "An address reachable from the internet, with no IP allowlist"
+  "A mail server this Patchy can reach"
 ];
 
 /** The login, as the connect page asks for it: one choice for the port, whose security follows. */
