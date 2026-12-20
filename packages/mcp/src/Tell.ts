@@ -8,11 +8,13 @@
  * Every answer links the person's page of what they and their agents sent, the only place to
  * see or withdraw it. Linking a request to a match happens there too, never over MCP. Every
  * refusal is a tool result with the service's code, saying what to rewrite; none stores anything.
+ * A self-hosted instance passes what is sent on to Patchy's team, and its answer says whether
+ * the team was confirmed to have it (`reachedPatchysTeam`).
  */
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { type RequestBrief, toolAnswer, toolRefusal } from "@patchy/api";
+import { type ReachedPatchysTeam, type RequestBrief, toolAnswer, toolRefusal } from "@patchy/api";
 import type { AgentConnections } from "@patchy/auth";
 import { Feedback } from "@patchy/feedback";
 import * as Catalogue from "./Catalogue.js";
@@ -69,22 +71,35 @@ const refusals = (kind: Kind) => ({
   SqlError: Effect.die
 });
 
+/**
+ * Who has what was sent, as the person you act for: Patchy's team, or, when a self-hosted
+ * instance couldn't confirm that it reached them, only this Patchy.
+ */
+const has = (noun: string, reached: ReachedPatchysTeam | undefined) =>
+  reached === "unconfirmed"
+    ? `This Patchy saved this ${noun}, sent as the person you act for, but couldn't confirm it reached Patchy's team.`
+    : `Patchy's team has this ${noun}, sent as the person you act for.`;
+
 /** What the agent does with a request's answer: tell of a shipped match, and where it is. */
-const requestNext = (similar: ReadonlyArray<RequestBrief>, url: string) =>
-  `Patchy's team has this request, sent as the person you act for.${
+const requestNext = (
+  similar: ReadonlyArray<RequestBrief>,
+  url: string,
+  reached: ReachedPatchysTeam | undefined
+) =>
+  `${has("request", reached)}${
     similar.some((match) => match.status === "shipped")
       ? " A similar request has shipped: tell the person, using its note."
       : ""
   } They can see or withdraw it at ${url}.`;
 
-const feedbackNext = (url: string) =>
-  `Patchy's team has this feedback, sent as the person you act for. They can see or withdraw it at ${url}.`;
+const feedbackNext = (url: string, reached: ReachedPatchysTeam | undefined) =>
+  `${has("feedback", reached)} They can see or withdraw it at ${url}.`;
 
 /**
  * `tell_patchy { kind, text, why? }`: a request answers `{ id, similar, next, url }`, with up to
- * three similar requests, and feedback `{ id, next, url }`. `url` is the person's page at
- * `<public origin>/feedback`. A why on feedback is refused rather than dropped, since the
- * service stores exactly what was sent.
+ * three similar requests, and feedback `{ id, next, url }`; a self-hosted instance adds
+ * `reachedPatchysTeam`. `url` is the person's page at `<public origin>/feedback`. A why on
+ * feedback is refused rather than dropped, since the service stores exactly what was sent.
  */
 export const tell = Effect.fn("Tell.tell")(function* (
   identity: AgentConnections.AgentIdentity,
@@ -105,8 +120,14 @@ export const tell = Effect.fn("Tell.tell")(function* (
   const url = `${publicUrl.origin}/feedback`;
   if (kind === "request")
     return yield* feedback.sendRequest({ sender, text, why: why ?? null }).pipe(
-      Effect.map(({ id, similar }) =>
-        toolAnswer({ id, similar, next: requestNext(similar, url), url })
+      Effect.map(({ id, similar, ...delivery }) =>
+        toolAnswer({
+          id,
+          similar,
+          ...delivery,
+          next: requestNext(similar, url, delivery.reachedPatchysTeam),
+          url
+        })
       ),
       Effect.catchTags(refusals(kind))
     );
@@ -117,7 +138,9 @@ export const tell = Effect.fn("Tell.tell")(function* (
       "Nothing was stored. Put the reason in text and send it again."
     );
   return yield* feedback.sendFeedback({ sender, text }).pipe(
-    Effect.map(({ id }) => toolAnswer({ id, next: feedbackNext(url), url })),
+    Effect.map(({ id, ...delivery }) =>
+      toolAnswer({ id, ...delivery, next: feedbackNext(url, delivery.reachedPatchysTeam), url })
+    ),
     Effect.catchTags(refusals(kind))
   );
 });

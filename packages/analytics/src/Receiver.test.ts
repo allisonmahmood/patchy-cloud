@@ -109,6 +109,21 @@ it.effect(
     })
 );
 
+it.effect("is answered as not stored when a field holds half of a split character", () =>
+  Effect.gen(function* () {
+    const receiver = yield* RecordingReceiver.make("accept");
+    // The first half of 🙂 alone, which PostHog's capture refuses as invalid JSON.
+    const taken = yield* withReceiver(receiver.url, "phc_test", (sender) =>
+      sender.send(heartbeat({ text: `split ${String.fromCharCode(0xd83d)}` }))
+    );
+    assert.isFalse(taken);
+    assert.deepStrictEqual(
+      receiver.received.map(({ answer }) => answer),
+      ["malformed"]
+    );
+  })
+);
+
 it.effect("refuses fields JSON can't hold, and sends nothing", () =>
   Effect.gen(function* () {
     const receiver = yield* RecordingReceiver.make("accept");
