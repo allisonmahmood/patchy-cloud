@@ -1203,6 +1203,10 @@ const make = async () => {
     await adminPage.getByRole("button", { name: "Review…" }).click();
     await adminPage.getByRole("dialog").getByRole("button", { name: "Save changes" }).click();
     await expect(adminPage.getByRole("group", { name: "In Leads · 1" })).toBeVisible();
+    await adminPage.goto(`${base}/patches?share=team-notes`);
+    const share = adminPage.getByRole("dialog");
+    await expect(share.getByLabel("General access")).toBeVisible();
+    await expect(share.getByLabel("Invite a guest")).toHaveCount(0);
     const narrowed = await repoPatchy(repo, "share", "teams", "--team", "Leads");
     check(
       narrowed.audience?.kind === "teams" && narrowed.audience.teams?.[0]?.name === "Leads",

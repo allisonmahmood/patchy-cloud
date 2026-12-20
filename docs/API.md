@@ -211,7 +211,7 @@ Responses:
 
 ### `GET /api/patches/:patchId/guests`
 
-List the guests of a patch owned by the bearer token's user: people at other companies it is shared with, oldest first, each with their user id, name, email, company and when they were added. Grants outlast public sharing and retirement, so the list stays. A same-company non-owner answers 403 `not_owner`, including an admin's machine token; another company answers 404.
+On a single-company instance, guest sharing is unavailable and this returns 400. List the guests of a patch owned by the bearer token's user: people at other companies it is shared with, oldest first, each with their user id, name, email, company and when they were added. Grants outlast public sharing and retirement, so the list stays. A same-company non-owner answers 403 `not_owner`, including an admin's machine token; another company answers 404.
 
 Responses:
 
@@ -226,7 +226,7 @@ Responses:
 
 ### `POST /api/patches/:patchId/guests`
 
-Share an owned live patch with the person who signs in to Patchy with `email`, at another company. They can open it at once as themselves, at the returned `address`; Patchy sends nothing. Sharing with a current guest changes nothing, and sharing with a removed one adds them back. An email with no active Patchy account answers 422 `not_on_patchy`; someone in the patch's own company answers 409 `already_member`. A version guests can't open answers 422 `guests_unavailable` with `reason`: `{ code: "tier", tier }`, `{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. A model role's `connection_blocked` goes only to a caller whose integrations, named as on the connections listing, include `models`; any other, such as a CLI that doesn't name `models`, gets the same words as a 400 every CLI reads. A sharer who can't read the role gets a 400 whose words name no connection: anyone while the host's Models switch is off, and otherwise an owner outside its audience, an admin included, since this route goes by the audience alone. Any other integrations value, a repeated key or one past 200 characters included, names none and refuses nothing. A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413.
+On a single-company instance, guest sharing is unavailable and this returns 400. Share an owned live patch with the person who signs in to Patchy with `email`, at another company. They can open it at once as themselves, at the returned `address`; Patchy sends nothing. Sharing with a current guest changes nothing, and sharing with a removed one adds them back. An email with no active Patchy account answers 422 `not_on_patchy`; someone in the patch's own company answers 409 `already_member`. A version guests can't open answers 422 `guests_unavailable` with `reason`: `{ code: "tier", tier }`, `{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. A model role's `connection_blocked` goes only to a caller whose integrations, named as on the connections listing, include `models`; any other, such as a CLI that doesn't name `models`, gets the same words as a 400 every CLI reads. A sharer who can't read the role gets a 400 whose words name no connection: anyone while the host's Models switch is off, and otherwise an owner outside its audience, an admin included, since this route goes by the audience alone. Any other integrations value, a repeated key or one past 200 characters included, names none and refuses nothing. A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413.
 
 Request body: [GuestRequest](#guestrequest)
 
@@ -245,7 +245,7 @@ Responses:
 
 ### `DELETE /api/patches/:patchId/guests/:guest`
 
-Stop sharing an owned patch with one guest, named by email or user id. `removed` says whether they were a guest; removing someone who isn't changes nothing. Their history in the patch keeps their name. A same-company non-owner answers 403 `not_owner`; another company answers 404.
+On a single-company instance, guest sharing is unavailable and this returns 400. Stop sharing an owned patch with one guest, named by email or user id. `removed` says whether they were a guest; removing someone who isn't changes nothing. Their history in the patch keeps their name. A same-company non-owner answers 403 `not_owner`; another company answers 404.
 
 Responses:
 

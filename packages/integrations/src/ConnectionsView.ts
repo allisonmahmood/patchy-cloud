@@ -569,7 +569,7 @@ export interface Connection extends Usage {
   readonly description: string;
   readonly status: "connected" | "disconnected";
   /** Whether patches that declare it turn their guests away. */
-  readonly blockGuests: boolean;
+  readonly blockGuests: boolean | undefined;
   /** Who may build patches with it, in words: the company, or its teams by name. */
   readonly builders: string;
   readonly testedAt: string | null;
@@ -958,7 +958,9 @@ const overview = (
       ...connection.facts.map(([label, value]) => [label, escapeHtml(value)] as const),
       ["Used by", usedByFact(connection)],
       ["Who can build", escapeHtml(connection.builders)],
-      ["Guests", connection.blockGuests ? "Blocked" : "Allowed"],
+      ...(connection.blockGuests === undefined
+        ? []
+        : [["Guests", connection.blockGuests ? "Blocked" : "Allowed"] as const]),
       ["Added by", escapeHtml(connection.addedBy)]
     ])}${input.admin ? "" : `<p class="meta">${escapeHtml(`Only admins can change it.${input.admins.length === 0 ? "" : ` Admins: ${listed(input.admins)}.`}`)}</p>`}`
   })}</div>`;
@@ -1055,17 +1057,21 @@ const settings = (
         description: connection.builders,
         control: linkButton("Change…", path("audience"), { size: "sm" })
       }),
-      settingRow({
-        title: "Guests",
-        description: connection.blockGuests
-          ? "Patches that use it turn their guests away."
-          : "Guests of patches that use it read it too.",
-        control: switchForm({
-          action: path(connection.blockGuests ? "allow-guests" : "block-guests"),
-          label: "Guests can use it",
-          checked: !connection.blockGuests
-        })
-      })
+      ...(connection.blockGuests === undefined
+        ? []
+        : [
+            settingRow({
+              title: "Guests",
+              description: connection.blockGuests
+                ? "Patches that use it turn their guests away."
+                : "Guests of patches that use it read it too.",
+              control: switchForm({
+                action: path(connection.blockGuests ? "allow-guests" : "block-guests"),
+                label: "Guests can use it",
+                checked: !connection.blockGuests
+              })
+            })
+          ])
     ]
   });
   const danger = card({
