@@ -1,5 +1,31 @@
 import { test, expect, prepare } from "./fixtures.js";
 
+test("Escape from a folded sidebar panel returns focus to its button inside Menu", async ({
+  page,
+  instance
+}) => {
+  await page.setViewportSize({ width: 800, height: 800 });
+  await instance.session(page.context(), "owner");
+  await page.goto(`${instance.origin}/`);
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  const menu = page.locator("#app-menu");
+  for (const id of ["whats-new", "account-menu"]) {
+    const opener = menu.locator(`[popovertarget="${id}"]`);
+    await opener.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(menu.locator(`#${id} a`).first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeVisible();
+    await expect(opener).toBeFocused();
+  }
+  // Focus has already moved elsewhere in Menu. Dismissing the panel leaves it there.
+  await menu.locator('[popovertarget="whats-new"]').press("Enter");
+  const account = menu.locator('[popovertarget="account-menu"]');
+  await account.focus();
+  await page.keyboard.press("Escape");
+  await expect(account).toBeFocused();
+});
+
 test("a headline in What's new opens its change, and its months mark what was new though opening them caught the viewer up", async ({
   page,
   instance

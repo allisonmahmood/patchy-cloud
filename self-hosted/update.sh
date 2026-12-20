@@ -1,6 +1,6 @@
 #!/bin/sh
 # Linux, local Docker and the bundled compose.yaml only. Don't run other Docker
-# commands against the project or write to its databases during either operation.
+# commands against the project or write to its databases while this runs.
 set -eu
 umask 077
 unset COMPOSE_FILE COMPOSE_ENV_FILES POSTGRES_PASSWORD PATCHY_DB_PASSWORD PATCHY_PUBLIC_BASE_URL PATCHY_BIND_ADDRESS
@@ -120,7 +120,9 @@ if [ "${1-}" = --restore ] && [ "$#" = 2 ]; then
   echo "Restored Patchy $release in $project. Check it before switching traffic."
   exit 0
 fi
-[ "$#" = 0 ] || fail "Usage: sh update.sh [--restore backups/<folder>]"
+if [ "$#" != 0 ] && { [ "$#" != 1 ] || [ "$1" != --backup ]; }; then
+  fail "Usage: sh update.sh [--backup | --restore backups/<folder>]"
+fi
 [ -f .env ] || fail "Missing .env. Run in the installed project's folder."
 config=$(compose config)
 project=$(printf '%s\n' "$config" | sed -n 's/^name: //p')
@@ -133,18 +135,21 @@ before=$(version "$old")
 check_layout "$old" live
 # Record the old digest before pulling, while the tag still refers to it.
 original=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$old" | sed -n '/\/.*@sha256:/p' | head -1)
-named=$(compose config --images patchy | grep -vxF "$pg_image")
-case "$named" in */*) compose pull --quiet patchy ;; esac
-image=$(docker image inspect -f '{{.Id}}' "$named")
-release=$(version "$image")
-if [ "$image" = "$old" ]; then echo "Already running Patchy $before."; exit 0; fi
-for v in "$before" "$release"; do
-  printf '%s\n' "$v" | grep -Eq '^0\.[0-9]+\.0$' || fail "Unrecognized release."
-done
-[ "$(printf '%s\n' "$before" "$release" | sort -V | tail -1)" = "$release" ] || fail "Refusing a downgrade."
+if [ "$#" = 0 ]; then
+  named=$(compose config --images patchy | grep -vxF "$pg_image")
+  case "$named" in */*) compose pull --quiet patchy ;; esac
+  image=$(docker image inspect -f '{{.Id}}' "$named")
+  release=$(version "$image")
+  if [ "$image" = "$old" ]; then echo "Already running Patchy $before."; exit 0; fi
+  for v in "$before" "$release"; do
+    printf '%s\n' "$v" | grep -Eq '^0\.[0-9]+\.0$' || fail "Unrecognized release."
+  done
+  [ "$(printf '%s\n' "$before" "$release" | sort -V | tail -1)" = "$release" ] || fail "Refusing a downgrade."
+  echo "Updating Patchy $before to $release."
+fi
 mkdir -p backups
 backup=$(mktemp -d "backups/$(date -u +%Y%m%dT%H%M%SZ)-$before-XXXXXX")
-echo "Updating Patchy $before to $release. Backup in $backup."
+echo "Backing up Patchy $before in $backup."
 printf '%s\n' "${original:-$old}" >"$backup/image"
 databases() {
   pg psql -U postgres -d postgres -XAt -v ON_ERROR_STOP=1 -c "
@@ -168,6 +173,12 @@ again=$(databases)
 checksums >"$backup/manifest.new"
 verify manifest.new
 mv "$backup/manifest.new" "$backup/manifest"
+if [ "${1-}" = --backup ]; then
+  trap - EXIT
+  compose start --wait --wait-timeout 600 patchy
+  echo "Patchy $before is running. Keep $backup private."
+  exit 0
+fi
 trap 'compose stop patchy || echo "Check that Patchy has stopped." >&2; echo "Check the logs. Recover with sh update.sh --restore $backup" >&2' EXIT
 start "$image" "$release" || exit 1
 trap - EXIT

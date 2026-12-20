@@ -325,6 +325,36 @@ it.layer(NodeServices.layer)("the update check", (it) => {
     })
   );
 
+  it.effect("still offers the update when the newest release alone exceeds the notes budget", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(start);
+      const github = yield* standIn;
+      const { kept, check } = yield* checker;
+      const release = after(1);
+      const changes = Array.from({ length: 50 }, (_, index) => ({
+        ...change(`Change ${index}`),
+        detail: "界".repeat(1000)
+      }));
+      const notes = body({ release, image, releases: [{ release, date: "2026-12-07", changes }] });
+      expect(Buffer.byteLength(notes)).toBeLessThanOrEqual(125_000);
+      expect(notes).toContain("Change 0");
+      expect(notes).toContain("remaining changes");
+      expect(notes).not.toContain("patchy-whats-new:");
+      github.answer(json(githubRelease(release, notes)));
+      yield* check(github.url);
+      const available = UpdateCheck.answer(
+        yield* Ref.get(kept),
+        { role: "admin" },
+        yield* selfHosted
+      );
+      expect(Option.getOrThrow(available)).toMatchObject({
+        latest: release,
+        complete: false,
+        releases: []
+      });
+    })
+  );
+
   it.effect("says it lists only part when the instance is older than the notes reach", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(start);

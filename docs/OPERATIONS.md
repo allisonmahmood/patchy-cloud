@@ -2902,21 +2902,21 @@ The image handles no certificates. For HTTPS, put a proxy of your own in front t
 - adds each caller's address to `X-Forwarded-For`, with `PATCHY_TRUST_PROXY` set to the proxy's
   address ([its settings](#its-settings)).
 
-Caddy does all four as it is. This Caddyfile serves an instance at a private-network name with a
-certificate from Caddy's own local authority, Caddy running beside the server in its compose
-project, with `PATCHY_PUBLIC_BASE_URL=https://patchy.home.arpa:8443`. Caddy's port 8443 is the one
-published, the name resolves to the machine Caddy runs on, and `PATCHY_TRUST_PROXY` is Caddy's
-address on the compose network:
+Caddy does all four. Run it on the Docker host, outside Patchy's Compose project so
+the updater can check the standard two-service layout. Point the private DNS name
+at that host, set `PATCHY_PUBLIC_BASE_URL=https://patchy.home.arpa:8443` and set
+`PATCHY_TRUST_PROXY` to the address the server sees for the host, as in
+[Its settings](#its-settings). This example uses Caddy's local certificate authority.
 
 ```caddyfile
 patchy.home.arpa:8443 {
 	tls internal
-	reverse_proxy patchy:3000
+	reverse_proxy 127.0.0.1:8470
 }
 ```
 
-Each device and client then trusts that authority, whose root Caddy keeps at
-`/data/caddy/pki/authorities/local/root.crt`. The `patchy` CLI, `patchy init`'s installs included,
+Each device and client must trust that authority. Its root is
+`pki/authorities/local/root.crt` in Caddy's data directory. The `patchy` CLI, `patchy init`'s installs included,
 takes it from `NODE_EXTRA_CA_CERTS`, as Node does.
 
 Plain HTTP is accepted. At this computer's own addresses (`localhost`, a `.localhost` name,
@@ -3208,7 +3208,10 @@ with its original digest. An older rerun cannot move `latest` back.
 
 Only after a successful push, a separate job creates the GitHub release at
 that SHA. Its notes come from the build's What's new, including the machine-readable
-changes that instances check. A rerun accepts an existing tag only at the same
+changes that instances check. The announcement includes only whole changes
+that fit, with a pointer to What’s new for the rest. If even the newest release
+exceeds the machine-readable budget, instances still offer its version and
+update command without a change list. A rerun accepts an existing tag only at the same
 commit and never marks an older announcement as the latest.
 
 A publication failure leaves production alone. Open the failed publish run and
@@ -3239,6 +3242,10 @@ addresses and volumes, and pulls the requested image before stopping the
 server. A pinned `PATCHY_IMAGE` stays pinned. To follow the newest image
 again, remove that pin from `.env` before updating. An identical image is a
 no-op and a downgrade is refused.
+
+Run `sh update.sh --backup` at any time on the running instance to take the same
+verified backup without pulling or changing the image. Both commands interrupt
+access while copying the data. Backup alone restarts the same container.
 
 With the server stopped, the updater dumps the platform and company databases
 from the bundled Postgres and archives all of `/data`. It reads each dump and
