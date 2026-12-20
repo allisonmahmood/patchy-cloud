@@ -365,6 +365,11 @@ export const make = Effect.gen(function* () {
         yield* sql`
         UPDATE machine_tokens SET revoked_at = to_timestamp(${now / 1_000})
         WHERE user_id = ${input.userId} AND revoked_at IS NULL`;
+        // A self-hosted instance holds its browser sessions itself, in Auth's auth_sessions:
+        // they end here too, so reactivation revives none. A sign-in settles the session it makes
+        // under this user's row lock, so one made after this delete is deleted there. Patchy
+        // Cloud's table is empty; Clerk's sessions meet the deactivated page on their next request.
+        yield* sql`DELETE FROM auth_sessions WHERE user_id = ${user.clerkUserId}`;
         const updated = yield* lockedUser(input).pipe(Effect.catchTags(dieOnSchemaError));
         return Option.getOrThrow(updated);
       })

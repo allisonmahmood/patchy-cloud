@@ -40,6 +40,14 @@ export type ConsumeResult =
     };
 
 /**
+ * A fixed window's answer: an admitted attempt also says when the window it was spent from ends,
+ * in epoch milliseconds, which is how `refund` names that window.
+ */
+export type WindowResult =
+  | (Extract<ConsumeResult, { readonly allowed: true }> & { readonly resetAt: number })
+  | Exclude<ConsumeResult, { readonly allowed: true }>;
+
+/**
  * The most keys the in-memory store tracks at once. Past it the limiter fails
  * closed: a key it has never seen is refused until an expired window frees a
  * slot, so a flood of fresh addresses can exhaust memory no faster than it
@@ -51,7 +59,18 @@ export class Limits extends Context.Service<
   Limits,
   {
     /** Spends one attempt from the key's current window, or reports why not. */
-    readonly consume: (options: ConsumeOptions) => Effect.Effect<ConsumeResult>;
+    readonly consume: (options: ConsumeOptions) => Effect.Effect<WindowResult>;
+    /**
+     * Gives one spent attempt back to the window it was spent from, named by the `resetAt` its
+     * `consume` answered: for a limit that counts only failures, such as wrong passwords, whose
+     * attempt is spent before it is checked, so overlapping attempts can't all pass, and given
+     * back when it succeeds. A window that has ended, a later window of the same key, or one with
+     * nothing spent takes nothing back, and a window given everything back is forgotten.
+     */
+    readonly refund: (spent: {
+      readonly key: string;
+      readonly resetAt: number;
+    }) => Effect.Effect<void>;
   }
 >()("@patchy/limits/Limits") {}
 
@@ -90,7 +109,7 @@ export const make = Effect.sync(() => {
 
   const consume = Effect.fn("Limits.consume")(function* (
     options: ConsumeOptions
-  ): Effect.fn.Return<ConsumeResult> {
+  ): Effect.fn.Return<WindowResult> {
     const at = yield* now;
     const window = windows.get(options.key);
 
@@ -104,7 +123,12 @@ export const make = Effect.sync(() => {
         };
       }
       window.count += 1;
-      return { allowed: true, remaining: options.limit - window.count, retryAfterSeconds: 0 };
+      return {
+        allowed: true,
+        remaining: options.limit - window.count,
+        retryAfterSeconds: 0,
+        resetAt: window.resetAt
+      };
     }
 
     if (window === undefined && windows.size >= MAX_TRACKED_KEYS) {
@@ -119,11 +143,26 @@ export const make = Effect.sync(() => {
       }
     }
 
-    windows.set(options.key, { count: 1, resetAt: at + Duration.toMillis(options.window) });
-    return { allowed: true, remaining: options.limit - 1, retryAfterSeconds: 0 };
+    const resetAt = at + Duration.toMillis(options.window);
+    windows.set(options.key, { count: 1, resetAt });
+    return { allowed: true, remaining: options.limit - 1, retryAfterSeconds: 0, resetAt };
   });
 
-  return Limits.of({ consume });
+  // Only the window the attempt was spent from takes it back, so a late refund never frees a slot
+  // in the key's next window. An emptied window is dropped, so keys that only ever spend and get
+  // their attempt back never fill the store.
+  const refund = Effect.fn("Limits.refund")(function* (spent: {
+    readonly key: string;
+    readonly resetAt: number;
+  }) {
+    const at = yield* now;
+    const window = windows.get(spent.key);
+    if (window === undefined || window.resetAt !== spent.resetAt || at >= window.resetAt) return;
+    window.count -= 1;
+    if (window.count <= 0) windows.delete(spent.key);
+  });
+
+  return Limits.of({ consume, refund });
 });
 
 export const layer = Layer.effect(Limits, make);

@@ -630,13 +630,14 @@ it.layer(
             Limits.Limits.of({
               consume: (options) =>
                 options.key.startsWith("models.test.calls:")
-                  ? Effect.succeed<Limits.ConsumeResult>({
+                  ? Effect.succeed<Limits.WindowResult>({
                       allowed: false,
                       reason: "capacity",
                       remaining: 0,
                       retryAfterSeconds: 3
                     })
-                  : limits.consume(options)
+                  : limits.consume(options),
+              refund: limits.refund
             })
           )
         );

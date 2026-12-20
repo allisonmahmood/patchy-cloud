@@ -277,7 +277,7 @@ export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
  *
  * - `PATCHY_DATA_DIR` (default `/data`) holds patch files (`PATCHY_STORAGE_DIR`, `patches/`) and
  *   the secrets: `PATCHY_CREDENTIAL_KEYS`, which seals saved integration credentials, and
- *   `PATCHY_SESSION_SECRET`, for sign-in (#1739), each made on first start and kept.
+ *   `PATCHY_SESSION_SECRET`, which signs session cookies, each made on first start and kept.
  * - `PATCHY_COMPANY_DB_ADMIN_URL` and `PATCHY_COMPANY_DB_URL` default to `DATABASE_URL`, its own
  *   login, until the bundled Postgres makes ADR-0009's roles.
  * - The worker limits follow the process's cgroup v2 memory limit (`memoryLimit`, `workerLimits`);
