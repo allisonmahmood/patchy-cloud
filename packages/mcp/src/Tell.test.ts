@@ -81,7 +81,7 @@ it.layer(harness)("tell_patchy", (it) => {
         assert.strictEqual(answer["url"], PAGE);
         assert.strictEqual(
           answer["next"],
-          `Patchy's team has this request, sent as the person you act for. A similar request has shipped: tell the person, using its note. If the person asked you to send this, tell them whether delivery was confirmed. If you initiated the feedback, you don’t need to interrupt them. They can see or withdraw it at ${PAGE}.`
+          `Patchy's team has this request, sent as the person you act for. A similar request has shipped: tell the person, using its note. They can see or withdraw it at ${PAGE}.`
         );
         assert.deepStrictEqual(JSON.parse(String(at(response.json, "result.content.0.text"))), {
           ...answer
@@ -136,7 +136,7 @@ it.layer(harness)("tell_patchy", (it) => {
       assert.match(String(answer["id"]), /^fbk_[a-z0-9]{24}$/u);
       assert.strictEqual(
         answer["next"],
-        `Patchy's team has this feedback, sent as the person you act for. If the person asked you to send this, tell them whether delivery was confirmed. If you initiated the feedback, you don’t need to interrupt them. They can see or withdraw it at ${PAGE}.`
+        `Patchy's team has this feedback, sent as the person you act for. They can see or withdraw it at ${PAGE}.`
       );
       assert.strictEqual(answer["url"], PAGE);
 
