@@ -209,6 +209,14 @@ pnpm exec playwright install chromium
 node scripts/self-hosted-journey.mjs --image patchy-self-hosted:local
 ```
 
+To try that build by hand, copy `self-hosted/{compose.yaml,install.sh,update.sh}`
+to a new private directory outside the checkout. In that directory put
+`PATCHY_UPDATE_CHECK=off` in `.env.instance`, then run
+`COMPOSE_PROJECT_NAME=patchy-trial PATCHY_PORT=8471 PATCHY_IMAGE=patchy-self-hosted:local sh install.sh`.
+Use the printed link and follow the [operator guide](SELF_HOSTING.md#install)
+using port 8471. Local builds omit the reporting key. When finished, run
+`docker compose down -v` only in that disposable project to delete its test data.
+
 The image build needs Linux x64, the Node that `scripts/image-builder-node.sh`
 prints, pnpm from `packageManager`, GNU tar and crane v0.22.1, which the
 `self-hosted` job in `server-image.yml` downloads and checks against its pinned

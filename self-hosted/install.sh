@@ -4,8 +4,10 @@ set -eu
 umask 077
 fail() { echo "$*" >&2; exit 1; }
 [ -f compose.yaml ] || fail "Run sh install.sh in the folder containing compose.yaml."
-[ ! -e .env ] && [ ! -L .env ] || fail ".env already exists. Keep it and use docker compose up -d to start this instance."
-case "${1-}" in ''|--prepare) ;; *) fail "Usage: sh install.sh" ;; esac
+[ ! -e .env ] && [ ! -L .env ] || fail ".env already exists. Keep it and use docker compose up -d --pull never to start this instance."
+case "${1-}" in ''|--prepare) ;; *) fail "Usage: sh install.sh [--prepare]" ;; esac
+echo "Patchy self-hosted public beta. Use test data and keep backups." >&2
+echo "Official images enable daily usage reports and feedback. To opt out, set PATCHY_TELEMETRY=off and PATCHY_FEEDBACK=off in .env.instance." >&2
 
 # Neither a checkout's Compose settings nor exported database credentials belong to this install.
 unset COMPOSE_FILE COMPOSE_ENV_FILES POSTGRES_PASSWORD PATCHY_DB_PASSWORD PATCHY_PUBLIC_BASE_URL PATCHY_BIND_ADDRESS
@@ -39,11 +41,15 @@ trap 'rm -f "$temp"' EXIT
   echo "PATCHY_PORT=${PATCHY_PORT:-8470}"
   if [ -n "${PATCHY_IMAGE-}" ]; then echo "PATCHY_IMAGE=$PATCHY_IMAGE"; fi
 } >"$temp"
-docker compose --env-file "$temp" -f compose.yaml config --quiet
+# A failed first pull must leave a fresh folder ready for another install.
+# Restore has already checked its original image, which can be a local image ID.
+if [ "${1-}" != --prepare ]; then
+  docker compose --env-file "$temp" -f compose.yaml pull --policy missing
+fi
 ln "$temp" .env || fail "Could not create .env. No existing settings were replaced."
 [ "${1-}" = --prepare ] && exit 0
 
-docker compose -f compose.yaml up -d --wait --wait-timeout 120
+docker compose -f compose.yaml up -d --pull never --wait --wait-timeout 120
 until=$(($(date +%s) + 90))
 while [ "$(date +%s)" -lt "$until" ]; do
   link=$(docker compose -f compose.yaml logs --no-log-prefix --no-color patchy | grep '^Set up Patchy at ' | tail -1)

@@ -52,9 +52,7 @@ const tagsOf = (repo) => {
 // The only reporting setting allowed in an official image. The project token is public.
 export const receiverSetting = (token) => {
   if (typeof token !== "string" || !/^phc_[A-Za-z0-9_-]+$/.test(token))
-    throw new Error(
-      "Set SELF_HOSTED_POSTHOG_PROJECT_TOKEN to the dedicated public PostHog project token."
-    );
+    throw new Error("Set SELF_HOSTED_POSTHOG_PROJECT_TOKEN to the public PostHog project token.");
   return `PATCHY_RECEIVER_KEY=${token}`;
 };
 

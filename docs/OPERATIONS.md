@@ -2250,6 +2250,9 @@ during teardown. Keep the private state until teardown succeeds.
 
 ## Self-hosted instances
 
+Start with the [public beta guide](SELF_HOSTING.md) for a first install, a
+published page and recovery on another machine.
+
 A self-hosted instance is one company's own Patchy, run from the self-hosted image
 with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
 the server bound to loopback and run under an init process. For Linux x64 with
@@ -2260,7 +2263,7 @@ and run `sh install.sh`. While the package is private, sign in to GHCR first or 
 The installer generates two different passwords, keeps them in a private `.env`,
 starts the services and prints the [first admin's setup link](#first-run-setup).
 Keep that link private. The installer refuses an existing project, volumes or
-`.env`. To restart, use `docker compose up -d`. Until setup finishes, retrieve the
+`.env`. To restart, use `docker compose up -d --pull never`. Until setup finishes, retrieve the
 link with `docker compose logs patchy`. Keep this folder private and outside a checkout.
 
 The official image sends [daily usage counts](#the-heartbeat) and enables
@@ -2276,7 +2279,7 @@ environment into the server. To enable GitHub, register **your own** [GitHub App
 with the instance's public origin and the callback and setup paths above. Put its five
 settings in `.env.instance` beside `compose.yaml` (mode 600). Use one raw `NAME=value`
 per line without quotes, with literal `\n` for line breaks in the private key.
-Run `docker compose up -d` to apply changes. Only the server receives this file.
+Run `docker compose up -d --pull never` to apply changes. Only the server receives this file.
 GitHub stays hidden without these settings. Incomplete settings stop startup.
 
 For example, put the following lines in `.env.instance`, replacing all five values.
@@ -2292,7 +2295,7 @@ PATCHY_GITHUB_APP_CLIENT_SECRET=your-client-secret
 PATCHY_GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nyour-key-here\n-----END RSA PRIVATE KEY-----
 ```
 
-After `docker compose up -d`, an admin connects repositories from Integrations.
+After `docker compose up -d --pull never`, an admin connects repositories from Integrations.
 Remove all five settings and recreate the server to hide GitHub again. For
 Postgres, PostHog Cloud, Pidgeon, Attio, Email and Notion, admins enter their
 own connection details in Integrations. For Models, first set `PATCHY_MODELS=true`
@@ -2300,7 +2303,7 @@ in the same file, then connect a provider there. The PostHog integration reads
 your project and has no bearing on Patchy's usage reporting.
 
 **Private networks.** The server must already be able to route to the source.
-Set `PATCHY_PRIVATE_ADDRESSES=allow` in `.env.instance` and run `docker compose up -d`
+Set `PATCHY_PRIVATE_ADDRESSES=allow` in `.env.instance` and run `docker compose up -d --pull never`
 to allow private IPv4, shared address space (including tailnets) and unique-local
 IPv6 for Postgres, IMAP and OpenAI-compatible endpoints. Remove the setting or
 use `deny` and recreate the server to return to public addresses only. This does
@@ -2492,7 +2495,7 @@ postgres=# \password patchy_provisioning
 postgres=# \password patchy_data
 ```
 
-Then write it into `.env` as `PATCHY_DB_PASSWORD` and run `docker compose up -d`,
+Then write it into `.env` as `PATCHY_DB_PASSWORD` and run `docker compose up -d --pull never`,
 which starts both services again with it. In between, the running server keeps the
 connections it has and is refused new ones. The superuser's changes the same way, with
 `\password postgres`, then `POSTGRES_PASSWORD` in `.env`. Only the first start checks
@@ -3239,9 +3242,12 @@ at a recording receiver with `PATCHY_RECEIVER_HOST` and a test key at runtime.
 
 ### Publishing the image
 
-Before publishing, use a dedicated US PostHog project for self-hosted reports.
-Disable IP capture, set a usage limit and check that a test heartbeat and a
-feedback submission appear in that project. Set the GitHub Actions repository
+Before the first public release, settle the license and confirm the repository,
+installation guide and release downloads will be publicly readable. Use the
+existing US PostHog project if its token can be public and the project can
+discard client IPs. If Cloud needs private ingestion or different IP settings,
+use a separate project. Disable IP capture, set a usage limit and check that
+a test heartbeat and a feedback submission appear in the intended project. Set the GitHub Actions repository
 variable `SELF_HOSTED_POSTHOG_PROJECT_TOKEN` to its **public** project token
 (`phc_…`). Anyone with the image can read it and submit events, so monitor
 usage and treat reports as untrusted. Keep Patchy Cloud credentials separate.
@@ -3261,8 +3267,16 @@ uses the trusted workflow revision, verifies the archive labels and publishes
 the tested bytes to the Compose repository. A numbered tag can only be reused
 with its original digest. An older rerun cannot move `latest` back.
 
-Only after a successful push, a separate job creates the GitHub release at
-that SHA. Its notes come from the build's What's new, including the machine-readable
+After the push, a separate job first pulls the numbered image without credentials.
+The first push can create a private package. In that case the job stops before
+announcing it. Once cleared for distribution, make the GHCR package public and
+rerun the failed job. Check a fresh anonymous install from the guide.
+
+The job attaches `patchy-self-hosted.tar.gz` (Compose, installer and updater
+from the same commit) to the GitHub release at that SHA. The title and notes
+label the public beta. Keep the regular numeric tag and release type so the
+latest-release API and download link both find it. Its notes come from the
+build's What's new, including the machine-readable
 changes that instances check. The announcement includes only whole changes
 that fit, with a pointer to What’s new for the rest. If even the newest release
 exceeds the machine-readable budget, instances still offer its version and
