@@ -61,10 +61,12 @@ jobs:
           tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane-bin" crane
           echo "$RUNNER_TEMP/crane-bin" >> "$GITHUB_PATH"
       - name: Build and verify the image
+        env:
+          PUBLIC_TOKEN: ${{ vars.SELF_HOSTED_POSTHOG_PROJECT_TOKEN }}
         run: |
-          node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:release --output "$RUNNER_TEMP/self-hosted.tar"
+          node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:release --public-project-token "$PUBLIC_TOKEN" --output "$RUNNER_TEMP/self-hosted.tar"
           docker load --input "$RUNNER_TEMP/self-hosted.tar"
-          node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:release
+          node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:release --public-project-token "$PUBLIC_TOKEN"
           node scripts/whats-new-json.mjs > "$RUNNER_TEMP/whats-new.json"
       - uses: actions/upload-artifact@v7
         with:
@@ -115,9 +117,10 @@ jobs:
         run: crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
       - name: Publish the tested image unchanged
         env:
+          PUBLIC_TOKEN: ${{ vars.SELF_HOSTED_POSTHOG_PROJECT_TOKEN }}
           RELEASE: ${{ needs.build.outputs.release }}
         run: |
-          node scripts/self-hosted-publish.mjs push "$COMMIT" "$RELEASE" "$RUNNER_TEMP/artifact/self-hosted.tar" | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/self-hosted-publish.mjs push "$COMMIT" "$RELEASE" "$RUNNER_TEMP/artifact/self-hosted.tar" "$PUBLIC_TOKEN" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # A separate token can announce an image but cannot update its registry tags.
   announce:

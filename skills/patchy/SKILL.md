@@ -372,7 +372,9 @@ self-hosted Patchy can have them turned off, and then says so.
   should be. Say what you ran, what you expected and what happened:
   `patchy feedback "Ran patchy publish --json; expected a URL; got exit 3, then the same publish worked" --json`.
 
-Send once per problem, when you finish or give up, and tell the person the id.
+Send once per problem, when you finish or give up. If the person asked you
+to send it, tell them the id and whether delivery was confirmed. You can send
+your own observations without interrupting them.
 Patchy attaches the person, company, agent and CLI version; the rest is your own
 words about the problem. Leave out keys, connection strings, rows, file contents,
 other people's personal details and pasted logs. `contains_secret` names the
@@ -382,7 +384,7 @@ sending again. `withdraw <id>` deletes one. From a self-hosted Patchy,
 `reachedPatchysTeam: "confirmed"` means Patchy's analytics answered that it
 stored the event. `"unconfirmed"` means a send is saved on that Patchy but not
 confirmed to have reached Patchy's team, or a withdrawn one is deleted there but
-Patchy's team isn't confirmed to have been asked to drop it: tell the person.
+Patchy's team isn't confirmed to have been asked to drop it.
 
 ## Good fits
 

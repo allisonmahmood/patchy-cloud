@@ -60,7 +60,7 @@ export interface Event {
   readonly fields: Fields;
 }
 
-/** The project key configured at runtime. Unset, nothing is ever sent. */
+/** Official images supply a public project token. Unset, nothing is ever sent. */
 export const key = Config.Redacted("PATCHY_RECEIVER_KEY");
 
 /** The key the instance has, if any: one set to nothing but spaces is no key. */
@@ -71,7 +71,7 @@ export const configuredKey = Config.option(key).pipe(
 /**
  * An address the receiver can be at: an http(s) URL, under a path if a proxy's has one, with no
  * credentials, query or fragment, which would be shown wherever the address is, or carry the
- * capture path inside them. `scripts/build-server-image.mjs` refuses the same.
+ * capture path inside them. Only a runtime override can change the address.
  */
 const Address = Schema.String.check(
   Schema.makeFilter(
@@ -123,7 +123,7 @@ const options = { process_person_profile: false, disable_skew_correction: true }
  * PostHog's own properties on every event, after the fields so none can replace them: no location
  * looked up, and a placeholder where PostHog would otherwise keep the address the request came
  * from as `$ip`. PostHog's servers see that address, as any server does; this asks that it not be
- * kept, and Patchy's receiving project is set to discard it.
+ * kept, and the receiving project must be configured to discard it.
  */
 const controls = { $geoip_disable: true, $ip: "0.0.0.0" };
 

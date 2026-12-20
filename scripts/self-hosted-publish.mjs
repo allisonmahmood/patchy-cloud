@@ -49,8 +49,18 @@ const tagsOf = (repo) => {
   throw new Error(`Cannot list ${repo}: ${result.error ?? result.stderr}`);
 };
 
+// The only reporting setting allowed in an official image. The project token is public.
+export const receiverSetting = (token) => {
+  if (typeof token !== "string" || !/^phc_[A-Za-z0-9_-]+$/.test(token))
+    throw new Error(
+      "Set SELF_HOSTED_POSTHOG_PROJECT_TOKEN to the dedicated public PostHog project token."
+    );
+  return `PATCHY_RECEIVER_KEY=${token}`;
+};
+
 // Serialized by the workflow. A retry can finish moving latest without ever changing a number.
-export const publish = (repo, commit, release, archive) => {
+export const publish = (repo, commit, release, archive, projectToken) => {
+  const receiver = receiverSetting(projectToken);
   const id = idOf(release);
   const read = (file) => JSON.parse(run("tar", "-xOf", archive, "--", `./${file}`));
   const images = read("manifest.json");
@@ -62,12 +72,19 @@ export const publish = (repo, commit, release, archive) => {
     !config.Env.includes(`PATCHY_DEPLOYMENT_REVISION=${commit}`)
   )
     throw new Error("The image does not match the deployed commit and release.");
-  // The pinned Bun base and our three runtime settings are the entire public environment.
+  // Check the tested archive against the intended receiver again before pushing.
+  if (!config.Env.includes(receiver))
+    throw new Error("The image lacks the expected public project token.");
   if (
     config.Env.some(
       (pair) =>
         !/^(PATH|BUN_INSTALL_BIN|BUN_RUNTIME_TRANSPILER_CACHE_PATH)=/.test(pair) &&
-        !["NODE_ENV=production", "PORT=3000", `PATCHY_DEPLOYMENT_REVISION=${commit}`].includes(pair)
+        ![
+          "NODE_ENV=production",
+          "PORT=3000",
+          `PATCHY_DEPLOYMENT_REVISION=${commit}`,
+          receiver
+        ].includes(pair)
     )
   )
     throw new Error("Refusing to publish an image with instance settings.");
