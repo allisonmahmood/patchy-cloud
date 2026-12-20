@@ -16,7 +16,7 @@ import { ddl, type Migrations } from "@patchy/sql";
  * migrates (`StartedRelease.migrate`). It stays empty on Patchy Cloud and in development.
  */
 const hosting: Migrations = {
-  "0056_started_release": ddl(
+  "0057_started_release": ddl(
     `CREATE TABLE started_release (
       only_row BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
       release TEXT NOT NULL

@@ -13,7 +13,7 @@ import * as StartedRelease from "./StartedRelease.js";
 
 /** The record without its newest step: the build before it. */
 const older = Object.fromEntries(
-  Object.entries(migrations).filter(([key]) => key !== "0056_started_release")
+  Object.entries(migrations).filter(([key]) => key !== "0057_started_release")
 );
 
 /** A self-hosted start of `release`, with `PATCHY_ALLOW_OLDER_IMAGE` as `allow` sets it. */
@@ -50,7 +50,7 @@ it.layer(Testing.emptyLayer({}))("a self-hosted database's releases", (it) => {
     Effect.gen(function* () {
       yield* start("0.52.0");
       expect(yield* recorded).toEqual(["0.52.0"]);
-      expect(yield* highest).toBe(56);
+      expect(yield* highest).toBe(57);
       yield* start("0.53.0");
       expect(yield* recorded).toEqual(["0.53.0"]);
     })
@@ -94,11 +94,11 @@ it.layer(Testing.emptyLayer(older))("a database from before the record", (it) =>
     Effect.gen(function* () {
       yield* start("0.51.0");
       expect(yield* recorded).toEqual(["0.51.0"]);
-      expect(yield* highest).toBe(56);
+      expect(yield* highest).toBe(57);
       // The build before the record, at a release no older: refused by the migration it lacks.
       const refused = yield* start("0.51.0", older).pipe(Effect.flip);
       expect(refused.message).toBe(
-        "This database has run a release newer than this image's 0.51.0, which doesn't have its migration 56. A database never goes back to an older release, so Patchy won't start. Start that release or newer, or restore the pre-update backup to a new project with sh update.sh --restore backups/<folder>. PATCHY_ALLOW_OLDER_IMAGE=true starts this image anyway, at the risk of what the newer release wrote."
+        "This database has run a release newer than this image's 0.51.0, which doesn't have its migration 57. A database never goes back to an older release, so Patchy won't start. Start that release or newer, or restore the pre-update backup to a new project with sh update.sh --restore backups/<folder>. PATCHY_ALLOW_OLDER_IMAGE=true starts this image anyway, at the risk of what the newer release wrote."
       );
     })
   );
