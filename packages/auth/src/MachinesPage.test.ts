@@ -21,14 +21,14 @@ import * as MachineTokens from "./MachineTokens.js";
 import * as Receipt from "./Receipt.js";
 import * as Session from "./Session.js";
 import { clerkEnv, signedInCookies, signSession } from "./testing.js";
-import { NodeCryptography, switcherRelay } from "@patchy/core";
+import { Deployment, NodeCryptography, switcherRelay } from "@patchy/core";
 
 const env = clerkEnv();
 const base = env.PATCHY_PUBLIC_BASE_URL!;
 const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
 const services = Layer.mergeAll(
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Teams.layer,
   InviteMail.layerRecording

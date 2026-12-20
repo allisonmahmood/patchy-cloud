@@ -93,6 +93,12 @@ const posted = (path: string, headers: Record<string, string>, body: string) =>
     });
   });
 
+/**
+ * Companies as the seeded template made its own, many to an instance as on Patchy Cloud, for a
+ * test's people to have companies of their own; the instance under test still holds one.
+ */
+const seeding = Companies.make.pipe(Effect.provide(Deployment.layerDevelopment));
+
 /** Ada, the admin of a company of her own named for `key`, signed in: her cookie and user id. */
 const signedIn = Effect.fn("SelfHostedOwnFeatures.signedIn")(function* (key: string) {
   const email = `ada-${key}@example.com`;
@@ -104,7 +110,7 @@ const signedIn = Effect.fn("SelfHostedOwnFeatures.signedIn")(function* (key: str
       password: Redacted.make(password)
     })
   );
-  const { user } = yield* (yield* Companies.Companies).create({
+  const { user } = yield* (yield* seeding).create({
     clerkUserId: userId,
     email,
     userName: "Ada",

@@ -33,6 +33,7 @@ import {
 } from "@patchy/runtime";
 import * as Files from "./Files.js";
 import { companyId, manifest, services, setup, versionId } from "./test/files.js";
+import { Deployment } from "@patchy/core";
 
 const patchId = "filehttptest";
 const publicVersionId = "ver_bbbbbbbbbbbbbbbbbbbbbbbb";
@@ -84,7 +85,7 @@ const dependencies = Layer.mergeAll(
   RuntimeLog.layer,
   Session.layer,
   Users.layer,
-  Companies.layer
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment))
 ).pipe(Layer.provideMerge(services));
 const runtime = Layer.unwrap(
   Effect.map(Files.make, (files) => RuntimeProduction.layer({ me, ...files }))

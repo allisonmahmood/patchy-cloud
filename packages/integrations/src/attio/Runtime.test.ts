@@ -32,7 +32,7 @@ import * as Reads from "../test/attioReads.js";
 import * as RuntimeTest from "../test/runtime.js";
 import { generate } from "./Generate.js";
 import * as Operations from "./Operations.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 /**
  * Attio journeys over answers in the probe's shapes: the generated client calling back through
@@ -173,7 +173,7 @@ const versionId = "ver_aaaaaaaaaaaaaaaaaaaaaaaa";
 const tier1 = Layer.mergeAll(
   Session.layer,
   WideEvents.layerNoop,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Limits.layer,
   OperatingLimits.layer,

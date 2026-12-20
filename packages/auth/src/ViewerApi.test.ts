@@ -10,7 +10,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { ViewerGroup } from "@patchy/api";
 import { Companies, Users } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import * as Testing from "@patchy/sql/testing";
 import * as Receipt from "./Receipt.js";
 import * as RequireSession from "./RequireSession.js";
@@ -69,7 +69,12 @@ const stored = Effect.fn(function* (person: { readonly clerkUserId: string }) {
 });
 
 it.layer(
-  Layer.mergeAll(Session.layer, Companies.layer, Users.layer, HttpServer.layerServices).pipe(
+  Layer.mergeAll(
+    Session.layer,
+    Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+    Users.layer,
+    HttpServer.layerServices
+  ).pipe(
     Layer.provideMerge(Testing.layer()),
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
     Layer.provideMerge(NodeCryptography.layer)
