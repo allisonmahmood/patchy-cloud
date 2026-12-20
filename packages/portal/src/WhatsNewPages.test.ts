@@ -201,7 +201,7 @@ it.layer(layer)("What's new pages", (it) => {
       assert.notProperty(response.headers, "set-cookie");
       assert.notProperty(response.headers, "access-control-allow-origin");
       assert.deepStrictEqual(yield* response.json, {
-        releases: WhatsNewPages.publicReleases(WhatsNew.releases)
+        releases: WhatsNewPages.publicReleases(WhatsNew.everything)
       });
     })
   );
@@ -222,12 +222,15 @@ describe("a month of What's new", () => {
     patchChanges: []
   });
   // Two releases went out on 7 October, one in September and one in November.
-  const releases = [
-    release(4, "2026-11-02", "Fourth"),
-    release(3, "2026-10-07", "Third", ["Quieter logs."]),
-    release(2, "2026-10-07", "Second"),
-    release(1, "2026-09-30", "First")
-  ];
+  const releases = WhatsNew.shownBy(
+    [
+      release(4, "2026-11-02", "Fourth"),
+      release(3, "2026-10-07", "Third", ["Quieter logs."]),
+      release(2, "2026-10-07", "Second"),
+      release(1, "2026-09-30", "First")
+    ],
+    () => true
+  );
   const october = (seen: number) => WhatsNewPages.render(releases, "2026-10", seen)!.body;
 
   it("shows one month's days, its changes newest first, opening at their permalinks", () => {
@@ -269,28 +272,33 @@ describe("a month of What's new", () => {
     const behindTheScenes = ["Quieter logs."];
     const patchChanges = ["A stricter type."];
     assert.deepStrictEqual(
-      WhatsNewPages.publicReleases([
-        {
-          id: 2,
-          date: "2026-10-08",
-          through: "2".repeat(40),
-          changes: [change("Fixed", "Mended")],
-          behindTheScenes,
-          patchChanges
-        },
-        {
-          id: 1,
-          date: "2026-10-07",
-          through: "1".repeat(40),
-          changes: [
-            change("New", "Added"),
-            change("Fixed", "Mended"),
-            change("Improved", "Faster")
+      WhatsNewPages.publicReleases(
+        WhatsNew.shownBy(
+          [
+            {
+              id: 2,
+              date: "2026-10-08",
+              through: "2".repeat(40),
+              changes: [change("Fixed", "Mended")],
+              behindTheScenes,
+              patchChanges
+            },
+            {
+              id: 1,
+              date: "2026-10-07",
+              through: "1".repeat(40),
+              changes: [
+                change("New", "Added"),
+                change("Fixed", "Mended"),
+                change("Improved", "Faster")
+              ],
+              behindTheScenes,
+              patchChanges
+            }
           ],
-          behindTheScenes,
-          patchChanges
-        }
-      ]),
+          () => true
+        )
+      ),
       [
         {
           id: 1,

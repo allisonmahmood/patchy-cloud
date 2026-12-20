@@ -381,6 +381,8 @@ export const callsDialog = (
 export const renderPage = (input: {
   readonly records: Records;
   readonly notice?: View.Notice;
+  /** Whether Tell Patchy is offered, for asking Patchy for another provider. */
+  readonly tellPatchy: boolean;
 }): Template => {
   const { records } = input;
   const unplaced = records.roles.filter((role) => providerOf(records, role) === undefined);
@@ -412,7 +414,7 @@ export const renderPage = (input: {
         ? refusal(View.feedback(input.notice))
         : View.feedback(input.notice),
     main: empty
-      ? `<div class="page-flow">${View.catalogue(providerOffers(), [], true)}</div>`
+      ? `<div class="page-flow">${View.catalogue(providerOffers(), [], true, input.tellPatchy)}</div>`
       : [
           ...records.providers.map((provider) => providerSection(records, provider)),
           ...(unplaced.length === 0
@@ -428,7 +430,7 @@ export const renderPage = (input: {
 };
 
 /** `/settings/integrations/models?connect`: every provider Patchy keeps a key for, with Connect. */
-export const renderProviders = (records: Records): Template =>
+export const renderProviders = (records: Records, tellPatchy: boolean): Template =>
   settingsPage({
     parent: { label: "Models", href: path },
     title: "Connect a provider",
@@ -438,7 +440,8 @@ export const renderProviders = (records: Records): Template =>
         records.providers.map((provider) => ({
           integration: ProviderPage.pages[provider.integration].integration
         })),
-        true
+        true,
+        tellPatchy
       )}</div>`
     ]
   });

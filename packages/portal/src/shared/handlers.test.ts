@@ -6,6 +6,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { TestClock } from "effect/testing";
 import * as HttpRouter from "effect/http/HttpRouter";
 import { RequireSession } from "@patchy/auth";
+import { WhatsNew } from "@patchy/core";
 import { Patches } from "@patchy/patches";
 import { Prewarm } from "@patchy/runtime";
 import {
@@ -90,7 +91,9 @@ const summaryFor = Effect.fn("HandlersTest.summaryFor")(function* (person: Perso
       company: { id: person.companyId, handle, name: "Northwind" },
       role: person.role,
       whatsNewSeen: 0,
-      singleKeyShortcuts: true
+      singleKeyShortcuts: true,
+      tellPatchy: true,
+      whatsNew: WhatsNew.everything
     })
   );
   return summary === undefined

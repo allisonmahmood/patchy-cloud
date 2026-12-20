@@ -131,6 +131,7 @@ const firstOpens = (patchId: string) =>
 const routes = Layer.mergeAll(
   Pages.layer,
   AuthPages.layer,
+  AuthPages.sessionScript,
   HttpRouter.add("*", "/*", Pages.notFound),
   HttpRouter.middleware(servingHeaders, { global: true })
 );

@@ -13,7 +13,7 @@ import { checkBundle } from "./bundleCheck.js";
 import { LocalError, ReleaseMismatch } from "./CliError.js";
 import { configFailure, executeStamped } from "./executeConfig.js";
 import { safePath } from "./ManagedProject.js";
-import { checkRelease } from "./ReleaseCheck.js";
+import { checkRelease, readRelease } from "./ReleaseCheck.js";
 import { RELEASE } from "./release.js";
 import { processResult } from "./processResult.js";
 import * as Project from "./Project.js";
@@ -58,9 +58,7 @@ export const checkRepoRelease = Effect.fn("checkRepoRelease")(function* (
   const path = yield* Path.Path;
   const instance = yield* Instance.Instance;
   const client = yield* Api.client(token);
-  const release = yield* client
-    .release()
-    .pipe(Effect.catch((error) => Api.classify(error, "Could not read the instance release.")));
+  const release = yield* readRelease(client);
   const packageText = yield* fs.readFileString(path.join(cwd, "package.json")).pipe(
     Effect.mapError(
       (cause) =>

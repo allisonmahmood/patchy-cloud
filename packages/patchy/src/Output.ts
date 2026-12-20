@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Api from "./Api.js";
@@ -82,6 +83,23 @@ export const rememberWarnings = Effect.fn("Output.rememberWarnings")(function* (
   if (Option.isSome(buffer)) for (const line of lines) buffer.value.add(line);
 });
 
+/**
+ * Whether the instance takes requests and feedback, as its release said. It holds until a command
+ * reads a release that says no; an instance released before the field never says.
+ */
+class TakesFeedback extends Context.Service<TakesFeedback, Ref.Ref<boolean>>()(
+  "patchy/Output/TakesFeedback"
+) {}
+
+/** Record what the instance's release says about requests and feedback, for this command's failure. */
+export const rememberRelease = Effect.fn("Output.rememberRelease")(function* (release: {
+  readonly feedback?: boolean;
+}): Effect.fn.Return<void> {
+  const takes = yield* Effect.serviceOption(TakesFeedback);
+  if (Option.isSome(takes) && release.feedback !== undefined)
+    yield* Ref.set(takes.value, release.feedback);
+});
+
 /** Already rendered; carries only the exit code, so the runtime prints nothing more. */
 class Failed extends Data.Error<{ readonly code: number }> {
   readonly [Runtime.errorExitCode]: number;
@@ -106,7 +124,8 @@ const unhintedCommands: ReadonlySet<Api.CurrentCommand["Service"]> = new Set(["f
  * a defect is `Unexpected error: <message>` and exit 1, with the stack only
  * at `--log-level debug`. Interruption is left to the runtime, which exits 130.
  * A defect, or an instance answer the CLI could not use, also offers `patchy
- * feedback`: the line after the message, or `feedbackHint` under `--json`.
+ * feedback`: the line after the message, or `feedbackHint` under `--json`. It
+ * doesn't once the instance's release has said it takes no requests or feedback.
  */
 export const contract = <A, R>(handler: Effect.Effect<A, CliError, R>) =>
   Effect.gen(function* () {
@@ -115,21 +134,24 @@ export const contract = <A, R>(handler: Effect.Effect<A, CliError, R>) =>
     const command = yield* Effect.serviceOption(Api.CurrentCommand);
     const hintable = !Option.exists(command, (name) => unhintedCommands.has(name));
     const warnings = new Set<string>();
-    const fail = (error: string, kind: CliError["kind"], details = {}, unexpected = false) => {
-      const offer = unexpected && hintable;
-      return Console.error(
-        json
-          ? toJson({
-              ok: false,
-              error,
-              kind,
-              ...details,
-              ...(offer ? { feedbackHint: FEEDBACK_HINT } : {}),
-              ...(warnings.size === 0 ? {} : { warnings: [...warnings] })
-            })
-          : [...warnings, error, ...(offer ? [FEEDBACK_HINT] : [])].join("\n")
-      ).pipe(Effect.andThen(new Failed({ code: exitCode(kind) })));
-    };
+    const takesFeedback = yield* Ref.make(true);
+    const fail = (error: string, kind: CliError["kind"], details = {}, unexpected = false) =>
+      Effect.gen(function* () {
+        const offer = unexpected && hintable && (yield* Ref.get(takesFeedback));
+        yield* Console.error(
+          json
+            ? toJson({
+                ok: false,
+                error,
+                kind,
+                ...details,
+                ...(offer ? { feedbackHint: FEEDBACK_HINT } : {}),
+                ...(warnings.size === 0 ? {} : { warnings: [...warnings] })
+              })
+            : [...warnings, error, ...(offer ? [FEEDBACK_HINT] : [])].join("\n")
+        );
+        return yield* new Failed({ code: exitCode(kind) });
+      });
     // No answer at all may be the network's; an answer the CLI could not use, or a relayed
     // defect of the installed CLI's, offers feedback.
     const failKnown = (error: Exclude<CliError, RejectedError>) =>
@@ -145,6 +167,7 @@ export const contract = <A, R>(handler: Effect.Effect<A, CliError, R>) =>
       fail(error.message, error.kind, refusalDetails(error));
     return yield* handler.pipe(
       Effect.provideService(WarningBuffer, warnings),
+      Effect.provideService(TakesFeedback, takesFeedback),
       Effect.catchTags({
         LocalError: failKnown,
         RejectedError: failRejected,

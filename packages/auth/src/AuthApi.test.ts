@@ -11,6 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Analytics } from "@patchy/analytics";
 import {
   Authorization as AuthorizationTag,
+  feedbackSwitchOn,
   PatchyApi,
   PollDeviceLoginRequest,
   StartDeviceLoginRequest
@@ -41,6 +42,7 @@ const anonymous = HttpApiMiddleware.layerClient(AuthorizationTag, ({ next, reque
 const client = HttpApiTest.groups(PatchyApi, ["auth"]);
 const layer = Layer.mergeAll(AuthApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(Authorization.layer),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(DeviceLogins.layer),
   Layer.provideMerge(Layer.mergeAll(Analytics.layerNoop, Limits.layer)),
   Layer.provideMerge(MachineTokens.layer),

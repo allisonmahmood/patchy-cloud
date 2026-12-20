@@ -16,6 +16,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { installCommand } from "@patchy/api";
+import { Deployment } from "@patchy/core";
 
 export class InstallerUnavailable extends Schema.TaggedError<InstallerUnavailable>()(
   "InstallerUnavailable",
@@ -45,12 +46,18 @@ export class SetupPickup extends Context.Service<
 /** A JavaScript string literal, as the installer source writes its base URL. */
 const literal = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
-/** The agent-facing introduction; the installed global skill owns everything after login. */
-const llms = (base: string, setup?: string) => {
+/**
+ * The agent-facing introduction; the installed global skill owns everything after login. Clerk's
+ * waitlist is named only where the deployment allows Clerk.
+ */
+const llms = (base: string, waitlist: boolean, setup?: string) => {
   const login = `login --api-url '${base}'${setup === undefined ? "" : ` --setup '${setup}'`} --json`;
+  const beta = waitlist
+    ? ` Patchy Cloud is in private beta: signing in at ${base} needs an invitation from the person's company or an approved spot on the waitlist.`
+    : "";
   return `# Patchy Cloud
 
-> A private cloud for a company's internal tools. People at a company, and their agents, build patches, anything from a single page to a full CRM, and publish them to their company's cloud. Patchy Cloud is in private beta: signing in at ${base} needs an invitation from the person's company or an approved spot on the waitlist.
+> A private cloud for a company's internal tools. People at a company, and their agents, build patches, anything from a single page to a full CRM, and publish them to their company's cloud.${beta}
 
 This page sets up Patchy on this machine for ${base}. After login, the installed \`patchy\` skill covers publishing pages, starting tools and finding what the company already has.
 
@@ -98,7 +105,8 @@ export const layer = HttpRouter.use((router) =>
       .readFileString(file)
       .pipe(Effect.mapError((cause) => new InstallerUnavailable({ path: file, cause })));
     const installer = source.replace(literal("__PATCHY_PUBLIC_BASE_URL__"), () => literal(base));
-    const intro = llms(base);
+    const { allowsClerk } = yield* Deployment.Deployment;
+    const intro = llms(base, allowsClerk);
     const pickup = yield* Effect.serviceOption(SetupPickup);
     yield* router.add(
       "GET",
@@ -113,7 +121,7 @@ export const layer = HttpRouter.use((router) =>
                 .pickUp(value, request.remoteAddress)
                 .pipe(Effect.catchCause(() => Effect.succeed(false)))
             : false;
-        return HttpServerResponse.text(live ? llms(base, value!) : intro, {
+        return HttpServerResponse.text(live ? llms(base, allowsClerk, value!) : intro, {
           contentType: "text/plain; charset=utf-8",
           headers
         });

@@ -2,9 +2,12 @@
  * The `feedback` group of the Patchy API: the CLI's door to `Feedback`. The machine token names
  * the person and company; the `Patchy-Cli` header names the coding agent (`unknown` without one)
  * and the CLI release; the body names only what was sent and the patch whose repo the CLI ran
- * in. Bodies are bounded before they are parsed, and refusals keep the wire's stable codes.
+ * in. Bodies are bounded before they are parsed, and refusals keep the wire's stable codes. Where
+ * the deployment doesn't reach Patchy's team, the group's switch refuses every route before
+ * anything of the request is read.
  */
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -15,11 +18,13 @@ import {
   CurrentIdentity,
   decodeBody,
   FeedbackSent,
+  FeedbackSwitch,
   FileRequest,
   InvalidLink,
   InvalidText,
   LinkRequest,
   type MalformedBody,
+  NotFound,
   PATCHY_CLI_HEADER,
   parsePatchyCli,
   PatchyApi,
@@ -35,6 +40,7 @@ import {
   Submissions,
   Withdrawn
 } from "@patchy/api";
+import { Deployment } from "@patchy/core";
 import * as Feedback from "./Feedback.js";
 
 /** Three times the largest field's worst-case JSON escaping, with room for the rest. */
@@ -121,6 +127,31 @@ const person = Effect.map(CurrentIdentity, (identity) => ({
   userId: identity.user.id,
   companyId: identity.company.id
 }));
+
+/**
+ * Every route's answer where requests and feedback are turned off, because nothing sent reaches
+ * Patchy's team. It is the bare 404 the API gives a route an instance doesn't have, so every CLI
+ * shows its sentence as a refusal, never as a send that may have been stored.
+ */
+const turnedOff = refuse(NotFound, {
+  ok: false,
+  error:
+    "Requests and feedback are turned off on this Patchy, so nothing sent from it reaches Patchy's team."
+});
+
+/**
+ * The group's switch, as the deployment sets it: every route runs where Patchy's team is reached,
+ * and elsewhere each answers `turnedOff` before its query, path or body is decoded. The group's
+ * layer provides it alongside, so a test server of this group finds it.
+ */
+const feedbackSwitch = Layer.effect(
+  FeedbackSwitch,
+  Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) =>
+    FeedbackSwitch.of(
+      reachesPatchysTeam ? (httpEffect) => httpEffect : () => Effect.succeed(turnedOff)
+    )
+  )
+);
 
 export const layer = HttpApiBuilder.group(PatchyApi, "feedback", (handlers) =>
   Effect.gen(function* () {
@@ -221,4 +252,4 @@ export const layer = HttpApiBuilder.group(PatchyApi, "feedback", (handlers) =>
         }).pipe(Effect.orDie)
       );
   })
-);
+).pipe(Layer.provideMerge(feedbackSwitch));

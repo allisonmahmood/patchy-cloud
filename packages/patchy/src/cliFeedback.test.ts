@@ -1,10 +1,11 @@
 // `patchy request` and `patchy feedback` through the bundled CLI: what they send, their two
-// outputs, what they check before sending, and how each refusal, an instance without them and a
-// lost answer exit.
+// outputs, what they check before sending, and how each refusal, an instance without them, a
+// self-hosted instance and a lost answer exit.
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { cpSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { lookFixtureDir } from "../../../test/look-fixtures.js";
 import {
   cliChildren,
   cliPath,
@@ -636,5 +637,55 @@ describe("refusals", () => {
     // Away from a send the same answer is still the instance's: listing changes nothing.
     const listed = await runCli(["request", "list", "--json"], { env: env(instance.url) });
     expect(listed.status).toBe(2);
+  });
+});
+
+describe("on a self-hosted instance", () => {
+  const notTaken =
+    "Requests and feedback are turned off on this Patchy, so nothing sent from it reaches Patchy's team.";
+
+  it("request and feedback are exit 2 in the instance's words, and never say they sent", async () => {
+    const instance = await stubInstance(
+      (_request, respond) => respond(404, { ok: false, error: notTaken }),
+      undefined,
+      undefined,
+      undefined,
+      false
+    );
+    for (const args of [
+      ["request", "Gmail integration"],
+      ["feedback", "Something odd"]
+    ]) {
+      const json = await runCli([...args, "--json"], { env: env(instance.url) });
+      expect(json, args[0]).toMatchObject({ status: 2, stdout: "" });
+      expect(JSON.parse(json.stderr)).toEqual({ ok: false, error: notTaken, kind: "rejected" });
+      const text = await runCli(args, { env: env(instance.url) });
+      expect(text, args[0]).toMatchObject({ status: 2, stdout: "", stderr: `${notTaken}\n` });
+    }
+  });
+
+  it("a failure after its release says it takes no feedback offers no patchy feedback", async () => {
+    const look = path.join(tempDir(), "look");
+    cpSync(lookFixtureDir("patchy"), look, { recursive: true });
+    const args = ["look", "publish", look, "--note", "darker"];
+    const failing: Parameters<typeof stubInstance>[0] = (_request, respond) =>
+      respond(500, { message: "Internal error" });
+    const [selfHosted, older] = await Promise.all([
+      stubInstance(failing, undefined, undefined, undefined, false),
+      // An instance released before its release said offers it as before.
+      stubInstance(failing)
+    ]);
+    const [text, json, olderText] = await Promise.all([
+      runCli(args, { env: env(selfHosted.url) }),
+      runCli([...args, "--json"], { env: env(selfHosted.url) }),
+      runCli(args, { env: env(older.url) })
+    ]);
+    expect(api(selfHosted.requests).map((request) => request.url)).toContain("/api/release");
+    expect(text.status).toBe(3);
+    expect(text.stderr).not.toContain(hint);
+    expect(json.status).toBe(3);
+    expect(JSON.parse(json.stderr)).not.toHaveProperty("feedbackHint");
+    expect(olderText.status).toBe(3);
+    expect(olderText.stderr).toContain(hint);
   });
 });

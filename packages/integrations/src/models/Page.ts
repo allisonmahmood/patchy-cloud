@@ -362,7 +362,11 @@ const page = Effect.fn("ModelsPage.page")(function* (
   const records = overlay?.records ?? (yield* load(viewer));
   return {
     title: "Models",
-    ...ModelsView.renderPage({ records, ...(notice === undefined ? {} : { notice }) }),
+    ...ModelsView.renderPage({
+      records,
+      ...(notice === undefined ? {} : { notice }),
+      tellPatchy: viewer.tellPatchy
+    }),
     ...(overlay === undefined ? {} : { overlay: overlay.html }),
     status: overlay?.status ?? notice?.status
   } satisfies ConnectionPage.Page;
@@ -627,7 +631,10 @@ export const read = Effect.fn("ModelsPage.read")(function* (
     return yield* target.kind === "connect" ? unshipped(viewer, target.provider) : absent(viewer);
   if (target.kind === "connect") return yield* connectForm(viewer, target.provider, {});
   if (query.has("connect"))
-    return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
+    return {
+      title: "Connect a provider",
+      ...ModelsView.renderProviders(yield* load(viewer), viewer.tellPatchy)
+    };
   const calls = query.get("calls");
   if (calls !== null) return yield* callsPage(viewer, calls);
   const action = dialogs.find((name) => query.has(name));
@@ -652,7 +659,11 @@ export const read = Effect.fn("ModelsPage.read")(function* (
     const notice = testReceipt(records, row);
     return {
       title: "Models",
-      ...ModelsView.renderPage({ records, ...(notice === undefined ? {} : { notice }) })
+      ...ModelsView.renderPage({
+        records,
+        ...(notice === undefined ? {} : { notice }),
+        tellPatchy: viewer.tellPatchy
+      })
     } satisfies ConnectionPage.Page;
   }
   return yield* page(viewer, key !== null && isResult(key) ? { message: results[key] } : undefined);
