@@ -174,7 +174,7 @@ const dropQuotedValues = (error: SqlError) =>
     }
   });
 
-/** better-auth's fields as `0052_password_sign_in` names their columns. */
+/** better-auth's fields as `0053_password_sign_in` names their columns. */
 const columns = {
   user: {
     modelName: "auth_users",

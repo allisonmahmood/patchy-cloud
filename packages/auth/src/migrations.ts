@@ -5,7 +5,7 @@
  * device login was confirmed, id 22 adds agent connections and their tokens, id 23 the
  * codes a consent's approval issues, id 26 the sign-ins Home has seen for the Final step
  * panel, id 27 the setup links that tie an agent's setup to that panel, id 34 beta links, and
- * id 52 a self-hosted instance's own accounts and browser sessions.
+ * id 53 a self-hosted instance's own accounts and browser sessions.
  */
 import { ddl, type Migrations } from "@patchy/sql";
 
@@ -164,7 +164,7 @@ export const migrations: Migrations = {
   // its fields mapped to these snake_case columns. Every database gets them; only a self-hosted
   // instance writes to them, so Patchy Cloud's stay empty. A person's `users.clerk_user_id` is
   // their `auth_users.id`. Users' deactivation deletes their `auth_sessions` rows.
-  "0052_password_sign_in": ddl(
+  "0053_password_sign_in": ddl(
     `CREATE TABLE auth_users (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
