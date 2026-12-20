@@ -32,6 +32,7 @@ import { sha256 } from "../../../test/crypto.js";
 import { migrations } from "./migrations.js";
 import * as SelfHosted from "./SelfHosted.js";
 import * as Server from "./Server.js";
+import * as ResetPage from "./ResetPage.js";
 import * as SetupPage from "./SetupPage.js";
 import { html, publishBody, raw } from "./test/server.js";
 
@@ -58,7 +59,7 @@ const instance = (settings: Record<string, string> = {}, database: Record<string
           ImapNetwork.layer,
           ModelsSource.refusing
         ]),
-        Layer.provideMerge(Layer.merge(SetupPage.layer, InviteMail.layerFailing)),
+        Layer.provideMerge(Layer.merge(ResetPage.layer, InviteMail.layerFailing)),
         Layer.provideMerge(MachineTokens.layer),
         Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
         Layer.provideMerge(NodeHttpServer.layerTest),
@@ -306,10 +307,17 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
   it.effect("answers 503 to all but the health routes while it can't tell if it is set up", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const hidden = Effect.acquireRelease(
-        sql`ALTER TABLE companies RENAME TO companies_hidden`,
-        () => sql`ALTER TABLE companies_hidden RENAME TO companies`.pipe(Effect.orDie)
+      // The database gone from under the gate and from under each link's page.
+      const hidden = Effect.forEach(["companies", "invites", "reset_links"], (table) =>
+        Effect.acquireRelease(
+          sql`ALTER TABLE ${sql(table)} RENAME TO ${sql(`${table}_hidden`)}`,
+          () =>
+            sql`ALTER TABLE ${sql(`${table}_hidden`)} RENAME TO ${sql(table)}`.pipe(Effect.orDie)
+        )
       );
+      const token = "t".repeat(43);
+      // A browser that opened an earlier link still holds its ticket.
+      const holding = (cookie: string) => ({ headers: { cookie: `${cookie}=an-earlier-ticket` } });
       const answers = yield* Effect.scoped(
         Effect.andThen(
           hidden,
@@ -318,16 +326,71 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
             send("/setup"),
             send("/install.mjs"),
             send("/api/release"),
-            send("/mcp", { method: "POST", body: "{}" })
+            send("/mcp", { method: "POST", body: "{}" }),
+            // A link opened then is its own page's to answer: off its secret's address, with any
+            // earlier ticket ended, before the 503 is drawn.
+            send("/setup?code=a-code", holding("patchy_setup")),
+            send(`/invite?token=${token}`, holding("patchy_invite")),
+            send(`/RESET/?token=${token}`, holding("patchy_reset")),
+            // The query is all that follows the first `?`, as the page reads it.
+            send(`/reset?from=a?b&token=${token}`, holding("patchy_reset")),
+            send("/setup?unavailable"),
+            send("/invite?unavailable"),
+            send(`/sign-in?token=${token}`),
+            send(`/invite?token=${token}`, { method: "POST" }),
+            // A code that is empty, or empty before another, is a code all the same.
+            send("/setup?code=", holding("patchy_setup")),
+            send("/setup?code=&code=a-code", holding("patchy_setup")),
+            // After a second `?` the name is `?token`, to the gate as to the page.
+            send(`/invite??token=${token}`, holding("patchy_invite")),
+            send(`/reset??token=${token}`, holding("patchy_reset")),
+            send("/setup??code=a-code", holding("patchy_setup")),
+            // Another link's secret opens nothing here, so the gate answers.
+            send("/invite?code=a-code"),
+            send("/reset?code=a-code"),
+            send(`/setup?token=${token}`)
           ])
         )
       );
       assert.deepStrictEqual(
-        answers.map((answer) => answer.status),
-        [200, 503, 503, 503, 503]
+        answers.map((answer) => [
+          answer.status,
+          answer.location,
+          answer.setCookies.map((each) => each.split(";")[0])
+        ]),
+        [
+          [200, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [303, "/setup?unavailable", ["patchy_setup="]],
+          [303, "/invite?unavailable", ["patchy_invite="]],
+          [303, "/reset?unavailable", ["patchy_reset="]],
+          [303, "/reset?unavailable", ["patchy_reset="]],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [303, "/setup?unavailable", ["patchy_setup="]],
+          [303, "/setup?unavailable", ["patchy_setup="]],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []]
+        ]
       );
       const [, setup, , release, door] = answers;
       assert.include(setup?.body, "Patchy is unavailable");
+      // Each page's 503 is the gate's own, under its referrer policy, not a link page's.
+      const gates = answers.filter(
+        ({ status }, index) => status === 503 && ![2, 3, 4].includes(index)
+      );
+      assert.lengthOf(gates, 11);
+      for (const answer of gates) assert.strictEqual(answer.referrerPolicy, setup?.referrerPolicy);
+      assert.notStrictEqual(setup?.referrerPolicy, answers[5]?.referrerPolicy);
       assert.deepStrictEqual(JSON.parse(release?.body ?? ""), {
         ok: false,
         error: "Patchy is unavailable. Try again shortly."
