@@ -5,12 +5,19 @@ name: Deploy
 # rollback is a run on an earlier merged commit. docs/OPERATIONS.md has the
 # runbooks, including rotating the management secret with the rotation input.
 
+# Only an explicitly requested release of the dispatch head can publish.
+run-name: Deploy ${{ inputs.publish_self_hosted && inputs.rotation == 'release' && inputs.revision == github.sha && 'and publish' || inputs.rotation }} ${{ inputs.revision || github.sha }}
+
 on:
   workflow_dispatch:
     inputs:
       revision:
         description: Merged commit to release, as a full sha (blank releases the head of main; an earlier one is a rollback)
         required: false
+      publish_self_hosted:
+        description: Publish the new What's new release after a successful deploy of this exact main head
+        type: boolean
+        default: false
       rotation:
         description: A step of rotating the management secret (docs/OPERATIONS.md), or a plain release
         type: choice

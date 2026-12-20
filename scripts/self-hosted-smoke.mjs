@@ -22,7 +22,7 @@
 // Usage: node scripts/self-hosted-smoke.mjs [--image patchy-self-hosted:ci] [--project PREFIX]
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -61,13 +61,21 @@ const ports = {
   [projects.old]: await freePort()
 };
 const env = {
-  ...process.env,
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) => ["PATH", "HOME", "XDG_RUNTIME_DIR"].includes(key) || key.startsWith("DOCKER_")
+    )
+  ),
+  PATCHY_GITHUB_APP_ID: "must-not-be-inherited",
+  PATCHY_RECEIVER_KEY: "must-not-be-inherited",
   POSTGRES_PASSWORD: randomBytes(24).toString("hex"),
   PATCHY_DB_PASSWORD: randomBytes(24).toString("hex"),
   PATCHY_IMAGE: values.image
 };
 // Compose files over the shipped one, each a case's change to it. JSON is YAML.
 const overrides = mkdtempSync(path.join(tmpdir(), "patchy-self-hosted-smoke-"));
+const shipped = path.join(overrides, "compose.yaml");
+copyFileSync(path.join(root, "self-hosted/compose.yaml"), shipped);
 const override = (name, services) => {
   const file = path.join(overrides, `${name}.yaml`);
   writeFileSync(file, JSON.stringify({ services }));
@@ -100,7 +108,7 @@ const compose = (project, files, args, timeout) =>
       "compose",
       "--project-name",
       project,
-      ...["self-hosted/compose.yaml", ...files].flatMap((file) => ["--file", file]),
+      ...[shipped, ...files].flatMap((file) => ["--file", file]),
       ...args
     ],
     timeout,
@@ -204,6 +212,8 @@ const logins = (project, files = []) => {
   );
   if (users.join(" ") !== "patchy_platform patchy_provisioning patchy_data")
     throw new Error(`The server signs in as ${users.join(", ")}, not Patchy's three logins.`);
+  if (/^(PATCHY_GITHUB_APP_|PATCHY_RECEIVER_|PATCHY_POSTHOG_|CLERK_)/m.test(server))
+    throw new Error("The stock instance received integration or reporting settings.");
   if (server.includes(env.POSTGRES_PASSWORD))
     throw new Error("The server's environment holds the superuser's password.");
   const held = {
@@ -281,6 +291,20 @@ const fresh = async () => {
   );
   loopbackNeedsPassword(projects.current);
   say("the superuser needs its password over TCP on the Postgres container's own loopback");
+
+  const reported = await fetch(`http://127.0.0.1:${ports[projects.current]}/api/release`, {
+    signal: AbortSignal.timeout(5_000)
+  }).then((response) => (response.ok ? response.json() : undefined));
+  const release = docker([
+    "image",
+    "inspect",
+    "--format",
+    '{{ index .Config.Labels "org.opencontainers.image.version" }}',
+    values.image
+  ]);
+  if (reported?.release !== release)
+    throw new Error(`/api/release reports release ${reported?.release}, not ${release}`);
+  say(`/api/release reports release ${release}`);
 
   const kept = secrets();
   if (!/^600 credential-keys\n600 session-secret\n/.test(kept))
