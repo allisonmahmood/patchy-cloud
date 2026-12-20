@@ -13,9 +13,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# Until the client document reaches main, stacked PRs use our CI branch's document.
+# Until the client document reaches main, use our CI document on all PRs. Stacks can have synthetic bases.
 env:
-  JOURNEY_CLIENT: ${{ github.event_name == 'pull_request' && startsWith(github.base_ref, 'feat/self-hosted-') && 'https://raw.githubusercontent.com/allisonmahmood/patchy-cloud/ci/self-hosted-journey-client/scripts/self-hosted-stack-client.json' || '' }}
+  JOURNEY_CLIENT: ${{ github.event_name == 'pull_request' && 'https://raw.githubusercontent.com/allisonmahmood/patchy-cloud/ci/self-hosted-journey-client/scripts/self-hosted-stack-client.json' || '' }}
 
 jobs:
   server-image:
