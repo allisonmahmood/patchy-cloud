@@ -3,6 +3,8 @@
 # with the installer for a locally built image. For bundled Postgres, keep install.sh
 # and update.sh here and run sh update.sh for a backed-up upgrade. Set
 # PATCHY_UPDATE_CHECK=off in .env.instance to disable GitHub release checks.
+# Official images also send daily usage counts and allow requests and feedback.
+# Set PATCHY_TELEMETRY=off and/or PATCHY_FEEDBACK=off in .env.instance to opt out.
 # Put PATCHY_PRIVATE_ADDRESSES=allow there to connect to internal Postgres, IMAP
 # and OpenAI-compatible endpoints. See docs/OPERATIONS.md for your GitHub App settings.
 # Run docker compose up -d after editing .env.instance.

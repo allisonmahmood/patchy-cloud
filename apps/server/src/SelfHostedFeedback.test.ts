@@ -330,7 +330,13 @@ it.layer(instance({}))("requests and feedback on a self-hosted instance with not
           assert.strictEqual(page.status, 200);
           assert.notInclude(page.body, "saved here");
         }
-        assert.include(mcpRequest.structuredContent, { reachedPatchysTeam: "confirmed" });
+        for (const answer of [mcpRequest, mcpFeedback]) {
+          assert.include(answer.structuredContent, { reachedPatchysTeam: "confirmed" });
+          assert.include(
+            String(answer.structuredContent?.next),
+            "tell them whether delivery was confirmed"
+          );
+        }
         assert.match(
           String(mcpRequest.structuredContent?.next),
           /^Patchy's team has this request, sent as the person you act for\./
@@ -441,6 +447,10 @@ it.layer(instance({}))("requests and feedback on a self-hosted instance with not
         }
         for (const answer of [mcpRequest, mcpFeedback]) {
           assert.include(answer.structuredContent, { reachedPatchysTeam: "unconfirmed" });
+          assert.include(
+            String(answer.structuredContent?.next),
+            "you don’t need to interrupt them"
+          );
           assert.match(
             String(answer.structuredContent?.next),
             /^This Patchy saved this (request|feedback), sent as the person you act for, but couldn't confirm it reached Patchy's team\./

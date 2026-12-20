@@ -201,10 +201,14 @@ const port = kept?.port ?? (await freePort());
 const base = `http://127.0.0.1:${port}`;
 // Compose reads this in place of a .env beside the compose file, which may hold a person's settings:
 // the compose file's settings for this run, kept with it, so update.sh can run on its project too.
-// The stock image has no receiver. Disable the GitHub update check in this throwaway instance.
+// Keep test installs and feedback out of the published image's usage counts.
 const composeFile = path.join(temp, "compose.yaml");
 copyFileSync(path.join(root, "self-hosted/compose.yaml"), composeFile);
-writeFileSync(path.join(temp, ".env.instance"), "PATCHY_UPDATE_CHECK=off\n", { mode: 0o600 });
+writeFileSync(
+  path.join(temp, ".env.instance"),
+  "PATCHY_UPDATE_CHECK=off\nPATCHY_TELEMETRY=off\nPATCHY_FEEDBACK=off\n",
+  { mode: 0o600 }
+);
 const composeEnvFile = path.join(temp, "compose.env");
 if (kept === undefined)
   writeFileSync(

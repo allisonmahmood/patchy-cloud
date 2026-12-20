@@ -281,7 +281,10 @@ try {
     copyFileSync(path.join(root, "self-hosted", file), path.join(restored, file));
   cpSync(savedBackup, path.join(restored, "backups", backupName), { recursive: true });
   // Restore generates both passwords. Keep the port the CLI login names.
-  writeFileSync(path.join(restored, ".env.instance"), "PATCHY_UPDATE_CHECK=off\n");
+  writeFileSync(
+    path.join(restored, ".env.instance"),
+    "PATCHY_UPDATE_CHECK=off\nPATCHY_TELEMETRY=off\nPATCHY_FEEDBACK=off\n"
+  );
   const manifest = readFileSync(path.join(savedBackup, "manifest"));
   const restoredProject = `patchy-restore-${createHash("sha256").update(manifest).digest("hex").slice(0, 12)}`;
   if (

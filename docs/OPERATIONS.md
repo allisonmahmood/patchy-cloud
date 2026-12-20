@@ -2263,6 +2263,12 @@ Keep that link private. The installer refuses an existing project, volumes or
 `.env`. To restart, use `docker compose up -d`. Until setup finishes, retrieve the
 link with `docker compose logs patchy`. Keep this folder private and outside a checkout.
 
+The official image sends [daily usage counts](#the-heartbeat) and enables
+[feedback from people and their agents](#requests-and-feedback) by default.
+To opt out before first start, add `PATCHY_TELEMETRY=off` or `PATCHY_FEEDBACK=off`
+or both to `.env.instance` beside `compose.yaml`. Either choice leaves the daily
+GitHub update check on. Set `PATCHY_UPDATE_CHECK=off` separately to disable it.
+
 ### Integration settings
 
 The image contains no Patchy Cloud application credentials. Nothing copies a developer's
@@ -3035,8 +3041,8 @@ asks PostHog to keep that placeholder rather than the address the request came f
 the request's `PostHog-Sdk-Info`, `patchy-self-hosted/1`, as the event's `$lib` and `$lib_version`.
 The event carries no name, email, host name or company name, no id of a person, a patch or the
 company, and nothing from a patch's content. PostHog's servers see the address each request comes
-from, as any server does; besides the event asking that it not be kept, Patchy's receiving project
-is set to discard client IP data (PostHog's Settings › Project › IP data capture).
+from, as any server does; besides the event asking that it not be kept, the receiving project
+must be configured to discard client IP data (PostHog's Settings › Project › IP data capture).
 
 A heartbeat belongs to a UTC day. The server checks every hour from when it starts, as its sweeps
 do, and sends one when none has been accepted for today. It counts as accepted only when PostHog
@@ -3125,7 +3131,7 @@ and turning requests and feedback on sends no wide events or business events.
 
 Without the receiver key they are off. Start-up logs one line saying
 whether they are on, with how to turn them off, or what turned them off. No page offers the
-setting. `PATCHY_TELEMETRY` and `DO_NOT_TRACK` leave requests and feedback alone: a person chooses
+setting. `PATCHY_TELEMETRY` and `DO_NOT_TRACK` leave requests and feedback alone: a person or their agent chooses
 to send each one.
 
 A submission is one PostHog event, `instance.submission`, sent the way the heartbeat is: to capture
@@ -3225,11 +3231,22 @@ from setup to an MCP client reading a row
 uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
 image the compose file runs.
 
-The image includes no receiver key or address. Stock installations send no heartbeat and
-disable requests and feedback. For isolated tests only, supply `PATCHY_RECEIVER_KEY` and
-`PATCHY_RECEIVER_HOST` to the server at runtime. Neither is read by the image builder.
+Local builds include no receiver key by default. The release workflow alone
+passes `--public-project-token` to the self-hosted builder, which puts it in
+`PATCHY_RECEIVER_KEY` in the image. No application credentials or receiver
+settings are inherited from the build environment. Tests can point the server
+at a recording receiver with `PATCHY_RECEIVER_HOST` and a test key at runtime.
 
 ### Publishing the image
+
+Before publishing, use a dedicated US PostHog project for self-hosted reports.
+Disable IP capture, set a usage limit and check that a test heartbeat and a
+feedback submission appear in that project. Set the GitHub Actions repository
+variable `SELF_HOSTED_POSTHOG_PROJECT_TOKEN` to its **public** project token
+(`phc_…`). Anyone with the image can read it and submit events, so monitor
+usage and treat reports as untrusted. Keep Patchy Cloud credentials separate.
+Publishing refuses a missing or malformed token and checks the archive against
+the configured token before pushing.
 
 Deploy records an explicit request in the run title only for a normal release
 of the exact main head at dispatch. On success, the separate **Publish self-hosted
