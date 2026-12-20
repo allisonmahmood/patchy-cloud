@@ -2,7 +2,7 @@
  * The feedback capability's schema, id 37 in the global migration sequence: the `feedback`
  * schema, where requests and feedback land whichever surface sent them, and the general requests
  * Patchy's team writes. Its own schema, so one read role can see these rows and nothing else
- * (`packages/feedback/read-role.sql`). Id 53 records whether Patchy's team was confirmed to have
+ * (`packages/feedback/read-role.sql`). Id 54 records whether Patchy's team was confirmed to have
  * each submission a self-hosted instance passed on.
  */
 import { ddl, type Migrations } from "@patchy/sql";
@@ -66,7 +66,7 @@ export const migrations: Migrations = {
   // `feedback.submissions`' exclusive lock. Behind a long read its wait would queue every send
   // and list, so, as `0051_runtime_calls_model` does for `runtime_calls`, the step gives up after
   // three seconds and the batch rolls back.
-  "0053_submissions_reached_patchys_team": ddl(
+  "0054_submissions_reached_patchys_team": ddl(
     `SET LOCAL lock_timeout = '3s'`,
     `ALTER TABLE feedback.submissions ADD COLUMN reached_patchys_team BOOLEAN`,
     `SET LOCAL lock_timeout TO DEFAULT`
