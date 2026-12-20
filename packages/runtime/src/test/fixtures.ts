@@ -15,7 +15,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { CURRENT_RELEASE, RuntimeGroup, WIRE_VERSION, type RuntimeFileParams } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { Session } from "@patchy/auth";
+import { PageRequests, Session } from "@patchy/auth";
 import { clerkEnv, PUBLIC_BASE_URL } from "@patchy/auth/testing";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Companies, Users } from "@patchy/companies";
@@ -175,3 +175,17 @@ export const headers = (principal: { userId: string } | null = null) => ({
   "x-patchy-wire": String(WIRE_VERSION),
   "x-patchy-principal": JSON.stringify(principal)
 });
+
+/**
+ * How a self-hosted instance at a plain-HTTP address away from loopback tells its own pages'
+ * requests (`PageRequests`), decided as the server decides it, for a suite that checks a route
+ * under that rule as well as the default.
+ */
+export const plainHttpPageRequests = PageRequests.layer.pipe(
+  Layer.provide([
+    Deployment.layerSelfHosted({ reachesPatchysTeam: false }),
+    ConfigProvider.layer(
+      ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: "http://patchy.home.arpa:8080" })
+    )
+  ])
+);

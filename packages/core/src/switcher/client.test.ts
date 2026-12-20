@@ -65,7 +65,12 @@ describe("the switcher's client", () => {
     const { client, fetch, storage } = await start([() => json(200, list())]);
     expect(fetch).toHaveBeenCalledWith(
       "/switcher.json",
-      expect.objectContaining({ credentials: "same-origin", cache: "no-store" })
+      expect.objectContaining({
+        credentials: "same-origin",
+        cache: "no-store",
+        // Its principal shows the server this page asked where browsers send no Fetch Metadata.
+        headers: { accept: "application/json", "x-patchy-principal": '{"userId":"usr_ada"}' }
+      })
     );
     expect(client.kept().list).toEqual(list());
     expect(readKept(storage, who).list).toEqual(list());
