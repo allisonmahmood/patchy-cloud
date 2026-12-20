@@ -6,7 +6,7 @@
  * names the people stored without one, id 16 records the look's latest restore, id 20
  * adds the agent access switch, id 36 records who accepted which terms, id 38 stores each
  * person's single-key shortcut setting, id 39 adds teams, their members and the history
- * of membership changes, and id 54 keeps a self-hosted invite link's token hash.
+ * of membership changes, and id 55 keeps a self-hosted invite link's token hash.
  */
 import { ddl, type Migrations } from "@patchy/sql";
 
@@ -201,9 +201,9 @@ export const migrations: Migrations = {
   //
   // A nullable column with no default changes only the catalog, and the partial index starts
   // empty, but both take `invites`' locks. Behind a long read their wait would queue every
-  // invitation, so, as `0053_submissions_reached_patchys_team` does, the step gives up after three
+  // invitation, so, as `0054_submissions_reached_patchys_team` does, the step gives up after three
   // seconds and the batch rolls back.
-  "0054_invite_link_tokens": ddl(
+  "0055_invite_link_tokens": ddl(
     `SET LOCAL lock_timeout = '3s'`,
     `ALTER TABLE invites ADD COLUMN link_token_hash TEXT`,
     `CREATE UNIQUE INDEX invites_link_token_hash_idx ON invites(link_token_hash)
