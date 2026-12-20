@@ -41,11 +41,15 @@ trap 'rm -f "$temp"' EXIT
   echo "PATCHY_PORT=${PATCHY_PORT:-8470}"
   if [ -n "${PATCHY_IMAGE-}" ]; then echo "PATCHY_IMAGE=$PATCHY_IMAGE"; fi
 } >"$temp"
-docker compose --env-file "$temp" -f compose.yaml config --quiet
+# A failed first pull must leave a fresh folder ready for another install.
+# Restore has already checked its original image, which can be a local image ID.
+if [ "${1-}" != --prepare ]; then
+  docker compose --env-file "$temp" -f compose.yaml pull --policy missing
+fi
 ln "$temp" .env || fail "Could not create .env. No existing settings were replaced."
 [ "${1-}" = --prepare ] && exit 0
 
-docker compose -f compose.yaml up -d --wait --wait-timeout 120
+docker compose -f compose.yaml up -d --pull never --wait --wait-timeout 120
 until=$(($(date +%s) + 90))
 while [ "$(date +%s)" -lt "$until" ]; do
   link=$(docker compose -f compose.yaml logs --no-log-prefix --no-color patchy | grep '^Set up Patchy at ' | tail -1)

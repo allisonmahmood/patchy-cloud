@@ -27,7 +27,10 @@ tar -xzf patchy-self-hosted.tar.gz
 sh install.sh
 ```
 
-The installer creates a private `.env` with two random database passwords, starts
+The installer pulls the images first. If a download fails, fix the connection
+and run `sh install.sh` again in the same folder.
+
+It then creates a private `.env` with two random database passwords, starts
 both containers and prints a setup link. **Anyone with the link can claim the
 instance.** Keep it and the logs private. If you lose the link before finishing,
 run `docker compose logs patchy`. To restart later, keep this folder and run

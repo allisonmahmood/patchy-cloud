@@ -166,7 +166,10 @@ jobs:
           if sha=$(gh api "$repo/commits/$tag" --jq .sha 2>"$RUNNER_TEMP/tag.err"); then
             [[ "$sha" == "$COMMIT" ]] || { echo "::error::$tag names a different commit"; exit 1; }
             if existing=$(gh api "$repo/releases/tags/$tag" 2>"$RUNNER_TEMP/release.err"); then
-              jq -e '((.draft or .prerelease) | not) and any(.assets[]; .name == "patchy-self-hosted.tar.gz" and .state == "uploaded")' <<<"$existing" >/dev/null
+              jq -e '((.draft or .prerelease) | not) and any(.assets[]; .name == "patchy-self-hosted.tar.gz" and .state == "uploaded")' <<<"$existing" >/dev/null || {
+                echo "::error::Check $tag. It must be a published release with patchy-self-hosted.tar.gz attached."
+                exit 1
+              }
               echo "Already announced $tag at $sha." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
