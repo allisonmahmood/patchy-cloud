@@ -13,7 +13,7 @@ import {
   SqlConnectionStore
 } from "@patchy/integrations";
 import { RuntimeLog } from "@patchy/runtime";
-import { migrate } from "@patchy/sql";
+import { layerFromUrl, migrate } from "@patchy/sql";
 import * as Testing from "@patchy/sql/testing";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -22,6 +22,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
+import { inject } from "vitest";
 import { capabilityMigrations, migrations } from "./migrations.js";
 import { NodeCryptography } from "@patchy/core";
 
@@ -45,6 +46,22 @@ it("allocates migration ids once each, with no gaps", () => {
     ids.map((_, index) => index + 1)
   );
 });
+
+it.effect(
+  "migrates an empty database as the platform login self-hosted/roles.sql makes, its owner and no superuser",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [login] = yield* sql<{ superuser: boolean }>`
+        SELECT rolsuper AS superuser FROM pg_roles WHERE rolname = current_user`;
+      assert.isFalse(login!.superuser);
+      yield* migrate(migrations);
+    }).pipe(
+      Effect.provide(layerFromUrl(Redacted.make(inject("postgres").logins.platformUrl)), {
+        local: true
+      })
+    )
+);
 
 // The first steps after launch that change connections run on databases that already hold them.
 const before = (step: string) =>

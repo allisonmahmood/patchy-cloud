@@ -1,13 +1,18 @@
 // The self-hosted image as a person starts it: `self-hosted/compose.yaml` on new volumes, with only
-// a generated Postgres password set. CI's `self-hosted` job runs this after building the image with
+// its two generated passwords set. CI's `self-hosted` job runs this after building the image with
 // `--target self-hosted`; it needs Docker with compose. It checks that:
 //
 // 1. `/healthz/deep` answers `ok` with the build revision the image carries.
-// 2. The credential key and session secret are made private on the data volume, and a stop and
+// 2. The server's logins are the three Postgres's first start makes, none a superuser, and the
+//    server's environment holds no superuser's password; the logins hold what docs/OPERATIONS.md
+//    › Postgres roles lists and no more, the superuser owns nothing in the platform database, and
+//    neither password is in either container's log. The superuser can't sign in over TCP without
+//    its password, even on the Postgres container's own loopback.
+// 3. The credential key and session secret are made private on the data volume, and a stop and
 //    start keeps both.
-// 3. Under a container memory limit, the start-up line reports worker limits that follow it, and
+// 4. Under a container memory limit, the start-up line reports worker limits that follow it, and
 //    `PATCHY_LIMITS_JSON`'s entries go over them.
-// 4. Against Postgres 16 the server exits with the message that names the minimum version.
+// 5. Against Postgres 16 the server exits with the message that names the minimum version.
 //
 // Each run makes its own compose projects, named from a random suffix after `--project`'s prefix,
 // so two runs never share one. It takes down only those, volumes included, at the end. Every
@@ -24,7 +29,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 
 const { values } = parseArgs({
   options: {
@@ -35,8 +40,8 @@ const { values } = parseArgs({
 const base = `${values.project ?? "patchy-selfhost-smoke"}-${randomBytes(4).toString("hex")}`;
 if (!/^[a-z0-9][a-z0-9_-]*$/.test(base))
   throw new Error(`--project must be lowercase letters, digits, dashes and underscores: ${base}`);
-// The first project runs the compose file as it is, then under a memory limit; the second
-// against Postgres 16.
+// The first project runs the compose file as it is, then under a memory limit; the second against
+// Postgres 16.
 const projects = { current: base, old: `${base}-pg16` };
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const say = (message) => console.log(`[self-hosted] ${message}`);
@@ -51,10 +56,14 @@ const freePort = () =>
 
 const MiB = 1024 ** 2;
 // Each project publishes the server on a port of its own.
-const ports = { [projects.current]: await freePort(), [projects.old]: await freePort() };
+const ports = {
+  [projects.current]: await freePort(),
+  [projects.old]: await freePort()
+};
 const env = {
   ...process.env,
   POSTGRES_PASSWORD: randomBytes(24).toString("hex"),
+  PATCHY_DB_PASSWORD: randomBytes(24).toString("hex"),
   PATCHY_IMAGE: values.image
 };
 // Compose files over the shipped one, each a case's change to it. JSON is YAML.
@@ -141,6 +150,122 @@ const secrets = () =>
     ]
   );
 
+/** One query's JSON answer, as the superuser on the platform database, over Postgres's socket. */
+const asSuperuser = (project, query) =>
+  JSON.parse(
+    compose(
+      project,
+      [],
+      ["exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "patchy", "-AtX", "-c", query]
+    ) || "null"
+  );
+
+/** What docs/OPERATIONS.md › Postgres roles says the logins hold, and nothing else. */
+const plain = {
+  login: true,
+  superuser: false,
+  createrole: false,
+  replication: false,
+  bypassrls: false
+};
+const documented = {
+  roles: [
+    { name: "patchy_data", ...plain, createdb: false, inherit: true },
+    { name: "patchy_platform", ...plain, createdb: false, inherit: true },
+    { name: "patchy_provisioning", ...plain, createdb: true, inherit: false }
+  ],
+  memberships: [
+    { member: "patchy_provisioning", role: "patchy_data", admin: false, inherit: false, set: true }
+  ],
+  // The maintenance databases keep PUBLIC's CONNECT, and hold nothing.
+  databases: [
+    { name: "patchy", owner: "patchy_platform", platform: true, provisioning: false, data: false },
+    { name: "postgres", owner: "postgres", platform: true, provisioning: true, data: true },
+    { name: "template1", owner: "postgres", platform: true, provisioning: true, data: true }
+  ],
+  ownedBySuperuser: null
+};
+
+/**
+ * The server's logins and what they hold: its three URLs name the logins Postgres's first start
+ * makes, none a superuser, its environment holds no superuser's password, and the logins, their
+ * memberships (both ways) and the databases they reach are `documented`'s, with nothing in the
+ * platform database left the superuser's. Neither password is in either container's log.
+ */
+const logins = (project, files = []) => {
+  const server = compose(project, files, ["exec", "-T", "patchy", "env"]);
+  const users = ["DATABASE_URL", "PATCHY_COMPANY_DB_ADMIN_URL", "PATCHY_COMPANY_DB_URL"].map(
+    (name) => {
+      const line = server.split("\n").find((entry) => entry.startsWith(`${name}=`)) ?? "";
+      return URL.canParse(line.slice(name.length + 1))
+        ? new URL(line.slice(name.length + 1)).username
+        : `no ${name}`;
+    }
+  );
+  if (users.join(" ") !== "patchy_platform patchy_provisioning patchy_data")
+    throw new Error(`The server signs in as ${users.join(", ")}, not Patchy's three logins.`);
+  if (server.includes(env.POSTGRES_PASSWORD))
+    throw new Error("The server's environment holds the superuser's password.");
+  const held = {
+    roles: asSuperuser(
+      project,
+      `SELECT json_agg(r ORDER BY name) FROM (SELECT rolname AS name, rolcanlogin AS login,
+        rolsuper AS superuser, rolcreatedb AS createdb, rolcreaterole AS createrole,
+        rolreplication AS replication, rolbypassrls AS bypassrls, rolinherit AS inherit
+        FROM pg_roles WHERE rolname LIKE 'patchy\\_%') r`
+    ),
+    memberships: asSuperuser(
+      project,
+      `SELECT json_agg(m ORDER BY member, role) FROM (SELECT a.rolname AS member, b.rolname AS role,
+        m.admin_option AS admin, m.inherit_option AS inherit, m.set_option AS set
+        FROM pg_auth_members m JOIN pg_roles a ON a.oid = m.member JOIN pg_roles b ON b.oid = m.roleid
+        WHERE a.rolname LIKE 'patchy\\_%' OR b.rolname LIKE 'patchy\\_%') m`
+    ),
+    databases: asSuperuser(
+      project,
+      `SELECT json_agg(d ORDER BY name) FROM (SELECT datname AS name, pg_get_userbyid(datdba) AS owner,
+        has_database_privilege('patchy_platform', datname, 'CONNECT') AS platform,
+        has_database_privilege('patchy_provisioning', datname, 'CONNECT') AS provisioning,
+        has_database_privilege('patchy_data', datname, 'CONNECT') AS data
+        FROM pg_database WHERE datallowconn) d`
+    ),
+    ownedBySuperuser: asSuperuser(
+      project,
+      `SELECT json_agg(name) FROM (
+        SELECT c.oid::regclass::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relowner = to_regrole(current_user) AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'
+        UNION ALL SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.proowner = to_regrole(current_user) AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'
+        UNION ALL SELECT nspname FROM pg_namespace
+          WHERE nspowner = to_regrole(current_user) AND nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema') o`
+    )
+  };
+  if (!isDeepStrictEqual(held, documented))
+    throw new Error(
+      `The logins hold\n${JSON.stringify(held, null, 2)}\nnot\n${JSON.stringify(documented, null, 2)}`
+    );
+  const logged = compose(project, files, ["logs", "--no-color"]);
+  for (const name of ["POSTGRES_PASSWORD", "PATCHY_DB_PASSWORD"])
+    if (logged.includes(env[name])) throw new Error(`A container's log holds ${name}.`);
+};
+
+/** The superuser over TCP on the Postgres container's own loopback, which initdb would trust. */
+const loopbackNeedsPassword = (project) => {
+  try {
+    compose(
+      project,
+      [],
+      ["exec", "-T", "postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-w", "-c", "SELECT"]
+    );
+  } catch (error) {
+    if (String(error.stderr).includes("no password supplied")) return;
+    throw error;
+  }
+  throw new Error(
+    "The superuser signs in over the Postgres container's loopback without a password."
+  );
+};
+
 /** The compose file on new volumes: health, the revision, and secrets that last a restart. */
 const fresh = async () => {
   compose(projects.current, [], ["up", "--detach", "--quiet-pull"], 300_000);
@@ -150,6 +275,12 @@ const fresh = async () => {
       `/healthz/deep answered ${JSON.stringify(first.body)}, not revision ${revision}`
     );
   say(`/healthz/deep answered ok with revision ${revision} ${first.ms} ms after compose up`);
+  logins(projects.current);
+  say(
+    "the server signs in as patchy_platform, patchy_provisioning and patchy_data, none a superuser, holding what the docs list and no more, and no log holds a password"
+  );
+  loopbackNeedsPassword(projects.current);
+  say("the superuser needs its password over TCP on the Postgres container's own loopback");
 
   const kept = secrets();
   if (!/^600 credential-keys\n600 session-secret\n/.test(kept))
