@@ -2,6 +2,7 @@ import { test, expect, prepare } from "./fixtures.js";
 
 test("Escape from a folded sidebar panel returns focus to its button inside Menu", async ({
   page,
+  browserName,
   instance
 }) => {
   await page.setViewportSize({ width: 800, height: 800 });
@@ -12,7 +13,8 @@ test("Escape from a folded sidebar panel returns focus to its button inside Menu
   for (const id of ["whats-new", "account-menu"]) {
     const opener = menu.locator(`[popovertarget="${id}"]`);
     await opener.press("Enter");
-    await page.keyboard.press("Tab");
+    // Safari on macOS skips links with plain Tab. Option+Tab includes them.
+    await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
     await expect(menu.locator(`#${id} a`).first()).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(menu).toBeVisible();
