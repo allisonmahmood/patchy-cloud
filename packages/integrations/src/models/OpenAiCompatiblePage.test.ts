@@ -153,7 +153,7 @@ it.layer(Pages.services(PidgeonSource.layer))(
           const page = (yield* Pages.read(connectPath, owner.user)).html;
           for (const words of [
             "Patchy calls it for text roles only: its model list can't show that it answers a decision.",
-            "Patchy dials it only over https, on port 443, by its name, and only while that name resolves to public internet addresses",
+            "Patchy dials it only over https, on port 443, by its name, and only while that name resolves to addresses this Patchy allows",
             "Patchy never follows a redirect from it, never reaches it through a proxy, and never sends its key to another address.",
             "Calls spend on this endpoint's account, and Patchy sets no spend ceiling",
             'placeholder="https://llm.example.com/v1"'
@@ -184,7 +184,7 @@ it.layer(Pages.services(PidgeonSource.layer))(
           });
           assert.include(
             unresolved.html,
-            "This address doesn't resolve to a public address, which is all Patchy dials."
+            "This name doesn't resolve or points to an address this Patchy doesn't allow."
           );
           // And so is one whose name resolves to a private network's address.
           const { source, open } = yield* sourceOver(fake, ["10.0.0.5"]);
@@ -196,7 +196,7 @@ it.layer(Pages.services(PidgeonSource.layer))(
           assert.strictEqual(intranet.status, 400);
           assert.include(
             intranet.html,
-            "This address doesn't resolve to a public address, which is all Patchy dials."
+            "This name doesn't resolve or points to an address this Patchy doesn't allow."
           );
           assert.lengthOf(fake.entries, before);
           assert.lengthOf(yield* store.providers(owner.company.id), 0);
@@ -664,9 +664,9 @@ it.layer(Pages.services(PidgeonSource.layer))(
           );
           assert.include(
             refused.html,
-            "resolves to an address that isn't public, which Patchy never dials, so nothing was sent."
+            "resolves to an address this Patchy doesn't allow, so nothing was sent."
           );
-          assert.include(refused.html, "Change it to an address that resolves to public ones.");
+          assert.include(refused.html, "Check the endpoint and its network settings.");
           assert.include(refused.html, `href="${dialog(provider.id, "readdress")}"`);
           assert.include(refused.html, "Change address");
           assert.lengthOf(fake.entries, sent);

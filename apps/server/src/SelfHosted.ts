@@ -435,8 +435,8 @@ export const addressLines = (publicUrl: URL) => ({
 /**
  * Whether what people and their agents send with Tell Patchy, `patchy request`, `patchy feedback`
  * and `tell_patchy` reaches Patchy's team, or what turned that off. Nothing else connects an
- * instance to Patchy, so it is on by default. Telemetry's switches leave it alone: a person
- * chooses to send each one.
+ * instance to Patchy, so it is on by default. Telemetry's switches leave it alone. A person or their
+ * agent chooses to send each one.
  */
 export type RequestsAndFeedback =
   { readonly on: true } | { readonly on: false; readonly by: "PATCHY_FEEDBACK" | "image" };

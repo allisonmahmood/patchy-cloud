@@ -2,6 +2,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { ImapPort } from "@patchy/api";
+import * as Addresses from "../IntegrationAddresses.js";
 import { isPublicAddress } from "@patchy/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -38,6 +39,7 @@ export class Network extends Context.Service<
     /** Every address `host` resolves to. A session asks once and dials only the answer. */
     readonly resolve: (host: string) => Effect.Effect<ReadonlyArray<string>, LookupFailed>;
     /** Whether `address`, resolved for `host`, may be dialled: production admits public ones only. */
+    readonly policy?: Addresses.Policy | undefined;
     readonly admits: (host: string, address: string) => boolean;
     /** Where a checked address is dialled: production dials it at the typed port. */
     readonly destination: (target: Target) => { readonly address: string; readonly port: number };
@@ -59,15 +61,18 @@ const system = Effect.fn("Imap.lookup")((host: string) =>
   }).pipe(Effect.map((found) => found.map(({ address }) => address)))
 );
 
-/** Production's network: the system's resolver, public addresses only, the system's CAs. */
-export const layer = Layer.succeed(
+/** Use the system resolver and CAs. Only self-hosting can allow private addresses. */
+export const layer = Layer.effect(
   Network,
-  Network.of({
-    resolve: system,
-    admits: (_host, address) => isPublicAddress(address),
-    destination: ({ address, port }) => ({ address, port }),
-    ca: () => undefined
-  })
+  Effect.map(Addresses.policy, (policy) =>
+    Network.of({
+      policy,
+      resolve: system,
+      admits: (_host, address) => Addresses.admits(policy, address),
+      destination: ({ address, port }) => ({ address, port }),
+      ca: () => undefined
+    })
+  )
 );
 
 /**

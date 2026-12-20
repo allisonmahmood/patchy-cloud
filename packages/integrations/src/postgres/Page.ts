@@ -115,7 +115,7 @@ const connectionString: Fields.Spec = {
   name: "credentials",
   field: "credentials",
   label: "Connection string",
-  hint: "With a password and sslmode=verify-full, for a database reachable from the internet. Encrypted, and never shown again.",
+  hint: "With a password and sslmode=verify-full, for a database this Patchy can reach. Encrypted, and never shown again.",
   autocomplete: "new-password"
 };
 

@@ -197,10 +197,11 @@ const tlsPostgres = Effect.gen(function* () {
   );
   const trust = (enabled: boolean) =>
     Effect.sync(() => setDefaultCACertificates(enabled ? [...roots, root] : roots));
-  // Replace only the external destination. SourceClient still admits the public DNS answer,
+  // Replace only the external destination. SourceClient still checks the private DNS answers,
   // negotiates PostgreSQL TLS and verifies the original credential hostname and CA.
   const network = SourceNetwork.SourceNetwork.of({
-    resolve: () => Effect.succeed([{ address: "8.8.8.8" }]),
+    policy: { privateAddresses: "allow", databaseHosts: ["postgres"] },
+    resolve: (name) => Effect.succeed([{ address: name === "postgres" ? "10.1.1.1" : "10.1.1.2" }]),
     socket: Effect.sync(() => {
       const socket = new Socket();
       const connect = socket.connect.bind(socket);

@@ -172,7 +172,7 @@ const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelLi
 const listed = Check.listReading(chat, (body) => Option.getOrUndefined(decodeModelList(body)));
 
 /**
- * A call the pinned dial refused, nothing sent: an address that isn't public, or a stored one
+ * A call the pinned dial refused, nothing sent: an address the instance disallows, or a stored one
  * Patchy can't read or dial, says it is the address's to change.
  */
 const unreached = (refused: Network.AddressRefused): Errors.CallError =>
@@ -190,12 +190,13 @@ const unreadable = unreached(new Network.AddressRefused({ reason: "form" }));
 
 /**
  * The key check's word for an address the pinned dial refused: one that resolves to nothing or to
- * no public address is the address's, one that couldn't be resolved for now an outage.
+ * an address the instance disallows is the address's, one that couldn't be resolved for now an outage.
  */
 const unchecked = (refused: Network.AddressRefused) =>
   new Check.KeyCheckRefused({
     provider: "openai-compatible",
-    reason: refused.reason === "unavailable" ? "unavailable" : "address"
+    reason: refused.reason === "unavailable" ? "unavailable" : "address",
+    ...(refused.privateDisabled ? { privateDisabled: true } : {})
   });
 
 const withheld = () =>

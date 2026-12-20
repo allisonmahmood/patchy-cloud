@@ -1334,9 +1334,11 @@ it never grants or restricts access. No CLI path accepts the secret.
 
 Only host, port, database, user, password and sslmode are accepted. Patchy requires
 TLS with certificate and hostname verification, refuses superusers and roles with
-CREATEDB or CREATEROLE, and rejects private, loopback and metadata addresses after
-DNS resolution. Every source reconnect resolves and checks again: **the database
-must be reachable from the internet over TLS**.
+CREATEDB or CREATEROLE and checks every DNS answer on each connection. By default
+the database must be publicly reachable. On a self-hosted instance, an operator
+can [allow private networks](OPERATIONS.md#integration-settings) for Postgres,
+Email and OpenAI-compatible model endpoints. The instance's own Postgres servers,
+loopback, link-local and metadata addresses stay off limits. TLS is still required.
 
 Before connecting, the form states: **Every member can query this database through
 any patch that declares it, as the role you supply.** The read-only promise is
@@ -1729,11 +1731,11 @@ into their own files, as [Reading Email (IMAP)](#reading-email-imap) says.
 
 - speaks IMAP4rev1 or IMAP4rev2 over TLS 1.2 or later, on port 993, or on 143
   with STARTTLS;
-- presents a certificate from a public authority that names the host the admin
+- presents a trusted certificate that names the host the admin
   types;
 - takes a username and password, or an app password where the host has them;
-- is reachable from the internet, at an address that isn't private, without an
-  IP allowlist. Patchy's outbound addresses change on every deploy.
+- is reachable from the server. Patchy Cloud requires a public address without an
+  IP allowlist. A self-hosted operator can allow private addresses.
 
 Accounts that need Google or Microsoft sign-in don't meet these: Microsoft 365
 turned off password IMAP in 2022, and Gmail needs OAuth or an app password. The
@@ -1760,7 +1762,8 @@ chooses the port and its security as one choice, 993 (TLS) by default or 143
 password is sealed under the keyring together with the endpoint, and goes only
 to that host, after the network checks:
 
-- the host resolves, and every address it resolves to must be public;
+- the host resolves, and every address must be public or on a private network
+  [allowed by the operator](OPERATIONS.md#integration-settings);
 - the session connects to the address it checked, with SNI and certificate
   verification against the typed host, over TLS 1.2 or later, with no switch to
   skip verification; 143 must offer STARTTLS before anything else is sent;
@@ -2200,8 +2203,9 @@ searches the web.
 connect by the address of their API, such as `https://llm.example.com/v1`, and a
 key, sealed together: the one place Patchy's host dials somewhere a company
 chose, with its key attached. Patchy dials it only over `https`, on port 443, by
-its name and never an IP address, and only while that name resolves to public
-addresses: each dial, at connect, its key check, suggestions, a test call and
+its name and never an IP address. Each address must be public or on a private
+network [allowed by the operator](OPERATIONS.md#integration-settings).
+Each dial, at connect, its key check, suggestions, a test call and
 every call, resolves the name once, checks every answer and connects to the
 address it checked, never through a proxy and never following a redirect. Its
 key goes to that address alone: Replace key keeps the address, and Change

@@ -2273,6 +2273,41 @@ per line without quotes, with literal `\n` for line breaks in the private key.
 Run `docker compose up -d` to apply changes. Only the server receives this file.
 GitHub stays hidden without these settings. Incomplete settings stop startup.
 
+For example, put the following lines in `.env.instance`, replacing all five values.
+The callback is `<origin>/settings/integrations/github/callback` and the setup URL
+is `<origin>/settings/integrations/github/setup`. The origin is your instance's
+`PATCHY_PUBLIC_BASE_URL`. Keep the file private and back it up separately.
+
+```dotenv
+PATCHY_GITHUB_APP_ID=your-app-id
+PATCHY_GITHUB_APP_SLUG=your-app-slug
+PATCHY_GITHUB_APP_CLIENT_ID=your-client-id
+PATCHY_GITHUB_APP_CLIENT_SECRET=your-client-secret
+PATCHY_GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nyour-key-here\n-----END RSA PRIVATE KEY-----
+```
+
+After `docker compose up -d`, an admin connects repositories from Integrations.
+Remove all five settings and recreate the server to hide GitHub again. For
+Postgres, PostHog Cloud, Pidgeon, Attio, Email and Notion, admins enter their
+own connection details in Integrations. For Models, first set `PATCHY_MODELS=true`
+in the same file, then connect a provider there. The PostHog integration reads
+your project and has no bearing on Patchy's usage reporting.
+
+**Private networks.** The server must already be able to route to the source.
+Set `PATCHY_PRIVATE_ADDRESSES=allow` in `.env.instance` and run `docker compose up -d`
+to allow private IPv4, shared address space (including tailnets) and unique-local
+IPv6 for Postgres, IMAP and OpenAI-compatible endpoints. Remove the setting or
+use `deny` and recreate the server to return to public addresses only. This does
+not change who can build with a connection, where MCP reads client documents,
+or the setting on Patchy Cloud. Never use Patchy's own Postgres host for a
+connection. Patchy refuses the configured database hosts and their resolved addresses.
+
+TLS still checks the certificate and host name. To trust a private CA, copy its
+public PEM certificate with `docker compose cp company-ca.pem patchy:/data/company-ca.pem`,
+make sure the server can read it, set `NODE_EXTRA_CA_CERTS=/data/company-ca.pem`
+in `.env.instance` and recreate the server. Use the certificate's DNS name and
+`sslmode=verify-full` in the Postgres URL.
+
 Use this same runtime file for host settings such as `PATCHY_TRUST_PROXY` and
 `PATCHY_LIMITS_JSON`. Keep the database passwords and Compose settings in `.env`.
 For a new integration that needs host configuration, use the same settings on both
