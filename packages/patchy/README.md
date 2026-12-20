@@ -1906,7 +1906,9 @@ The code says who has to act, so an agent can branch on it without reading the m
 
 A decoded wire refusal is `rejected`, including the API's declared 503 `busy`
 and `source_unavailable` responses. Other 4xx responses are rejected; transport
-failures, unmodelled 5xx and unreadable bodies are unreachable. A bug in the CLI
+failures, unmodelled 5xx and unreadable bodies are unreachable.
+Before first-run setup, login exits 3 and points the operator to the private
+link in `docker compose logs patchy`. It offers no feedback command then. A bug in the CLI
 is `Unexpected error: <message>`, exit 1; add `--log-level debug` for the stack.
 After an answer the CLI could not use, such as an unmodelled 5xx or an
 unreadable body, or after an `Unexpected error`, the CLI adds `If Patchy got this wrong, tell Patchy's team: patchy feedback "<what you ran and what happened>"`

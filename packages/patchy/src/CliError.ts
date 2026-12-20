@@ -151,11 +151,11 @@ export const refusalDetails = (error: RejectedError) => encodeRefusalDetails(err
 
 /**
  * Why no usable answer came: none arrived whole (`transport`: DNS, connect, a timeout, a body cut
- * off), the answer was a status or state nothing describes (`response`), or its body could not be
+ * off), the operator has yet to finish setup (`setup`), the answer was a status or state nothing describes (`response`), or its body could not be
  * read (`decode`).
- * The output contract offers `patchy feedback` after the last two, never after `transport`.
+ * The output contract offers `patchy feedback` only after `response` or `decode`.
  */
-export const UnreachableReason = Schema.Literals(["transport", "response", "decode"]);
+export const UnreachableReason = Schema.Literals(["transport", "setup", "response", "decode"]);
 export type UnreachableReason = typeof UnreachableReason.Type;
 
 /**

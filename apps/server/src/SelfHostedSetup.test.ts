@@ -98,6 +98,7 @@ const send = (path: string, init: RequestInit = {}) =>
     return {
       status: response.status,
       location: response.headers.get("location"),
+      setup: response.headers.get("patchy-setup"),
       retryAfter: response.headers.get("retry-after"),
       referrerPolicy: response.headers.get("referrer-policy"),
       setCookies,
@@ -256,6 +257,7 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
       ] as const) {
         const refused = yield* send(path, init);
         assert.strictEqual(refused.status, 503, path);
+        if (path.startsWith("/api/")) assert.strictEqual(refused.setup, "required");
         assert.deepStrictEqual(JSON.parse(refused.body), body, path);
       }
       const [{ logins = -1 } = {}] = yield* sql<{ readonly logins: number }>`
@@ -391,6 +393,7 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
       assert.lengthOf(gates, 11);
       for (const answer of gates) assert.strictEqual(answer.referrerPolicy, setup?.referrerPolicy);
       assert.notStrictEqual(setup?.referrerPolicy, answers[5]?.referrerPolicy);
+      assert.strictEqual(release?.setup, null);
       assert.deepStrictEqual(JSON.parse(release?.body ?? ""), {
         ok: false,
         error: "Patchy is unavailable. Try again shortly."

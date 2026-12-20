@@ -51,6 +51,8 @@ export function renderApiMarkdown(): string {
     "Edit the schemas or renderer, then regenerate this file. There is no automated API-document drift check.",
     "",
     spec.info.description ?? "",
+    "",
+    "Before first-run setup, the installer and release discovery work. Other API requests receive HTTP 503 with `Patchy-Setup: required` and `{ ok: false, error }`. An outage omits that header.",
     ""
   ];
 

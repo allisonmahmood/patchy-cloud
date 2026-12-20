@@ -115,7 +115,7 @@ export interface Recorded {
 
 export type Handler = (
   request: Recorded,
-  respond: (status: number, body: unknown) => void,
+  respond: (status: number, body: unknown, headers?: Record<string, string>) => void,
   disconnect: () => void
 ) => void;
 
@@ -148,8 +148,8 @@ export const stubInstance = async (
         body: raw ? JSON.parse(raw) : undefined
       };
       requests.push(recorded);
-      const respond = (status: number, body: unknown) => {
-        response.writeHead(status, { "content-type": "application/json" });
+      const respond = (status: number, body: unknown, headers?: Record<string, string>) => {
+        response.writeHead(status, { "content-type": "application/json", ...headers });
         response.end(JSON.stringify(body));
       };
       // Every digest serves the same archive, so a repo can start from an older release's pin.

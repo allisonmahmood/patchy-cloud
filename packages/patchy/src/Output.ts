@@ -160,7 +160,7 @@ export const contract = <A, R>(handler: Effect.Effect<A, CliError, R>) =>
         error.kind,
         error.code === undefined ? {} : { code: error.code },
         error._tag === "UnreachableError"
-          ? error.reason !== "transport"
+          ? error.reason === "response" || error.reason === "decode"
           : error._tag === "LocalError" && error.unexpected === true
       );
     const failRejected = (error: RejectedError) =>
