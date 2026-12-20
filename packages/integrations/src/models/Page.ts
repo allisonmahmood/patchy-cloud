@@ -425,6 +425,7 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
       switch (action) {
         case "add-role":
           return ModelsView.addRole({
+            allowGuests: (yield* Companies.Companies).holdsManyCompanies,
             provider,
             company: viewer.company.name,
             teams: yield* teams(),
@@ -482,6 +483,7 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
               Models.serves(item.integration, current.role.kind)
           );
           return ModelsView.editRole({
+            allowGuests: (yield* Companies.Companies).holdsManyCompanies,
             role: current,
             records,
             company: viewer.company.name,
@@ -574,6 +576,7 @@ const connectForm = Effect.fn("ModelsPage.connectForm")(function* (
   return {
     title: `Connect ${words.integration.label}`,
     ...ConnectFrame.render({
+      allowGuests: (yield* Companies.Companies).holdsManyCompanies,
       integration: words.integration,
       spec,
       submitted,
@@ -1441,7 +1444,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
             providerId: id,
             model: fields.model.trim(),
             audience: chosen,
-            blockGuests: form.blockGuests === "1"
+            blockGuests: form.blockGuests === "1" && (yield* Companies.Companies).holdsManyCompanies
           },
           report
         );
@@ -1575,7 +1578,7 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
         model,
         description: fields.description,
         audience: chosen,
-        blockGuests: form.blockGuests === "1",
+        blockGuests: form.blockGuests === "1" && (yield* Companies.Companies).holdsManyCompanies,
         ...(acknowledged === undefined ? {} : { acknowledged })
       },
       report

@@ -168,6 +168,23 @@ it.layer(layer)("Patchy Cloud's own features on a self-hosted server", (it) => {
     })
   );
 
+  it.effect("offers only configured integrations and no cross-company guest access", () =>
+    Effect.gen(function* () {
+      const { cookie } = yield* signedIn("catalogue");
+      const headers = { cookie };
+      const catalogue = yield* send("/settings/integrations/connect", { headers });
+      assert.strictEqual(catalogue.status, 200);
+      assert.notInclude(catalogue.body, 'href="/settings/integrations/connect/github"');
+      for (const kind of ["postgres", "posthog", "pidgeon", "attio", "imap", "notion"]) {
+        const path = `/settings/integrations/connect/${kind}`;
+        assert.include(catalogue.body, `href="${path}"`, kind);
+        const form = yield* send(path, { headers });
+        assert.strictEqual(form.status, 200, kind);
+        assert.notInclude(form.body, "Guests of those patches", kind);
+      }
+    })
+  );
+
   it.effect("offers no Tell Patchy on the portal", () =>
     Effect.gen(function* () {
       const { cookie } = yield* signedIn("portal");

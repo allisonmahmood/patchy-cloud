@@ -185,6 +185,7 @@ const nameIt = (
  * integration was chosen, the page the parent link names.
  */
 export const render = (input: {
+  readonly allowGuests: boolean;
   readonly integration: View.Integration;
   readonly spec: ConnectSpec;
   readonly submitted: Fields.Submitted;
@@ -201,7 +202,9 @@ export const render = (input: {
       ...(spec.once.devReads
         ? [{ can: true, text: "Builders' agents read it while they build, as themselves" }]
         : []),
-      { can: true, text: "Guests of those patches too, unless you block guests" },
+      ...(input.allowGuests
+        ? [{ can: true, text: "Guests of those patches too, unless you block guests" }]
+        : []),
       ...(spec.once.also ?? []).map((text) => ({ can: true, text })),
       ...spec.once.cannot.map((text) => ({ can: false, text }))
     ])}${spec.once.caveat === undefined ? "" : `<p class="meta">${escapeHtml(spec.once.caveat)}</p>`}`

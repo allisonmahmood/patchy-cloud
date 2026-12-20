@@ -711,7 +711,9 @@ relaxes that baseline. A standalone Vite preview does not execute capabilities.
 ### Publish, sharing and lifecycle
 
 `publish` and `/api/publish` are the sole publish verbs; `upload` and
-`/api/uploads` were removed, not aliased.
+`/api/uploads` were removed, not aliased. The guest operations of `share`
+(`--add`, `--remove` and `--list`) require multiple companies. A single-company
+instance refuses them with HTTP 400 (`rejected`, exit 2).
 
 | command                                                                                                                                                                 | behaviour                                                                                                                                                                                                         | `--json` success                                                                              |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |

@@ -927,6 +927,7 @@ const guestsField = (checked: boolean) =>
  */
 const access = (input: {
   readonly company: string;
+  readonly allowGuests: boolean;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly audience: NonNullable<Form["audience"]>;
   readonly blockGuests: boolean;
@@ -939,7 +940,7 @@ const access = (input: {
     chosen: input.audience,
     ...(error === undefined ? {} : { error })
   });
-  return `${error === undefined ? audience : Fields.focused(audience)}${guestsField(input.blockGuests)}`;
+  return `${error === undefined ? audience : Fields.focused(audience)}${input.allowGuests ? guestsField(input.blockGuests) : ""}`;
 };
 
 /**
@@ -950,6 +951,7 @@ const access = (input: {
 export const addRole = (input: {
   readonly provider: ConnectionStore.ModelProvider;
   readonly company: string;
+  readonly allowGuests: boolean;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly form: Form;
   /** What its provider lists for the kinds it serves. */
@@ -1019,6 +1021,7 @@ export const addRole = (input: {
       company: input.company,
       teams: input.teams,
       audience: form.audience ?? { kind: "company", teamIds: [] },
+      allowGuests: input.allowGuests,
       blockGuests: submitted.blockGuests === "1",
       notice
     })}${refusalBlock(notice)}`,
@@ -1038,6 +1041,7 @@ export const editRole = (input: {
   readonly role: ConnectionStore.ModelsConnection;
   readonly records: Records;
   readonly company: string;
+  readonly allowGuests: boolean;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   /** What the chosen provider lists for the role's kind. */
   readonly models?: Suggestions;
@@ -1115,6 +1119,7 @@ export const editRole = (input: {
       company: input.company,
       teams: input.teams,
       audience: form.audience ?? { kind: "company", teamIds: [] },
+      allowGuests: input.allowGuests,
       blockGuests: submitted.blockGuests === "1",
       notice
     })}${

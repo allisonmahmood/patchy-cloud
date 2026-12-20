@@ -19,7 +19,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { Analytics } from "../../packages/analytics/src/index.js";
-import { Looks, Users } from "../../packages/companies/src/index.js";
+import { Companies, Looks, Users } from "../../packages/companies/src/index.js";
 import { Patches } from "../../packages/patches/src/index.js";
 import { Deployment, NodeCryptography, WhatsNew } from "../../packages/core/src/index.js";
 import { Binding, FileStaging } from "../../packages/runtime/src/core.js";
@@ -102,6 +102,7 @@ const bundleServer = async (aliases: ReturnType<typeof guestAliases>) => {
 };
 
 const layer = Layer.mergeAll(
+  Companies.layer,
   Content.layer,
   LoadedVersions.layer,
   Looks.layer,
