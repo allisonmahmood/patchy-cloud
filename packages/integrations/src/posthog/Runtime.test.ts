@@ -6,7 +6,7 @@ import { Session } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { clerkEnv } from "@patchy/auth/testing";
 import { Companies, Users } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { newInternalId, sha256 } from "../../../../test/crypto.js";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import {
@@ -334,9 +334,8 @@ it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(
           };
           const executor = yield* Local.make({
             companyId: binding.companyId,
-            callbackUrls: [listener.url],
-            environment: "test"
-          }).pipe(Effect.provide(WideEvents.layerNoop));
+            callbackUrls: [listener.url]
+          }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
           const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
             Effect.provideService(Executor.Executor, executor),
             Effect.provideService(ServerBundles.ServerBundles, {

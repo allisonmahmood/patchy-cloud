@@ -1,7 +1,9 @@
 /** The patches capability's configuration, read from the environment through Effect `Config`. */
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import { CURRENT_RELEASE } from "@patchy/api";
+import { Deployment } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
 
 /** The build binds production to its package version; tests can model an upgraded instance. */
@@ -9,14 +11,16 @@ export const release = Context.Reference<string>("@patchy/patches/Release", {
   defaultValue: () => CURRENT_RELEASE
 });
 
-/** Production admits server artifacts only when startup selects the ECS fleet. */
-export const tier2Enabled = Config.map(
-  Config.all({
-    environment: Config.String("NODE_ENV").pipe(Config.withDefault("development")),
-    provider: Config.String("EXECUTION_PROVIDER").pipe(Config.withDefault("local"))
-  }),
-  ({ environment, provider }) => environment !== "production" || provider === "ecs"
-);
+const executionProvider = Config.String("EXECUTION_PROVIDER").pipe(Config.withDefault("local"));
+
+/**
+ * Server artifacts are admitted where patch code runs: on the server's own machine when the
+ * deployment allows it, and otherwise only when startup selects the ECS fleet.
+ */
+export const tier2Enabled = Effect.gen(function* () {
+  const deployment = yield* Deployment.Deployment;
+  return deployment.allowsLocalExecution || (yield* executionProvider) === "ecs";
+});
 
 /** The required origin a patch's public URL is built on. */
 export const publicBaseUrl = Config.String("PATCHY_PUBLIC_BASE_URL");

@@ -15,6 +15,11 @@
       "types": "./dist/Cryptography.d.ts",
       "import": "./dist/Cryptography.js"
     },
+    "./Deployment": {
+      "development": "./src/Deployment.ts",
+      "types": "./dist/Deployment.d.ts",
+      "import": "./dist/Deployment.js"
+    },
     "./html": {
       "development": "./src/html.ts",
       "types": "./dist/html.d.ts",

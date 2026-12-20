@@ -4,14 +4,13 @@ import { expect, it } from "@effect/vitest";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import * as GuestProtocol from "@patchy/api/guest";
 import * as Executor from "@patchy/runtime/executor";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Local from "./local.js";
 import * as Supervisor from "./supervisor.js";
 import * as WorkerHttp from "./workerHttp.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const callbackUrl = "http://127.0.0.1:32124/callback";
 const source = `let calls = 0;
@@ -30,8 +29,7 @@ const bundle: GuestProtocol.Bundle = {
 };
 const options = {
   companyId: bundle.companyId,
-  callbackUrls: [callbackUrl],
-  environment: "test" as const
+  callbackUrls: [callbackUrl]
 };
 const invocation = (
   loaded: Executor.BoundVersion,
@@ -115,7 +113,7 @@ it.live(
       Effect.scoped,
       Effect.provide(FetchHttpClient.layer),
       Effect.provide(WorkerHttp.layer),
-      Effect.provide(NodeCryptography.layer)
+      Effect.provide([NodeCryptography.layer, Deployment.layerDevelopment])
     ),
   20_000
 );
@@ -164,7 +162,7 @@ it.live(
     }).pipe(
       Effect.scoped,
       Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeCryptography.layer)
+      Effect.provide([NodeCryptography.layer, Deployment.layerDevelopment])
     ),
   30_000
 );
@@ -208,40 +206,28 @@ it.live(
     }).pipe(
       Effect.scoped,
       Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeCryptography.layer)
+      Effect.provide([NodeCryptography.layer, Deployment.layerDevelopment])
     ),
   20_000
 );
 
 it.live(
-  "refuses production construction even when callers request a test environment",
+  "refuses construction on Patchy Cloud, which runs patch code only on the ECS fleet",
   () =>
     Effect.gen(function* () {
-      const production = ConfigProvider.layer(
-        ConfigProvider.fromUnknown({ NODE_ENV: "production" })
-      );
       expect(
         yield* Local.make(options).pipe(
-          Effect.provide([production, WideEvents.layerNoop]),
+          Effect.provide([Deployment.layerPatchyCloud, WideEvents.layerNoop]),
           Effect.result
         )
       ).toMatchObject({
         _tag: "Failure",
         failure: { reason: "production_refused" }
       });
-      const development = ConfigProvider.layer(
-        ConfigProvider.fromUnknown({ NODE_ENV: "development" })
-      );
-      expect(
-        yield* Local.make({ ...options, environment: "production" }).pipe(
-          Effect.provide([development, WideEvents.layerNoop]),
-          Effect.result
-        )
-      ).toMatchObject({ _tag: "Failure", failure: { reason: "production_refused" } });
     }).pipe(
       Effect.scoped,
       Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeCryptography.layer)
+      Effect.provide([NodeCryptography.layer, Deployment.layerDevelopment])
     ),
   10_000
 );

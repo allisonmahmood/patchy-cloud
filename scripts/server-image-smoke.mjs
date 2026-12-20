@@ -3,8 +3,10 @@
 // Docker, openssl and `pnpm install`. The tier 1 and tier 2 journeys run on the same Bun in
 // the browser, cli-smoke and tier2-smoke jobs; this checks what only the image shows:
 //
-// 1. Two hosts on two revisions boot from the image's default command and migrate a
-//    database that accepts only TLS, verified against a scratch CA, and SCRAM.
+// 1. The default command, Patchy Cloud's entrypoint, refuses a plain-HTTP origin. Two hosts on
+//    two revisions boot from the image's development entrypoint, since Patchy Cloud's refuses
+//    local tasks, and migrate a database that accepts only TLS, verified against a scratch CA,
+//    and SCRAM.
 // 2. `dist/fleet.js promote` promotes the second revision, then rolls back to the first.
 // 3. A host stops on SIGTERM, as ECS stops it, instead of waiting to be killed.
 // 4. The exec supervisor runs as root and starts workerd under a uid of its own.
@@ -216,10 +218,8 @@ try {
   const callbackUrls = JSON.stringify(
     [callbackA, callbackB].map((port) => `http://127.0.0.1:${port}/callback`)
   );
-  // Development, because production refuses local tasks; the runtime, user and image are production's.
   const shared = {
     ...clerkEnv(),
-    NODE_ENV: "development",
     NODE_EXTRA_CA_CERTS: "/run/patchy-ca.pem",
     DATABASE_URL: url("patchy"),
     PATCHY_COMPANY_DB_ADMIN_URL: url("postgres"),
@@ -238,8 +238,19 @@ try {
     EXECUTION_CALLBACK_URLS: callbackUrls
   });
 
-  // 1. The default command and user, against TLS and SCRAM.
-  start("smoke-host-a", { env: host(portA, callbackA, "smoke-a") });
+  // 1. The default command is Patchy Cloud's entrypoint: it refuses these hosts' plain-HTTP
+  // origin before it touches Postgres. NODE_ENV says development here, so the refusal is the
+  // entrypoint's own and not something the image's environment chose.
+  const cloud = await once({ ...host(portA, callbackA, "smoke-a"), NODE_ENV: "development" }, []);
+  if (cloud.code === 0 || !cloud.output.includes("PATCHY_PUBLIC_BASE_URL"))
+    throw new Error(
+      `The default command should refuse a plain-HTTP origin (${cloud.code}):\n${cloud.output}`
+    );
+  say("the default command, Patchy Cloud's entrypoint, refuses a plain-HTTP origin");
+  // Hosts run the development entrypoint, as Patchy Cloud's refuses local tasks; the runtime, the
+  // default user and the image are production's, against TLS and SCRAM.
+  const development = ["bun", "dist/development.js"];
+  start("smoke-host-a", { env: host(portA, callbackA, "smoke-a"), command: development });
   say(`host a (smoke-a) served /healthz ${await healthy("smoke-host-a", portA)} ms after start`);
   // docker top refuses -o fields without pid, so every row starts with the pid.
   const identity = docker("top", "smoke-host-a", "-o", "pid,uid,comm");
@@ -273,7 +284,7 @@ try {
       throw new Error(`${method} ${font} answered ${JSON.stringify(got)}`);
   }
   say(`a signed-out page loads ${font} from the image`);
-  start("smoke-host-b", { env: host(portB, callbackB, "smoke-b") });
+  start("smoke-host-b", { env: host(portB, callbackB, "smoke-b"), command: development });
   say(`host b (smoke-b) served /healthz ${await healthy("smoke-host-b", portB)} ms after start`);
   for (const [label, database] of [
     ["by IP, which the certificate does not name", url("patchy", "127.0.0.1")],
