@@ -4,16 +4,18 @@ import { copyScript } from "./copy-line.js";
 type Clipboard = { writeText: (text: string) => Promise<void> } | undefined;
 
 /** A Copy button as the script finds it: hidden, and beside a line to select or not. */
-const copyButton = (besideLine: boolean) => ({
-  hidden: true,
-  textContent: "Copy",
-  dataset: { copy: "http://patchy.example/invite?token=abc" },
-  clicked: () => {},
-  addEventListener(_: string, listener: () => void) {
-    this.clicked = listener;
-  },
-  closest: (selector: string) => (besideLine && selector === ".copy-line" ? {} : null)
-});
+const copyButton = (besideLine: boolean) => {
+  const listeners: Array<() => void> = [];
+  return {
+    hidden: true,
+    textContent: "Copy",
+    dataset: { copy: "http://patchy.example/invite?token=abc" } as Record<string, string>,
+    /** A press: every listener the script added runs, as a browser's would. */
+    clicked: () => listeners.forEach((listener) => listener()),
+    addEventListener: (_: string, listener: () => void) => void listeners.push(listener),
+    closest: (selector: string) => (besideLine && selector === ".copy-line" ? {} : null)
+  };
+};
 
 /** The copy script run against `button`, with `clipboard` as the browser's. */
 const wired = (button: ReturnType<typeof copyButton>, clipboard: Clipboard) => {
@@ -48,6 +50,15 @@ describe("copyScript", () => {
     );
     // Plain HTTP away from localhost: the browser gives the page no clipboard at all.
     expect(await press(undefined)).toBe("Select the line to copy");
+  });
+
+  it("wires a button once, however many times a page loads it", async () => {
+    const copied: Array<string> = [];
+    const clipboard = { writeText: async (text: string) => void copied.push(text) };
+    const button = wired(wired(copyButton(true), clipboard), clipboard);
+    button.clicked();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(copied).toHaveLength(1);
   });
 
   it("leaves a button with no line beside it hidden where the browser has no clipboard", () => {

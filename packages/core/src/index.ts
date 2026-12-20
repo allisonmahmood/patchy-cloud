@@ -25,7 +25,7 @@ export {
   tellPatchyScriptPath,
   withoutAppAssets
 } from "./html.js";
-export type { AppShell, PinnedPatch } from "./html.js";
+export type { AppShell, AvailableUpdate, PinnedPatch } from "./html.js";
 export {
   ago,
   dateLabel,

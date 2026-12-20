@@ -53,3 +53,14 @@ usually leaves the release before it working. A dropped column it reads, or
 rows it can't parse, don't. If the second answer is no, add the `one-way`
 label: rolling production back past this PR would break that release.
 -->
+
+- **Does taking it need a step run by hand?**
+
+<!--
+A self-hosted instance takes a release only by starting its image: migrations
+run at start, and any published release moves straight to the newest, past
+every release in between. A step someone runs by hand, such as a backfill, a
+key or setting to add, or a command on the server, never reaches it. If this
+change needs one, the answer is yes: ship the step in the image so it runs as
+the image starts, and say here what it does and how Patchy Cloud takes it.
+-->

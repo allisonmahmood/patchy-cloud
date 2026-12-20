@@ -1,11 +1,19 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type { SqlError } from "effect/sql/SqlError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Users } from "@patchy/companies";
-import { type PinnedPatch, copyLine, copyScriptPath, linkButton, WhatsNew } from "@patchy/core";
+import {
+  type AvailableUpdate,
+  type PinnedPatch,
+  copyLine,
+  copyScriptPath,
+  linkButton,
+  WhatsNew
+} from "@patchy/core";
 import * as Receipt from "./Receipt.js";
 import * as Session from "./Session.js";
 import * as TermsPrompt from "./TermsPrompt.js";
@@ -36,6 +44,8 @@ export class Viewer extends Context.Service<
     readonly changePasswordPath?: string | undefined;
     /** Their pinned patches, for the sidebar; absent where no page is drawn, as under `withoutPins`. */
     readonly pins?: ReadonlyArray<PinnedPatch>;
+    /** The newer release their instance can take, as `UpdateShown` answers; absent with their pins. */
+    readonly update?: AvailableUpdate | undefined;
     /** What their last form did, shown once on this page; see `Receipt`. */
     readonly receipt?: string | undefined;
     /** This page's local path, for a GET: the account menu's forms come back to it. */
@@ -67,6 +77,17 @@ export const WhatsNewShown = Context.Reference<ReadonlyArray<WhatsNew.Shown>>(
   "@patchy/auth/RequireSession/WhatsNewShown",
   { defaultValue: () => WhatsNew.everything }
 );
+
+/**
+ * The newer release a viewer's instance can take, which `withViewer` reads for every page it
+ * answers and the sidebar's foot offers as Update available. A self-hosted instance answers from
+ * its daily check, for its admins; by default, as on Patchy Cloud, there is none.
+ */
+export const UpdateShown = Context.Reference<
+  (viewer: { readonly role: Users.Role }) => Effect.Effect<Option.Option<AvailableUpdate>>
+>("@patchy/auth/RequireSession/UpdateShown", {
+  defaultValue: () => () => Effect.succeed(Option.none())
+});
 
 export class SignedIn extends Context.Service<
   SignedIn,
@@ -288,9 +309,11 @@ const signedInPage = <E, R>(
       userId: viewer.user.id,
       publicBaseUrl: session.publicBaseUrl
     });
+    const update = sidebar ? yield* (yield* UpdateShown)(viewer) : Option.none();
     const response = yield* Effect.provideService(app, Viewer, {
       ...viewer,
       ...(sidebar ? { pins: yield* (yield* Pins)(viewer) } : {}),
+      ...(Option.isSome(update) ? { update: update.value } : {}),
       receipt: receipt.text,
       page:
         request.method === "GET"

@@ -8,7 +8,8 @@ import { uiScriptTag } from "./ui/enhancer.js";
 import { icon, type IconName } from "./ui/icons.js";
 import { escapeAttribute, escapeHtml } from "./escape.js";
 import { pagePlaces, type Place, places } from "./places.js";
-import { latestRelease, type Shown } from "./whatsNew.js";
+import { copyLine, copyScriptPath } from "./copy-line.js";
+import { type ChangeKind, latestRelease, type Shown } from "./whatsNew.js";
 import { entriesSince, monthHref, permalink } from "./whatsNewLinks.js";
 import { relayScript, relayScriptHash } from "./generated/relay-script.js";
 import { switcherDigest } from "./generated/switcher-script.js";
@@ -51,6 +52,25 @@ export interface PinnedPatch extends IconSource {
   readonly tier: number;
 }
 
+/**
+ * A newer release the viewer's instance can take, which a self-hosted instance gives its admins
+ * while one is out. Every string in it is text from the internet, which the sidebar escapes.
+ */
+export interface AvailableUpdate {
+  /** The release the instance runs. */
+  readonly running: string;
+  /** The newest published release. */
+  readonly latest: string;
+  /** Each release after `running` with changes to show, newest first, its changes in order. */
+  readonly releases: ReadonlyArray<{
+    readonly changes: ReadonlyArray<{ readonly kind: ChangeKind; readonly title: string }>;
+  }>;
+  /** Whether `releases` is every release the instance is missing. */
+  readonly complete: boolean;
+  /** What takes it, run where the instance is installed. */
+  readonly command: string;
+}
+
 export interface AppShell {
   readonly viewer: {
     readonly user: { readonly id: string; readonly name: string; readonly email: string };
@@ -67,6 +87,8 @@ export interface AppShell {
     /** Where they change their own password, where the instance holds it: the account menu offers it. */
     readonly changePasswordPath?: string | undefined;
     readonly pins?: ReadonlyArray<PinnedPatch>;
+    /** A newer release their instance can take, which the sidebar's foot offers. */
+    readonly update?: AvailableUpdate | undefined;
     /** One line naming what their last form did, shown once at the top of the page it lands on. */
     readonly receipt?: string | undefined;
     /** This page's local path, when opening it again shows it: the account menu's forms come back here. */
@@ -101,7 +123,10 @@ export const appTitle = (heading: string, app: AppShell): string => {
 
 const plural = (count: number) => `${count} ${count === 1 ? "change" : "changes"}`;
 
-/** How many headlines What's new's panel shows; See all changes has the rest. */
+/**
+ * How many headlines the foot's panels show: What's new's, whose See all changes has the rest, and
+ * Update available's.
+ */
 const HEADLINES = 5;
 
 /**
@@ -125,6 +150,33 @@ function whatsNew(releases: ReadonlyArray<Shown>, seen: number, current: boolean
     ? `<ul class="app-headlines">${shown.map(({ release, n, change }) => `<li><a class="app-headline" href="${escapeAttribute(permalink(release, n, since))}"><span class="app-headline-kind">${change.kind}</span><span>${escapeHtml(change.title)}</span></a></li>`).join("")}</ul>`
     : "";
   return `<button type="button" class="app-place whats-new-bell" popovertarget="whats-new" aria-label="${label}"${current ? ' aria-current="page"' : ""}>${icon("bell")}What’s new${unseen.length > 0 ? '<span class="whats-new-dot"></span>' : ""}</button><div id="whats-new" class="menu app-foot-menu app-whats-new" popover role="dialog" aria-labelledby="whats-new-heading" data-through="${latestRelease}"><p class="menu-head"><strong id="whats-new-heading">What’s new</strong>${summary}</p>${list}<hr class="menu-rule"><a class="menu-item" href="${escapeAttribute(monthHref(undefined, since))}">See all changes${icon("chevronRight")}</a></div>${unseen.length > 0 ? '<script defer src="/whats-new/bell.js"></script>' : ""}`;
+}
+
+/**
+ * Update available, at the foot of the sidebar below What's new, while the viewer's instance can
+ * take a newer release. Its panel, in What's new's frame, gives the release it runs and the newest,
+ * up to five of the changes it is missing, newest first, as text, since the instance has no page
+ * for a change it doesn't run yet, a line for the rest, and the command that takes it. Every string
+ * from the update is escaped. The command's Copy needs the copy script, which this loads; a page
+ * that loads it too wires each button once.
+ */
+function updateAvailable(update: AvailableUpdate): string {
+  const changes = update.releases.flatMap((release) => release.changes);
+  const shown = changes.slice(0, HEADLINES);
+  const rest = changes.length - shown.length;
+  // A partial list leaves out releases the notes don't reach, however many it shows.
+  const more =
+    changes.length === 0
+      ? undefined
+      : !update.complete
+        ? "And more from earlier releases"
+        : rest > 0
+          ? `And ${rest} more ${rest === 1 ? "change" : "changes"}`
+          : undefined;
+  const list = shown.length
+    ? `<ul class="app-headlines">${shown.map((change) => `<li><span class="app-headline"><span class="app-headline-kind">${escapeHtml(change.kind)}</span><span>${escapeHtml(change.title)}</span></span></li>`).join("")}</ul>`
+    : "";
+  return `<button type="button" class="app-place app-update-button" popovertarget="update-available">${icon("arrowUp")}Update available</button><div id="update-available" class="menu app-foot-menu app-update" popover role="dialog" aria-labelledby="update-available-heading"><p class="menu-head"><strong id="update-available-heading">Update available</strong>${escapeHtml(update.running)} → ${escapeHtml(update.latest)}</p>${list}${more === undefined ? "" : `<p class="app-update-more">${more}</p>`}<div class="app-update-command">${copyLine(update.command, "Update command", "the update command")}</div></div><script defer src="${copyScriptPath}"></script>`;
 }
 
 /** Where Tell Patchy's panel script is served; every app page loads it. */
@@ -262,10 +314,10 @@ function pinnedNavigation(viewer: AppShell["viewer"]): string {
 
 /**
  * Every signed-in page's frame: a sidebar beside the page, holding the brand, the patch search,
- * New patch, the places and, at its foot, What's new, Tell Patchy where it is offered, and the
- * account. Below 1024px it folds into a top bar of the brand, the search and Menu, which opens the
- * rest of the same markup as a popover, so there is one nav and no script. A page's `overlay` sits over the whole frame,
- * which goes inert behind it.
+ * New patch, the places and, at its foot, What's new, Update available while there is one, Tell
+ * Patchy where it is offered, and the account. Below 1024px it folds into a top bar of the brand,
+ * the search and Menu, which opens the rest of the same markup as a popover, so there is one nav
+ * and no script. A page's `overlay` sits over the whole frame, which goes inert behind it.
  */
 function appBody(app: AppShell, body: string): string {
   // The search is All patches', whose results show its query as a chip.
@@ -281,7 +333,8 @@ function appBody(app: AppShell, body: string): string {
   const newPatch = linkButton("New patch", "/?new", { icon: "plus", size: "sm", block: true });
   const menuButton = `<button type="button" class="btn btn-quiet btn-sm app-menu-button" popovertarget="app-menu"><span class="app-menu-closed">${icon("menu")}Menu</span><span class="app-menu-opened">${icon("close")}Close</span></button>`;
   const tell = app.viewer.tellPatchy;
-  const foot = `<div class="app-foot">${whatsNew(app.viewer.whatsNew, app.viewer.whatsNewSeen, app.section === "whats-new")}${tell ? tellPatchyButton : ""}${account(app.viewer)}</div>`;
+  const update = app.viewer.update === undefined ? "" : updateAvailable(app.viewer.update);
+  const foot = `<div class="app-foot">${whatsNew(app.viewer.whatsNew, app.viewer.whatsNewSeen, app.section === "whats-new")}${update}${tell ? tellPatchyButton : ""}${account(app.viewer)}</div>`;
   const receipt =
     app.viewer.receipt === undefined
       ? ""

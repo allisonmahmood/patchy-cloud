@@ -76,6 +76,7 @@ const env = {
 const overrides = mkdtempSync(path.join(tmpdir(), "patchy-self-hosted-smoke-"));
 const shipped = path.join(overrides, "compose.yaml");
 copyFileSync(path.join(root, "self-hosted/compose.yaml"), shipped);
+writeFileSync(path.join(overrides, ".env.instance"), "PATCHY_UPDATE_CHECK=off\n");
 const override = (name, services) => {
   const file = path.join(overrides, `${name}.yaml`);
   writeFileSync(file, JSON.stringify({ services }));

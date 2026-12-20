@@ -8,7 +8,21 @@ import { migrations as limits } from "@patchy/limits/migrations";
 import { migrations as mcp } from "@patchy/mcp";
 import { migrations as patches } from "@patchy/patches";
 import { migrations as runtime } from "@patchy/runtime";
-import type { Migrations } from "@patchy/sql";
+import { ddl, type Migrations } from "@patchy/sql";
+
+/**
+ * Hosting's own steps. `started_release` holds the newest release that has started on a
+ * self-hosted instance's database: one row, which only the self-hosted entrypoint writes, as it
+ * migrates (`StartedRelease.migrate`). It stays empty on Patchy Cloud and in development.
+ */
+const hosting: Migrations = {
+  "0057_started_release": ddl(
+    `CREATE TABLE started_release (
+      only_row BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
+      release TEXT NOT NULL
+    )`
+  )
+};
 
 /**
  * Each capability's own migrations, in id order: one baseline each, squashed
@@ -25,7 +39,8 @@ export const capabilityMigrations: ReadonlyArray<Migrations> = [
   limits,
   execution,
   mcp,
-  feedback
+  feedback,
+  hosting
 ];
 
 /**

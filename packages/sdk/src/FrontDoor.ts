@@ -47,10 +47,52 @@ export class SetupPickup extends Context.Service<
 const literal = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
 /**
- * The agent-facing introduction; the installed global skill owns everything after login. Clerk's
- * waitlist is named only where the deployment allows Clerk.
+ * How an instance Patchy doesn't run is updated, and what each person does after: the command its
+ * operator runs beside its compose file, then the installer alone, with no login and no setup
+ * value, and a refresh in each patch repo.
  */
-const llms = (base: string, waitlist: boolean, setup?: string) => {
+const updating = (base: string) => `
+
+## Updating
+
+This Patchy runs on a machine its company runs, from Patchy's self-hosted image, and whoever runs that machine updates it. There, in the folder with its \`compose.yaml\`:
+
+\`\`\`sh
+sh update.sh
+\`\`\`
+
+Use this for the bundled Postgres and standard volumes. For external Postgres or custom storage, follow the repository's \`docs/OPERATIONS.md\` under Updating by hand.
+
+The updater pulls the image before stopping Patchy, then backs up every application database and the data volume under \`backups/\`. If backup fails it restarts the previous server. If the new release fails, leave it stopped. To recover, run \`sh update.sh --restore backups/<folder>\` with that update's verified backup. This creates a new Compose project with fresh volumes and leaves the original installation untouched. Check the restored instance before directing traffic to it.
+
+A backup holds every database, people's password hashes among them, and the instance's secrets, so only the machine's operator should read it.
+
+After an update, run this instance's installer again on each machine where \`patchy\` is installed, so the global CLI matches this instance's release. It keeps the login.
+
+macOS and Linux:
+
+\`\`\`sh
+${installCommand(base, "posix")}
+\`\`\`
+
+Windows PowerShell:
+
+\`\`\`powershell
+${installCommand(base, "powershell")}
+\`\`\`
+
+Then run \`pnpm patchy refresh\` in each patch repo.`;
+
+/**
+ * The agent-facing introduction; the installed global skill owns everything after login. Clerk's
+ * waitlist is named only where the deployment allows Clerk, and how the instance is updated only
+ * where Patchy doesn't run it.
+ */
+const llms = (
+  base: string,
+  { waitlist, updated }: { readonly waitlist: boolean; readonly updated: boolean },
+  setup?: string
+) => {
   const login = `login --api-url '${base}'${setup === undefined ? "" : ` --setup '${setup}'`} --json`;
   const beta = waitlist
     ? ` Patchy Cloud is in private beta: signing in at ${base} needs an invitation from the person's company or an approved spot on the waitlist.`
@@ -88,7 +130,7 @@ Login prints JSON with \`verificationUrl\`, \`userCode\` and \`next\`. Give the 
 
 ## Finish setup
 
-Logging in is not the end of setup. Read the installed skill: the \`Skill:\` path the installer printed, also linked at \`~/.agents/skills/patchy/SKILL.md\`. Then follow its onboarding reference, \`references/onboarding.md\`, from where login leaves off. It publishes the person's welcome page in their company's look, unless they said they don't want one, and then has you suggest a first patch from what you know about them, either way. Read the skill before doing anything else with Patchy.
+Logging in is not the end of setup. Read the installed skill: the \`Skill:\` path the installer printed, also linked at \`~/.agents/skills/patchy/SKILL.md\`. Then follow its onboarding reference, \`references/onboarding.md\`, from where login leaves off. It publishes the person's welcome page in their company's look, unless they said they don't want one, and then has you suggest a first patch from what you know about them, either way. Read the skill before doing anything else with Patchy.${updated ? updating(base) : ""}
 `;
 };
 
@@ -105,8 +147,9 @@ export const layer = HttpRouter.use((router) =>
       .readFileString(file)
       .pipe(Effect.mapError((cause) => new InstallerUnavailable({ path: file, cause })));
     const installer = source.replace(literal("__PATCHY_PUBLIC_BASE_URL__"), () => literal(base));
-    const { allowsClerk } = yield* Deployment.Deployment;
-    const intro = llms(base, allowsClerk);
+    const { allowsClerk, runByPatchy } = yield* Deployment.Deployment;
+    const shape = { waitlist: allowsClerk, updated: !runByPatchy };
+    const intro = llms(base, shape);
     const pickup = yield* Effect.serviceOption(SetupPickup);
     yield* router.add(
       "GET",
@@ -121,7 +164,7 @@ export const layer = HttpRouter.use((router) =>
                 .pickUp(value, request.remoteAddress)
                 .pipe(Effect.catchCause(() => Effect.succeed(false)))
             : false;
-        return HttpServerResponse.text(live ? llms(base, allowsClerk, value!) : intro, {
+        return HttpServerResponse.text(live ? llms(base, shape, value!) : intro, {
           contentType: "text/plain; charset=utf-8",
           headers
         });

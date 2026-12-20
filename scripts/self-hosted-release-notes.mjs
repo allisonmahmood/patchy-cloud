@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-/** The longest a GitHub release's notes may be, in characters. */
+/** Conservative UTF-8 byte budget for the complete GitHub release. */
 const GITHUB_LIMIT = 125_000;
 /** How much of What's new the notes carry for instances, as JSON bytes, before base64. */
 const NOTES_BUDGET = 60_000;
@@ -55,7 +55,7 @@ const text = (value, max, where) => {
  * commit from before that script, is no What's new. Anything else is refused, naming where.
  */
 export const readWhatsNew = (input, release) => {
-  if (input.length > INPUT_LIMIT) refuse(`it is over ${INPUT_LIMIT} bytes`);
+  if (Buffer.byteLength(input) > INPUT_LIMIT) refuse(`it is over ${INPUT_LIMIT} bytes`);
   let parsed;
   try {
     parsed = JSON.parse(input);
@@ -105,18 +105,20 @@ export const readWhatsNew = (input, release) => {
  * which nothing is listed. A release with no changes is left out without ending the list.
  */
 export const notes = (release, releases) => {
+  const changes = releases.filter((entry) => entry.changes.length > 0);
   const listed = [];
-  let after = "0.0.0";
-  for (const entry of releases) {
-    if (entry.changes.length === 0) continue;
-    const longer = [...listed, entry];
-    if (JSON.stringify({ release, after, releases: longer }).length > NOTES_BUDGET) {
-      after = entry.release;
-      break;
-    }
+  let bytes = 0;
+  for (const [index, entry] of changes.entries()) {
+    // Count the actual first omitted release number, including when it gains a digit.
+    const after = changes[index + 1]?.release ?? "0.0.0";
+    const envelope = JSON.stringify({ release, after, releases: [] });
+    bytes += Buffer.byteLength(JSON.stringify(entry)) + (index === 0 ? 0 : 1);
+    if (bytes + Buffer.byteLength(envelope) > NOTES_BUDGET || index === 1000) break;
     listed.push(entry);
   }
-  return { release, after, releases: listed };
+  const after = changes[listed.length]?.release ?? "0.0.0";
+  // A marker with after === release would invalidate even the version for existing readers.
+  return after === release ? null : { release, after, releases: listed };
 };
 
 /** Text a person reads in Markdown, with nothing GitHub would take for HTML. */
@@ -129,24 +131,25 @@ const escaped = (value) =>
  */
 export const body = ({ release, image, releases }) => {
   const own = releases?.[0]?.changes ?? [];
-  const lines = [
-    `The self-hosted image of Patchy ${release} is \`${escaped(image)}\`. To update an instance to it, run \`sh update.sh\` beside its \`compose.yaml\`.`,
-    "",
-    ...(own.length === 0
-      ? ["This release has no changes to tell."]
-      : own.map(
-          ({ kind, title, detail }) =>
-            `- **${kind}: ${escaped(title).replaceAll("*", "\\*")}** ${escaped(detail)}`
-        ))
-  ];
-  if (releases !== null) {
-    const encoded = Buffer.from(JSON.stringify(notes(release, releases))).toString("base64");
-    lines.push("", `<!-- patchy-whats-new:1 ${encoded} -->`);
+  const data = releases === null ? null : notes(release, releases);
+  const marker =
+    data === null
+      ? ""
+      : `\n<!-- patchy-whats-new:1 ${Buffer.from(JSON.stringify(data)).toString("base64")} -->\n`;
+  let written = `The self-hosted image of Patchy ${release} is \`${escaped(image)}\`. To update an instance to it, run \`sh update.sh\` beside its \`compose.yaml\`.\n\n`;
+  if (own.length === 0) written += "This release has no changes to tell.\n";
+  const more = "See What’s new in Patchy after updating for the remaining changes.\n";
+  let remaining = GITHUB_LIMIT - Buffer.byteLength(written + marker);
+  for (const [index, { kind, title, detail }] of own.entries()) {
+    const line = `- **${kind}: ${escaped(title).replaceAll("*", "\\*")}** ${escaped(detail)}\n`;
+    remaining -= Buffer.byteLength(line);
+    if (remaining < (index === own.length - 1 ? 0 : Buffer.byteLength(more))) {
+      written += more;
+      break;
+    }
+    written += line;
   }
-  const written = `${lines.join("\n")}\n`;
-  if (written.length > GITHUB_LIMIT)
-    throw new Error(`The notes are ${written.length} characters, over GitHub's ${GITHUB_LIMIT}.`);
-  return written;
+  return written + marker;
 };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
