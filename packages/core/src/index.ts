@@ -55,6 +55,7 @@ export {
   tileOptions
 } from "./components.js";
 export * as Cryptography from "./Cryptography.js";
+export * as Secrets from "./Secrets.js";
 export * as NodeCryptography from "./NodeCryptography.js";
 export * as WhatsNew from "./whatsNew.js";
 export * as WhatsNewLinks from "./whatsNewLinks.js";
