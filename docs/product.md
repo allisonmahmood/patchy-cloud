@@ -545,7 +545,9 @@ and the earlier of their own and the parent's deadlines.
 At the execution deadline, the host fences effects and starts bounded
 cleanup; unresolved commit outcomes remain `unknown_outcome`. The supervisor kills
 work that continues a second past its deadline or stalls its event loop for six
-seconds. Guest memory may survive between calls, but is not durable state, and
+seconds, ending the patch's other running calls with it. A call made after a deadline
+passes waits about a second for that process to end and runs on a new one, or on the same
+one if the late call answers first. Guest memory may survive between calls, but is not durable state, and
 patch code has no supported background execution.
 
 Behind the Models switch, an action may call the company's model roles. It makes
