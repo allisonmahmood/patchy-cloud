@@ -22,10 +22,10 @@ const STARTS_CHARS = 120;
 const YOURS_CHARS = 160;
 /**
  * How much `mine` carries, over many notes and when asked for one by its id: the newest changes of
- * a note, the words of each, and all their words together, past which a change comes with a few.
+ * a note, the words of each, and about how many characters they all take in the answer.
  */
-const MANY = { changes: 5, each: 600, words: 8_000 };
-const ONE = { changes: Brain.CHANGES_MAX, each: Brain.TEXT_MAX, words: 40_000 };
+const MANY = { changes: 5, each: 600, size: 8_000 };
+const ONE = { changes: Brain.CHANGES_MAX, each: Brain.TEXT_MAX, size: 60_000 };
 const SPENT_CHARS = 80;
 /** The longest changed note a save answers whole, so the agent sees what it made. */
 const ECHO_CHARS = 1_200;
@@ -107,16 +107,32 @@ const refusals = {
   ...busy
 };
 
-/** `mine`'s notes as the agent reads them, newest first, within what one answer carries. */
+/**
+ * `mine`'s notes as the agent reads them, newest first, within what one answer carries. Each shows
+ * its newest change; once the answer is full, that is all it shows, in a few words.
+ */
 const latelyOf = (touched: ReadonlyArray<Brain.Touched>, bounds: typeof MANY) => {
-  let left = bounds.words;
-  const words = (text: string) => {
-    const shown = cut(text, left > 0 ? bounds.each : SPENT_CHARS);
-    left -= shown.length;
-    return shown;
-  };
+  let left = bounds.size;
   return touched.map((note) => {
-    const older = note.changes.length - bounds.changes;
+    const changes = [];
+    for (const change of note.changes.slice(0, bounds.changes)) {
+      if (left <= 0 && changes.length > 0) break;
+      const words = (text: string) => cut(text, left > 0 ? bounds.each : SPENT_CHARS);
+      const shown = {
+        did: `${change.did} by ${change.by}${change.agent === null ? "" : ` via ${change.agent}`}`,
+        when: day(change.at),
+        ...(change.was === undefined ? {} : { was: words(change.was) }),
+        ...(change.now === undefined ? {} : { now: words(change.now) }),
+        ...(change.titleWas === undefined ? {} : { titleWas: change.titleWas }),
+        ...(change.audienceWas === undefined
+          ? {}
+          : { audienceWas: audienceName(change.audienceWas) })
+      };
+      // As it is sent: a quote or a line break is two characters there.
+      left -= JSON.stringify(shown).length;
+      changes.push(shown);
+    }
+    const older = note.changes.length - changes.length;
     return {
       id: note.id,
       version: note.version,
@@ -124,18 +140,9 @@ const latelyOf = (touched: ReadonlyArray<Brain.Touched>, bounds: typeof MANY) =>
       audience: audienceName(note.audience),
       ...(note.removed ? { removed: true } : {}),
       changes:
-        note.changes.length === 0
+        changes.length === 0
           ? [{ did: `saved by ${note.changed.by}`, when: day(note.changed.at) }]
-          : note.changes.slice(0, bounds.changes).map((change) => ({
-              did: `${change.did} by ${change.by}${change.agent === null ? "" : ` via ${change.agent}`}`,
-              when: day(change.at),
-              ...(change.was === undefined ? {} : { was: words(change.was) }),
-              ...(change.now === undefined ? {} : { now: words(change.now) }),
-              ...(change.titleWas === undefined ? {} : { titleWas: change.titleWas }),
-              ...(change.audienceWas === undefined
-                ? {}
-                : { audienceWas: audienceName(change.audienceWas) })
-            })),
+          : changes,
       ...(older > 0 ? { olderChanges: older } : {})
     };
   });

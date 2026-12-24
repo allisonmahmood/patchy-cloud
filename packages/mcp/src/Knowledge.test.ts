@@ -308,6 +308,19 @@ it.layer(harness)("company knowledge", (it) => {
       const one = yield* ada(SEARCH, { mine: true, query: String(last!["id"]) });
       assert.isBelow(one.text.length, 60_000);
       assert.lengthOf(at(one.answer, "lately.0.changes") as ReadonlyArray<unknown>, 12);
+
+      // The most one note can hold, in characters that each take two in the answer.
+      const [quotes, slashes] = ['"'.repeat(4_000), "\\".repeat(4_000)];
+      yield* SqlClient.SqlClient.use(
+        (sql) => sql`INSERT INTO brain.past (note_id, version, audience, title, body, written_by,
+            did, by_user, agent, at)
+          SELECT id, -i, 'company', title, CASE i % 2 WHEN 0 THEN ${quotes} ELSE ${slashes} END,
+            created_by, 'changed', created_by, 'Claude Code', changed_at
+          FROM brain.notes, generate_series(1, 100) i WHERE id = ${id}`
+      );
+      const most = yield* ada(SEARCH, { mine: true, query: id });
+      assert.isBelow(most.text.length, 100_000);
+      assert.isAbove(Number(at(most.answer, "lately.0.olderChanges")), 80);
     })
   );
 
