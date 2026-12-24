@@ -50,22 +50,25 @@ export const migrations: Migrations = {
     `CREATE INDEX notes_team_idx ON brain.notes (company_id, team_id) WHERE team_id IS NOT NULL`,
     `CREATE INDEX notes_creator_idx ON brain.notes (company_id, created_by, changed_at DESC)`,
     `CREATE INDEX notes_removed_idx ON brain.notes (removed_at) WHERE removed_at IS NOT NULL`,
-    // What each change replaced: the note as it stood at \`version\`, what was done to it, by whom,
-    // through which agent and when. Its team has no foreign key, so it outlives the team. Rows go
-    // with their note, or after 30 days.
+    // What each change replaced: the note as it stood at `version` and who wrote it so, then what
+    // was done to it, by whom, through which agent (none on a page) and when. Its team is kept by
+    // id and name with no foreign key, so it outlives the team; "moved" is the one thing done to a
+    // note because its team was deleted. Rows go with their note, or after 30 days.
     `CREATE TABLE brain.past (
     note_id TEXT NOT NULL REFERENCES brain.notes(id) ON DELETE CASCADE,
     version INTEGER NOT NULL,
-    did TEXT NOT NULL CHECK (did IN ('changed', 'removed', 'brought back')),
     audience TEXT NOT NULL CHECK (audience IN ('company', 'team', 'personal')),
     team_id TEXT,
+    team_name TEXT,
     title TEXT NOT NULL,
     body TEXT NOT NULL,
+    written_by TEXT NOT NULL REFERENCES users(id),
+    did TEXT NOT NULL CHECK (did IN ('changed', 'removed', 'brought back', 'moved')),
     by_user TEXT NOT NULL REFERENCES users(id),
-    agent TEXT NOT NULL,
+    agent TEXT,
     at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (note_id, version),
-    CHECK ((audience = 'team') = (team_id IS NOT NULL))
+    CHECK ((audience = 'team') = (team_id IS NOT NULL AND team_name IS NOT NULL))
     )`,
     `CREATE INDEX past_user_idx ON brain.past (by_user, at DESC)`,
     `CREATE INDEX past_at_idx ON brain.past (at)`
