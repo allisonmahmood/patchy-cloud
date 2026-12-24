@@ -77,7 +77,7 @@ const BEFORE = String.raw`(?<!\p{L})(?:${CODES})${GAP}?[€£$¥₹]?|(?<!\p{L})
 const AFTER = String.raw`(?:${CODES}|Kč|zł|euros?|pounds?|(?:(?:US|Canadian|Australian) )?dollars?|yen)${END}|[€£$¥₹](?!${GAP}?\d)`;
 const AMOUNT = new RegExp(
   String.raw`(?:(?<before>${BEFORE})${GAP}?|(?<![\w.,]))(?<number>${NUMBER})` +
-    String.raw`(?:${GAP}?(?<word>thousand|million|billion)${END}|(?<apart>${GAP})?(?<times>k|m|bn|b)(?=${AFTER}|${END}))?` +
+    String.raw`(?:${GAP}?(?<word>thousand|million|billion)${END}|${GAP}?(?<times>k|m|bn|b)(?=${AFTER}|${END}))?` +
     String.raw`(?:${GAP}?(?<after>${AFTER})|(?![.,]\d)${END})`,
   "giu"
 );
@@ -130,12 +130,11 @@ export const figuresOf = (text: string): ReadonlyArray<Figure> => {
   take(DATE, () => null);
   take(PERCENT, ([, number = ""]) => same(`${plain(number, 1, true)}%`));
   take(AMOUNT, ({ groups = {} }) => {
-    const { before, number = "", word, apart, times, after } = groups;
-    // $129 CAD is Canadian: a code says more than a symbol.
-    const money = (/^[a-z]{3}$/iu.test(after ?? "") ? after : (before ?? after))?.toLowerCase();
-    // €40 k is forty thousand, but 40 m or 40m of cable is forty.
-    const length = apart !== undefined || /^[mb]$/u.test(times ?? "");
-    const scale = word ?? (money === undefined && length ? undefined : times);
+    const { before, number = "", word, times, after } = groups;
+    // $129 CAD is Canadian: a currency's letters say more than its symbol.
+    const money = (/\p{L}/u.test(before ?? "") ? before : (after ?? before))?.toLowerCase();
+    // €40m is forty million, but 40m of cable is forty.
+    const scale = word ?? (money === undefined && /^[mb]$/u.test(times ?? "") ? undefined : times);
     const value = plain(number, TIMES[scale?.toLowerCase() ?? ""] ?? 1);
     const large = value >= 1_000;
     if (money === undefined)
