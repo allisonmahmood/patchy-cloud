@@ -25,8 +25,8 @@ const acting = (brain: Brain.Brain["Service"], person: Brain.Person, agent: stri
     ) => brain.change({ by, ...note, ...to }),
     remove: (note: { readonly id: string; readonly version?: number }) =>
       brain.remove({ by, ...note }),
-    bringBack: (id: string, version?: number) =>
-      brain.bringBack({ by, id, ...(version === undefined ? {} : { version }) }),
+    bringBack: (note: { readonly id: string; readonly version?: number }) =>
+      brain.bringBack({ by, ...note }),
     mine: (query?: string) => brain.mine({ person, ...(query === undefined ? {} : { query }) }),
     read: (id: string) => Effect.map(brain.search({ person, query: id }), (found) => found.notes[0])
   };
@@ -201,7 +201,7 @@ it.layer(database)("keeping company knowledge", (it) => {
       const unseen: ReadonlyArray<Effect.Effect<unknown, { readonly _tag: string }>> = [
         cat.change(at(own), { audience: "company" }),
         cat.remove(at(own)),
-        cat.bringBack(own.id)
+        cat.bringBack(at(own))
       ];
       for (const attempt of unseen) assert.strictEqual(yield* refusal(attempt), "NoteNotFound");
 
@@ -232,17 +232,22 @@ it.layer(database)("keeping company knowledge", (it) => {
       const removed = yield* ben.remove(at(note));
       assert.isUndefined(yield* ada.read(note.id));
       assert.strictEqual(yield* refusal(ben.remove(at(removed))), "NoteNotFound");
-      assert.strictEqual(yield* refusal(cat.bringBack(note.id)), "NoteNotFound");
-      yield* ada.bringBack(note.id);
+      assert.strictEqual(yield* refusal(cat.bringBack(at(removed))), "NoteNotFound");
+      const blank = yield* Effect.flip(ada.bringBack({ id: note.id }));
+      assert.match(
+        blank.message,
+        /^Nothing changed: send the version you saw\. It is version 2 now/u
+      );
+      yield* ada.bringBack(at(removed));
       const back = (yield* cat.read(note.id))!;
       assert.deepStrictEqual([back.body, back.version], ["Never under 12%.", 3]);
-      assert.strictEqual(yield* refusal(ada.bringBack(note.id)), "NoteNotFound");
+      assert.strictEqual(yield* refusal(ada.bringBack(at(back))), "NoteNotFound");
 
-      yield* ben.remove(at(back));
+      const again = yield* ben.remove(at(back));
       yield* TestClock.adjust("29 days");
-      yield* ben.remove(at(yield* ben.bringBack(note.id)));
+      const last = yield* ben.remove(at(yield* ben.bringBack(at(again))));
       yield* TestClock.adjust("30 days");
-      assert.strictEqual(yield* refusal(ben.bringBack(note.id)), "NoteNotFound");
+      assert.strictEqual(yield* refusal(ben.bringBack(at(last))), "NoteNotFound");
     })
   );
 
@@ -268,20 +273,86 @@ it.layer(database)("keeping company knowledge", (it) => {
         [listed?.removed, listed?.version, listed?.changes.map((change) => change.did)],
         [true, 3, ["removed"]]
       );
-      const stale = yield* Effect.flip(ada.bringBack(note.id, 2));
+      const stale = yield* Effect.flip(ada.bringBack({ id: note.id, version: 2 }));
       assert.strictEqual(
         stale.message,
         "Nothing changed: the note is not as you saw it. It is version 3 now."
       );
-      const back = yield* ada.bringBack(note.id, 3);
+      const back = yield* ada.bringBack({ id: note.id, version: 3 });
       assert.deepStrictEqual([back.note, back.version], [null, 4]);
       assert.strictEqual((yield* cat.read(note.id))?.body, "Check the invoice first.");
 
       // The request that brought it back, sent again after a later removal, doesn't undo that.
       const later = yield* cat.change({ id: note.id, version: 4 }, { edits: [{ new: "New." }] });
       yield* cat.remove(at(later));
-      assert.strictEqual(yield* refusal(ada.bringBack(note.id, 3)), "NoteMoved");
+      assert.strictEqual(yield* refusal(ada.bringBack({ id: note.id, version: 3 })), "NoteMoved");
       assert.isUndefined(yield* cat.read(note.id));
+    })
+  );
+
+  it.effect("tells a creator who can't read their note any more only what became of it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const acme = yield* people("sight", { ada: ["Red"], ben: ["Red", "Blue"], cat: ["Red"] });
+      const [ada, ben, cat] = [acme("ada"), acme("ben"), acme("cat")];
+      const told = (query?: string) =>
+        Effect.map(ada.mine(query), (notes) =>
+          notes.map(({ version, title, changed, removed, changes }) => ({
+            version,
+            title,
+            by: changed.by,
+            removed,
+            did: changes.map(({ did, by, was, now }) => [did, by, was, now])
+          }))
+        );
+      const draft = yield* ada.add("Draft", "Ours for now.", "team:Red");
+      yield* sql`DELETE FROM company_team_members WHERE user_id = ${ada.userId}`;
+      const named = yield* ben.change(at(draft), {
+        title: "Marigold",
+        edits: [{ old: "Ours for now.", new: "Orchid shipment." }]
+      });
+      const gone = yield* cat.remove(at(named));
+
+      // Bringing it back is hers to do, and doesn't make its new words hers.
+      const back = yield* ada.bringBack(at(gone));
+      assert.strictEqual(back.note, null);
+      const orchid = { old: "Orchid", new: "Lotus" };
+      yield* ben.change(at(back), { edits: [orchid] });
+      assert.deepStrictEqual(yield* told("orchid"), []);
+      assert.deepStrictEqual(yield* told(), [
+        {
+          version: 4,
+          title: "Draft",
+          by: "ada",
+          removed: false,
+          did: [
+            ["brought back", "ada", undefined, undefined],
+            ["removed", "cat", undefined, undefined],
+            ["changed", "ben", "Ours for now.", undefined]
+          ]
+        }
+      ]);
+
+      // Moved out of her sight, she hears of no edit there, however long ago, but of its removal.
+      const lunch = yield* ada.add("Lunch", "At noon.", "company");
+      const moved = yield* ben.change(at(lunch), { audience: "team:Blue" });
+      yield* TestClock.adjust("1 hour");
+      const later = yield* ben.change(at(moved), { edits: [{ old: "noon", new: "one" }] });
+      const [unmoved] = yield* told(lunch.id);
+      assert.deepStrictEqual([unmoved?.version, unmoved?.did.length], [2, 1]);
+      yield* TestClock.adjust("31 days");
+      yield* Brain.Brain.use((brain) => brain.sweep);
+      assert.deepStrictEqual(yield* told(lunch.id), []);
+      const last = yield* ben.remove(at(later));
+      const [heard] = yield* told(lunch.id);
+      assert.deepStrictEqual(heard, {
+        version: last.version,
+        title: null,
+        by: "ben",
+        removed: true,
+        did: [["removed", "ben", undefined, undefined]]
+      });
+      assert.strictEqual((yield* ada.bringBack(at(last))).note, null);
     })
   );
 
@@ -319,7 +390,7 @@ it.layer(database)("keeping company knowledge", (it) => {
       // An id of another shape is no id, and never reaches the database.
       for (const id of ["note_x", "\u0000", `${note.id}\u0000`]) {
         assert.strictEqual(yield* refusal(ada.remove({ id, version: 1 })), "NoteNotFound");
-        assert.strictEqual(yield* refusal(ada.bringBack(id)), "NoteNotFound");
+        assert.strictEqual(yield* refusal(ada.bringBack({ id, version: 1 })), "NoteNotFound");
       }
     })
   );
@@ -454,7 +525,7 @@ it.layer(database)("keeping company knowledge", (it) => {
       );
       // Moving them gave the admin nothing to read, and the removed one still comes back.
       assert.deepStrictEqual(yield* marit.mine(), []);
-      const back = yield* ben.bringBack(removed.id);
+      const back = yield* ben.bringBack({ id: removed.id, version: 3 });
       assert.deepStrictEqual([back.note?.body, back.version], ["Ask Jonas.", 4]);
 
       const product = { ...support, teamId: "team_teams_Product" };
@@ -553,7 +624,10 @@ it.layer(database)("keeping company knowledge", (it) => {
       );
       yield* ben.add("Second", "Text.", "company");
       assert.strictEqual(yield* refusal(ben.add("Third", "Text.", "company")), "BrainFull");
-      assert.strictEqual(yield* refusal(ada.bringBack(notes[1]!.id)), "BrainFull");
+      assert.strictEqual(
+        yield* refusal(ada.bringBack({ id: notes[1]!.id, version: 2 })),
+        "BrainFull"
+      );
     })
   );
 

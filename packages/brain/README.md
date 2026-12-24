@@ -24,7 +24,7 @@ A save takes a `Brain.Saver`: the person and the name of the agent it came throu
 - `NoteMoved` and `WordsNotFound` carry the note as it is, so the agent's next call works without another search.
 - Hidden characters are stripped and credentials refused (`Secrets` in `@patchy/core`) before anything is stored.
 - Bringing a note back is its creator's and its remover's to do even when they can't read it, such as after it moved with a deleted team; the answer's `note` is then null.
-- `mine` answers what the person's agents did in 30 days and what others did to notes the person created, with the sentences that differ. A version's words show only to someone who can read it now or who wrote it, and what is done to a note after its creator lost sight of it doesn't show at all, except that it moved with a deleted team. Of a removed note only its creator and whoever removed it hear.
+- `mine` answers what the person's agents did in 30 days and what others did to notes the person created, with the sentences that differ. A version's words show only to someone who can read it now or who made it. Of a note its creator can't read any more, they hear only that it was removed, brought back or moved with a deleted team. Of a removed note only its creator and whoever removed it hear.
 - A person saves at most `brain.saves.perMinute` (120) a minute and removes or moves `brain.removals.perHour` (30) an hour, per host replica; a company keeps `brain.notes` (10,000), which an operator can override.
 - The request's wide event gains the note's id, what was done, its audience before and after, and how many notes a search found. Never a word of a note or a query.
 

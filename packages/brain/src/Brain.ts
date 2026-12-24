@@ -275,7 +275,8 @@ export class Brain extends Context.Service<
      * What this person's agents did in 30 days, and what others did to notes the person created,
      * by latest first; `query` keeps those holding any of its words, or the note with that id.
      * Words show only as far as the person could see them: in a version they can read now, or
-     * one they wrote.
+     * one they made. Of a note its creator can't read any more they hear only that it was removed,
+     * brought back or moved with its team, which they can still act on.
      */
     readonly mine: (input: {
       readonly person: Person;
@@ -321,8 +322,8 @@ export class Brain extends Context.Service<
     /**
      * Returns a note removed in the last 30 days, for its creator or whoever removed it, also when
      * they are no longer among its readers, such as after it moved with a deleted team. `note` is
-     * null then. A `version` that isn't the removed note's refuses, so an old request, sent again,
-     * can't undo a later removal.
+     * null then. Only over the version it was removed at, so an old request, sent again, can't undo
+     * a later removal.
      */
     readonly bringBack: (input: {
       readonly by: Saver;
@@ -408,9 +409,10 @@ const PastRow = Schema.Struct({
 });
 
 /**
- * A note's changes as one person may see them: their own, and on a note they created everyone's,
- * for as long as they could see it. That their note was moved with its team they always see, even
- * when they may read none of it. None when nothing of it is theirs to see.
+ * A note's changes as one person may see them: their own, and on a note they created everyone's.
+ * Once its creator can't read it, they hear only that it was removed, brought back or moved with
+ * its team, which is what they can still do something about, and the note shows as the last of
+ * those left it. None when nothing of it is theirs to see.
  */
 const touchedOf = (
   person: Person,
@@ -418,40 +420,44 @@ const touchedOf = (
   past: ReadonlyArray<typeof PastRow.Type>
 ): Touched | undefined => {
   const states = [...past, row];
-  const changes = past.flatMap((before, index): Change[] => {
+  const heard = past.flatMap((before, index) => {
     const theirs = row.created
-      ? before.seen || before.did === "moved"
+      ? before.seen || before.did !== "changed"
       : before.byId === person.userId;
     if (!theirs) return [];
     const after = states[index + 1]!;
     const words = Words.difference(before.body, after.body);
     const differ = before.body !== after.body;
-    return [
-      {
-        did: before.did,
-        by: before.by,
-        agent: before.agent,
-        at: before.at,
-        ...(before.seen && before.did === "removed" ? { was: before.body } : {}),
-        ...(before.seen && differ ? { was: words.was } : {}),
-        ...(before.seen && after.seen && differ ? { now: words.now } : {}),
-        ...(before.seen && before.title !== after.title ? { titleWas: before.title } : {}),
-        ...(sameAudience(audienceOf(before), audienceOf(after))
-          ? {}
-          : { audienceWas: audienceOf(before) })
-      }
-    ];
+    const change: Change = {
+      did: before.did,
+      by: before.by,
+      agent: before.agent,
+      at: before.at,
+      ...(before.seen && before.did === "removed" ? { was: before.body } : {}),
+      ...(before.seen && differ ? { was: words.was } : {}),
+      ...(before.seen && after.seen && differ ? { now: words.now } : {}),
+      ...(before.seen && before.title !== after.title ? { titleWas: before.title } : {}),
+      ...(sameAudience(audienceOf(before), audienceOf(after))
+        ? {}
+        : { audienceWas: audienceOf(before) })
+    };
+    return [{ change, after }];
   });
-  if (changes.length === 0 && !row.seen) return undefined;
-  const { id, version, audience, changed } = noteOf(row);
+  const last = heard.at(-1);
+  if (last === undefined && !row.seen) return undefined;
+  const now = noteOf(row);
   return {
-    id,
-    version,
+    id: row.id,
+    ...(row.seen || last === undefined
+      ? { version: now.version, audience: now.audience, changed: now.changed }
+      : {
+          version: last.after.version,
+          audience: audienceOf(last.after),
+          changed: { at: last.change.at, by: last.change.by }
+        }),
     title: [...states].reverse().find((state) => state.seen)?.title ?? null,
-    audience,
-    changed,
     removed: row.removed,
-    changes: changes.reverse()
+    changes: heard.map(({ change }) => change).reverse()
   };
 };
 
@@ -874,14 +880,18 @@ export const make = Effect.gen(function* () {
   });
 
   /** Sets or clears a note's removal, keeping its past. */
-  const setRemoved = (id: string, by: Saver, removed: boolean) =>
+  /**
+   * Whoever changed a note last could read it, which is why its words may show to them later. So
+   * someone bringing back a note they can't read (`blind`) isn't named as having changed it.
+   */
+  const setRemoved = (id: string, by: Saver, removed: boolean, blind = false) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       yield* keepPast(id, removed ? "removed" : "brought back", by, now);
       yield* sql`
         UPDATE brain.notes SET removed_at = ${removed ? sql`to_timestamp(${now / 1_000})` : null},
-          version = version + 1, changed_by = ${by.userId},
-          changed_at = to_timestamp(${now / 1_000})
+          version = version + 1
+          ${blind ? sql`` : sql`, changed_by = ${by.userId}, changed_at = to_timestamp(${now / 1_000})`}
         WHERE id = ${id}`;
       return yield* saved(id);
     });
@@ -925,11 +935,11 @@ export const make = Effect.gen(function* () {
             AND ${by.userId} IN (n.created_by, n.changed_by)
           FOR UPDATE OF n`;
         if (removed === undefined) return yield* gone;
-        if (version !== undefined && version !== removed.version) {
+        if (version !== removed.version) {
           const now = removed.readable ? yield* saved(id) : null;
           return yield* new NoteMoved({
             id,
-            sent: version,
+            sent: version ?? null,
             version: removed.version,
             title: now?.title ?? null,
             text: now?.body ?? null
@@ -937,7 +947,7 @@ export const make = Effect.gen(function* () {
         }
         yield* spendSave(by);
         yield* roomFor(by);
-        const note = yield* setRemoved(id, by, false);
+        const note = yield* setRemoved(id, by, false, !removed.readable);
         const { audience } = note;
         return { id, version: note.version, audience, note: removed.readable ? note : null };
       }).pipe(Effect.catchTags(dieOnSchemaError))
@@ -961,14 +971,19 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const rows = yield* touched({ ...person, query: id === null ? words : "", id, since });
         const past = yield* pastOf({ ...person, ids: rows.map((row) => row.id), since });
-        return rows.flatMap(
-          (row) =>
-            touchedOf(
-              person,
-              row,
-              past.filter((each) => each.noteId === row.id)
-            ) ?? []
-        );
+        // By the latest they hear of, or the order would tell of what they don't.
+        const latest = ({ changes: [last], changed }: Touched) =>
+          Math.max(changed.at.getTime(), last?.at.getTime() ?? 0);
+        return rows
+          .flatMap(
+            (row) =>
+              touchedOf(
+                person,
+                row,
+                past.filter((each) => each.noteId === row.id)
+              ) ?? []
+          )
+          .sort((a, b) => latest(b) - latest(a));
       }).pipe(Effect.catchTags(dieOnSchemaError))
     );
   });
