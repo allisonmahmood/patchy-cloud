@@ -33,8 +33,9 @@ A save takes a `Brain.Saver`: the person and the name of the agent it came throu
 A save for the company or a team is refused (`NarrowerFigures`) when it carries a figure that, of the notes the person can read, only narrower ones hold: notes that not everyone in the save's audience can read. `src/Figures.ts` says what a figure is and reads one figure in the ways people commonly write it, so €40k is 40,000 EUR but never £40k. Each note keeps its own in `figures`.
 
 - A new note, and one shared with more people, is checked whole. Any other change is checked for what it adds.
-- The note being shared isn't held against itself, nor is a narrower note the person changed in the last hour, whatever they changed in it, because that is what they just said.
+- The note being shared isn't held against itself, nor is a narrower note the person was the last to change, within the hour and whatever they changed in it, because that is what they just said.
 - Only notes the person can read count, so a refusal never tells of one they can't.
+- It is a check on carelessness, not a wall: `src/Figures.ts` says which spellings it doesn't read, and it never catches words.
 
 `sweep`, which the server runs hourly, deletes what is past its 30 days. Reads keep the 30 days whether or not it has run.
 

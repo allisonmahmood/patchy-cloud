@@ -6,6 +6,11 @@
  * bn, a code in capitals such as REQ-2026-07, or a note's id. Dates, times, years, small plain
  * numbers and words such as top-10 are not: too many notes share one by chance. Neither are
  * names, nor a figure written in words.
+ *
+ * It reads the ways people usually write one, not every way there is: of a range only the ends
+ * that are figures by themselves, no Indian grouping, a percentage's one mark always as a decimal
+ * point, and pounds always as money. Missing one lets a figure through, and misreading one costs
+ * the agent another try; more patterns would trade one for the other.
  */
 
 export interface Figure {
@@ -17,7 +22,7 @@ export interface Figure {
   readonly same: ReadonlyArray<string>;
 }
 
-const NUMBER = String.raw`\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?(?![\d.,]*\d)|\d+(?:[.,]\d+)?|\.\d+`;
+const NUMBER = String.raw`\d{1,3}(?:[.,'’]\d{3})+(?:[.,]\d+)?|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?(?![\d.,]*\d)|\d+(?:[.,]\d+)?|\.\d+`;
 const CODES = "EUR|GBP|USD|CZK|CHF|PLN|SEK|NOK|DKK|HUF|RON|JPY|INR|CAD|AUD";
 /** Every other way a currency is written; a code is its own name. */
 const CURRENCIES: Readonly<Record<string, string>> = {
@@ -31,6 +36,12 @@ const CURRENCIES: Readonly<Record<string, string>> = {
   us$: "USD",
   dollar: "USD",
   dollars: "USD",
+  "us dollar": "USD",
+  "us dollars": "USD",
+  "canadian dollar": "CAD",
+  "canadian dollars": "CAD",
+  "australian dollar": "AUD",
+  "australian dollars": "AUD",
   c$: "CAD",
   ca$: "CAD",
   a$: "AUD",
@@ -46,24 +57,28 @@ const TIMES: Readonly<Record<string, number>> = {
   thousand: 1e3,
   m: 1e6,
   million: 1e6,
+  b: 1e9,
   bn: 1e9,
   billion: 1e9
 };
 
+/** The space inside one figure. Never a line's end: a title's last number isn't the text's first. */
+const GAP = String.raw`[ \u00a0\u202f]`;
+
 const NOTE_ID = /\bnote_[a-z0-9]{24}\b/gu;
 const CODE = /(?<![\w-])(?=[A-Z0-9-]*\d)[A-Z][A-Z0-9]{0,6}(?:-[A-Z0-9]+)+(?![\w-])/gu;
 const DATE = /(?<!\d)(?:19|20)\d\d-[01]\d-[0-3]\d(?!\d)/gu;
-const PERCENT = new RegExp(String.raw`(?<![\w.,])(${NUMBER})\s?(?:%|per ?cent\b)`, "giu");
+const PERCENT = new RegExp(String.raw`(?<![\w.,])(${NUMBER})${GAP}?(?:%|per ?cent\b)`, "giu");
 /** Where a word ends, in any alphabet: the K of Kč isn't a thousand. */
 const END = String.raw`(?![\p{L}\p{N}_])`;
 /** A currency before its number: a code, a symbol, or both, such as CAD$. */
-const BEFORE = String.raw`(?<!\p{L})(?:${CODES})\s?[€£$¥₹]?|(?<!\p{L})(?:Kč|(?:US|CA?|AU?)\$)|[€£$¥₹]`;
+const BEFORE = String.raw`(?<!\p{L})(?:${CODES})${GAP}?[€£$¥₹]?|(?<!\p{L})(?:Kč|(?:US|CA?|AU?)\$)|[€£$¥₹]`;
 /** And after it, where a symbol before the next number is that one's. */
-const AFTER = String.raw`(?:${CODES}|Kč|zł|euros?|pounds?|dollars?|yen)${END}|[€£$¥₹](?!\s?\d)`;
+const AFTER = String.raw`(?:${CODES}|Kč|zł|euros?|pounds?|(?:(?:US|Canadian|Australian) )?dollars?|yen)${END}|[€£$¥₹](?!${GAP}?\d)`;
 const AMOUNT = new RegExp(
-  String.raw`(?:(?<before>${BEFORE})\s?|(?<![\w.,]))(?<number>${NUMBER})` +
-    String.raw`(?:\s?(?<word>thousand|million|billion)${END}|(?<apart>\s)?(?<times>k|m|bn)(?=${AFTER}|${END}))?` +
-    String.raw`(?:\s?(?<after>${AFTER})|(?![.,]\d)${END})`,
+  String.raw`(?:(?<before>${BEFORE})${GAP}?|(?<![\w.,]))(?<number>${NUMBER})` +
+    String.raw`(?:${GAP}?(?<word>thousand|million|billion)${END}|(?<apart>${GAP})?(?<times>k|m|bn|b)(?=${AFTER}|${END}))?` +
+    String.raw`(?:${GAP}?(?<after>${AFTER})|(?![.,]\d)${END})`,
   "giu"
 );
 
@@ -71,8 +86,8 @@ const AMOUNT = new RegExp(
  * One spelling for a number: 12,480, 12.480 and 12 480 are 12480, and 0,036 is 0.036. A mark that
  * stands alone before three digits makes a thousand, except where `fraction` says it can't.
  */
-const plain = (number: string, times: number, fraction = times > 1 || /\s/u.test(number)) => {
-  const digits = number.replace(/\s/gu, "");
+const plain = (number: string, times: number, fraction = times > 1 || /[\s'’]/u.test(number)) => {
+  const digits = number.replace(/[\s'’]/gu, "");
   const marks = [...digits.matchAll(/[.,]/gu)];
   const last = marks.at(-1);
   // The last mark is a decimal point when it differs from the ones before it, or when it stands
@@ -116,9 +131,11 @@ export const figuresOf = (text: string): ReadonlyArray<Figure> => {
   take(PERCENT, ([, number = ""]) => same(`${plain(number, 1, true)}%`));
   take(AMOUNT, ({ groups = {} }) => {
     const { before, number = "", word, apart, times, after } = groups;
-    const money = (before ?? after)?.toLowerCase();
-    // €40 k is forty thousand, but 40 m of cable is forty.
-    const scale = word ?? (money === undefined && apart !== undefined ? undefined : times);
+    // $129 CAD is Canadian: a code says more than a symbol.
+    const money = (/^[a-z]{3}$/iu.test(after ?? "") ? after : (before ?? after))?.toLowerCase();
+    // €40 k is forty thousand, but 40 m or 40m of cable is forty.
+    const length = apart !== undefined || /^[mb]$/u.test(times ?? "");
+    const scale = word ?? (money === undefined && length ? undefined : times);
     const value = plain(number, TIMES[scale?.toLowerCase() ?? ""] ?? 1);
     const large = value >= 1_000;
     if (money === undefined)

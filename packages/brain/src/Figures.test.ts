@@ -51,6 +51,12 @@ it("knows one figure in every way people write it", () => {
     ["£91", "91 pounds"],
     ["¥900", "900 yen"],
     ["CZK 129", "129 Kč"],
+    ["CAD 129", "$129 CAD"],
+    ["$129", "129 US dollars"],
+    ["CAD 129", "129 Canadian dollars"],
+    ["CHF 40,000", "CHF 40'000"],
+    ["CHF 40,000.50", "40’000.50 CHF"],
+    ["$2,500,000,000", "$2.5B"],
     ["€40k", "€40 k"],
     ["€1.5m", "€1.5 M"],
     ["40 thousand euros", "€40,000"],
@@ -63,6 +69,11 @@ it("knows one figure in every way people write it", () => {
     ["€34,000", "34 000 a year"]
   ] as const)
     assert.isTrue(shares(a, b), `${a} is ${b}`);
+});
+
+it("reads each line by itself", () => {
+  assert.deepStrictEqual(written("Offer 1\nUSD 129 per ticket\n5 %"), ["USD 129", "5 %"]);
+  assert.deepStrictEqual(written("Costs $\n129"), []);
 });
 
 it("keeps different figures apart, the same number in another currency included", () => {
@@ -78,6 +89,10 @@ it("keeps different figures apart, the same number in another currency included"
     ["€40k", "40,000 $"],
     ["$40k", "40,000 yen"],
     ["$129", "CAD$129"],
+    ["$129", "$129 CAD"],
+    ["€40k", "40,000 US dollars"],
+    ["€40", "€40'000"],
+    ["40 million", "40m of cable"],
     ["$129", "C$129"],
     ["€40", "€40 k"],
     ["€1.50", "€1.5 M"],
