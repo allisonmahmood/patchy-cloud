@@ -77,6 +77,7 @@ it.effect(
           remove: () => Effect.die("not swept"),
           bringBack: () => Effect.die("not swept"),
           team: {
+            clearExpired: () => Effect.die("not swept"),
             hasNotes: () => Effect.die("not swept"),
             moveNotes: () => Effect.die("not swept"),
             deleteNotes: () => Effect.die("not swept")

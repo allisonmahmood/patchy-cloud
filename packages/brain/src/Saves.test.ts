@@ -25,7 +25,8 @@ const acting = (brain: Brain.Brain["Service"], person: Brain.Person, agent: stri
     ) => brain.change({ by, ...note, ...to }),
     remove: (note: { readonly id: string; readonly version?: number }) =>
       brain.remove({ by, ...note }),
-    bringBack: (id: string) => brain.bringBack({ by, id }),
+    bringBack: (id: string, version?: number) =>
+      brain.bringBack({ by, id, ...(version === undefined ? {} : { version }) }),
     mine: (query?: string) => brain.mine({ person, ...(query === undefined ? {} : { query }) }),
     read: (id: string) => Effect.map(brain.search({ person, query: id }), (found) => found.notes[0])
   };
@@ -43,7 +44,7 @@ const people = Effect.fn("people")(function* (
 });
 
 /** A note's id and version, as an agent keeps them from an answer. */
-const at = ({ id, version }: Brain.Note) => ({ id, version });
+const at = ({ id, version }: Pick<Brain.Note, "id" | "version">) => ({ id, version });
 
 const refusal = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(Effect.flip(effect), (error) => error._tag);
@@ -197,7 +198,7 @@ it.layer(database)("keeping company knowledge", (it) => {
       const [ada, ben, cat] = [acme("ada"), acme("ben"), acme("cat")];
       const own = yield* ada.add("Floor", "Never under 12%.", "personal");
       // To the others it isn't there at all, whatever they try.
-      const unseen = [
+      const unseen: ReadonlyArray<Effect.Effect<unknown, { readonly _tag: string }>> = [
         cat.change(at(own), { audience: "company" }),
         cat.remove(at(own)),
         cat.bringBack(own.id)
@@ -242,6 +243,84 @@ it.layer(database)("keeping company knowledge", (it) => {
       yield* ben.remove(at(yield* ben.bringBack(note.id)));
       yield* TestClock.adjust("30 days");
       assert.strictEqual(yield* refusal(ben.bringBack(note.id)), "NoteNotFound");
+    })
+  );
+
+  it.effect("a removed note comes back whoever reads it now, and only as it was removed", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { team } = yield* Brain.Brain;
+      const acme = yield* people("again", {
+        ada: ["Support"],
+        ben: ["Support"],
+        cat: ["Product"],
+        marit: []
+      });
+      const [ada, ben, cat, marit] = [acme("ada"), acme("ben"), acme("cat"), acme("marit")];
+      const note = yield* ada.add("Refund steps", "Check the invoice first.", "team:Support");
+      yield* ben.remove(at(note));
+      const support = { companyId: ada.companyId, teamId: "team_again_Support" };
+      yield* team.moveNotes({ ...support, to: "team_again_Product", by: marit.userId });
+      yield* sql`DELETE FROM company_teams WHERE id = ${support.teamId}`;
+      // Neither its creator nor who removed it is on the new team, and it isn't lost to either.
+      const [listed] = yield* ben.mine();
+      assert.deepStrictEqual(
+        [listed?.removed, listed?.version, listed?.changes.map((change) => change.did)],
+        [true, 3, ["removed"]]
+      );
+      const stale = yield* Effect.flip(ada.bringBack(note.id, 2));
+      assert.strictEqual(
+        stale.message,
+        "Nothing changed: the note is not as you saw it. It is version 3 now."
+      );
+      const back = yield* ada.bringBack(note.id, 3);
+      assert.deepStrictEqual([back.note, back.version], [null, 4]);
+      assert.strictEqual((yield* cat.read(note.id))?.body, "Check the invoice first.");
+
+      // The request that brought it back, sent again after a later removal, doesn't undo that.
+      const later = yield* cat.change({ id: note.id, version: 4 }, { edits: [{ new: "New." }] });
+      yield* cat.remove(at(later));
+      assert.strictEqual(yield* refusal(ada.bringBack(note.id, 3)), "NoteMoved");
+      assert.isUndefined(yield* cat.read(note.id));
+    })
+  );
+
+  it.effect("tells of a removed note only its creator and whoever removed it", () =>
+    Effect.gen(function* () {
+      const acme = yield* people("hush", { ada: [], ben: [], cat: [] });
+      const [ada, ben, cat] = [acme("ada"), acme("ben"), acme("cat")];
+      const first = yield* ada.add("Lunch", "At noon.", "company");
+      const second = yield* ben.change(at(first), { edits: [{ old: "noon", new: "one" }] });
+      const third = yield* cat.change(at(second), {
+        title: "Strawberry lunch",
+        edits: [{ new: "Bring strawberries." }]
+      });
+      assert.lengthOf(yield* ben.mine("strawberry"), 1);
+      yield* cat.remove(at(third));
+      assert.deepStrictEqual(yield* ben.mine(), []);
+      assert.deepStrictEqual(yield* ben.mine("strawberry"), []);
+      assert.lengthOf(yield* ada.mine("strawberry"), 1);
+      assert.lengthOf(yield* cat.mine("strawberry"), 1);
+    })
+  );
+
+  it.effect("finds what was done to one note by its id, however many share its words", () =>
+    Effect.gen(function* () {
+      const ada = (yield* people("exact", { ada: [] }))("ada");
+      const note = yield* ada.add("Note", "One.", "company");
+      yield* TestClock.adjust("1 minute");
+      yield* Effect.forEach(Array.from({ length: 12 }), () => ada.add("Note", "Two.", "company"));
+      assert.lengthOf(yield* ada.mine("note"), Brain.MINE_MAX);
+      const found = yield* ada.mine(note.id);
+      assert.deepStrictEqual(
+        found.map((each) => each.id),
+        [note.id]
+      );
+      // An id of another shape is no id, and never reaches the database.
+      for (const id of ["note_x", "\u0000", `${note.id}\u0000`]) {
+        assert.strictEqual(yield* refusal(ada.remove({ id, version: 1 })), "NoteNotFound");
+        assert.strictEqual(yield* refusal(ada.bringBack(id)), "NoteNotFound");
+      }
     })
   );
 
@@ -375,9 +454,20 @@ it.layer(database)("keeping company knowledge", (it) => {
       );
       // Moving them gave the admin nothing to read, and the removed one still comes back.
       assert.deepStrictEqual(yield* marit.mine(), []);
-      assert.strictEqual((yield* ben.bringBack(removed.id)).body, "Ask Jonas.");
+      const back = yield* ben.bringBack(removed.id);
+      assert.deepStrictEqual([back.note?.body, back.version], ["Ask Jonas.", 4]);
 
       const product = { ...support, teamId: "team_teams_Product" };
+      // What is past its 30 days is no note to ask about, and doesn't hold the team either.
+      yield* ben.remove({ id: removed.id, version: 4 });
+      const kept = yield* ben.read(note.id);
+      yield* ben.remove({ id: note.id, version: kept!.version });
+      yield* TestClock.adjust("30 days");
+      assert.isFalse(yield* team.hasNotes(product));
+      yield* team.clearExpired(product);
+      assert.lengthOf(yield* sql`SELECT id FROM brain.notes WHERE team_id = ${product.teamId}`, 0);
+      yield* ben.add("Prices", "Up in May.", "team:Product");
+      assert.isTrue(yield* team.hasNotes(product));
       yield* team.deleteNotes(product);
       assert.isFalse(yield* team.hasNotes(product));
       assert.deepStrictEqual(yield* ada.mine(), []);
@@ -463,6 +553,7 @@ it.layer(database)("keeping company knowledge", (it) => {
       );
       yield* ben.add("Second", "Text.", "company");
       assert.strictEqual(yield* refusal(ben.add("Third", "Text.", "company")), "BrainFull");
+      assert.strictEqual(yield* refusal(ada.bringBack(notes[1]!.id)), "BrainFull");
     })
   );
 

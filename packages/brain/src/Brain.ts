@@ -39,6 +39,8 @@ export const TEXT_MAX = 4_000;
 /** How long what a change replaced, and a removed note, can still be read and brought back. */
 export const KEPT_DAYS = 30;
 const KEPT_MS = KEPT_DAYS * 24 * 60 * 60 * 1_000;
+/** The most changes of one note `mine` answers, the newest. */
+const CHANGES_MAX = 100;
 const STATEMENT_SECONDS = 2;
 
 const count = (value: number) => value.toLocaleString("en-US");
@@ -107,20 +109,24 @@ export class NoteNotFound extends Schema.TaggedError<NoteNotFound>()("NoteNotFou
   }
 }
 
-/** The change didn't name the version the note is at. It carries the note, so the next can. */
+/**
+ * The change didn't name the version the note is at. It carries the note, so the next can; null
+ * for a removed note they may bring back and not read.
+ */
 export class NoteMoved extends Schema.TaggedError<NoteMoved>()("NoteMoved", {
   id: Schema.String,
   sent: Schema.NullOr(Schema.Int),
   version: Schema.Int,
-  title: Schema.String,
-  text: Schema.String
+  title: Schema.NullOr(Schema.String),
+  text: Schema.NullOr(Schema.String)
 }) {
   override get message() {
     const why =
       this.sent === null
         ? "Nothing changed: send the version you saw."
         : "Nothing changed: the note is not as you saw it.";
-    return `${why} It is version ${this.version} now, "${this.title}":\n${this.text}`;
+    const now = `${why} It is version ${this.version} now`;
+    return this.text === null ? `${now}.` : `${now}, "${this.title}":\n${this.text}`;
   }
 }
 
@@ -312,16 +318,28 @@ export class Brain extends Context.Service<
       readonly id: string;
       readonly version?: number;
     }) => Effect.Effect<Note, NoteNotFound | NoteMoved | SaveLimited | BrainBusy | SqlError>;
-    /** Returns a note removed in the last 30 days, for its creator or whoever removed it. */
+    /**
+     * Returns a note removed in the last 30 days, for its creator or whoever removed it, also when
+     * they are no longer among its readers, such as after it moved with a deleted team. `note` is
+     * null then. A `version` that isn't the removed note's refuses, so an old request, sent again,
+     * can't undo a later removal.
+     */
     readonly bringBack: (input: {
       readonly by: Saver;
       readonly id: string;
-    }) => Effect.Effect<Note, NoteNotFound | SaveLimited | BrainBusy | SqlError>;
+      readonly version?: number;
+    }) => Effect.Effect<
+      Pick<Note, "id" | "version" | "audience"> & { readonly note: Note | null },
+      NoteNotFound | NoteMoved | BrainFull | SaveLimited | BrainBusy | SqlError
+    >;
     /**
      * What a team being deleted leaves behind. A team with notes can't go: its foreign key
      * refuses, removed notes included. The caller's transaction holds these and the deletion.
      */
     readonly team: {
+      /** Deletes what is past its 30 days, which the sweep hasn't reached and nobody can miss. */
+      readonly clearExpired: (team: TeamRef) => Effect.Effect<void, SqlError>;
+      /** Whether it has notes, removed ones that can still come back included. */
       readonly hasNotes: (team: TeamRef) => Effect.Effect<boolean, SqlError>;
       /** Gives the team's notes to another team; each one's creator sees who moved it. */
       readonly moveNotes: (
@@ -446,20 +464,22 @@ export const make = Effect.gen(function* () {
   const operating = yield* OperatingLimits.OperatingLimits;
   const dieOnSchemaError = { SchemaError: Effect.die } as const;
 
+  /** The note is their company's, and they are active there: what every other rule adds to. */
+  const theirs = ({ userId, companyId }: Person) => sql`
+    n.company_id = ${companyId}
+    AND EXISTS (SELECT 1 FROM users u
+      WHERE u.id = ${userId} AND u.company_id = ${companyId} AND u.deactivated_at IS NULL)`;
   /**
    * The one rule of who can read a note, as a condition on `brain.notes n`: it is their company's,
    * and it is for the company, for a team they are on now, or their own. Someone deactivated
    * reads nothing. Asked of `p`, a row of `brain.past`, it says so of the note as it was then.
    */
-  const admits = (row: "n" | "p", { userId, companyId }: Person) => sql`
-    n.company_id = ${companyId}
-    AND EXISTS (SELECT 1 FROM users u
-      WHERE u.id = ${userId} AND u.company_id = ${companyId} AND u.deactivated_at IS NULL)
+  const admits = (row: "n" | "p", person: Person) => sql`${theirs(person)}
     AND (${sql(row)}.audience = 'company'
-      OR (${sql(row)}.audience = 'personal' AND n.created_by = ${userId})
+      OR (${sql(row)}.audience = 'personal' AND n.created_by = ${person.userId})
       OR (${sql(row)}.audience = 'team' AND ${sql(row)}.team_id IN (
         SELECT m.team_id FROM company_team_members m
-        WHERE m.company_id = ${companyId} AND m.user_id = ${userId})))`;
+        WHERE m.company_id = ${person.companyId} AND m.user_id = ${person.userId})))`;
   /** A note the person can read: one that admits them and hasn't been removed. */
   const readable = (person: Person) => sql`n.removed_at IS NULL AND ${admits("n", person)}`;
 
@@ -545,8 +565,8 @@ export const make = Effect.gen(function* () {
       SELECT u.id, u.name FROM brain.notes n JOIN users u ON u.id = n.created_by WHERE n.id = ${id}`
   });
 
-  // The person's own doings, and others' to notes the person created. A version's words count
-  // for the query, and later for the answer, only where they may see that version: they can read
+  // The person's own doings, and others' to notes the person created. Of a removed note only its
+  // creator and whoever removed it hear at all. A version's words count for the query, and later for the answer, only where they may see that version: they can read
   // it now, or they wrote it. So a query can't probe a note for words they aren't shown.
   const seen = (row: "n" | "p", person: Person) =>
     row === "n"
@@ -554,19 +574,19 @@ export const make = Effect.gen(function* () {
       : sql`(p.written_by = ${person.userId} OR (${admits("p", person)}))`;
   const Since = { ...PersonRequest, since: Schema.Number };
   const touched = SqlSchema.findAll({
-    Request: Schema.Struct({ ...Since, query: Schema.String }),
+    Request: Schema.Struct({ ...Since, query: Schema.String, id: Schema.NullOr(Schema.String) }),
     Result: TouchedRow,
-    execute: ({ query, since, ...person }) => sql`
+    execute: ({ query, id, since, ...person }) => sql`
       WITH q AS MATERIALIZED (${wordsOf(query)}), latest AS (
         SELECT n.id, greatest(n.changed_at,
           (SELECT max(p.at) FROM brain.past p WHERE p.note_id = n.id)) AS at
         FROM brain.notes n
-        WHERE n.company_id = ${person.companyId}
+        WHERE ${theirs(person)} AND (${id}::text IS NULL OR n.id = ${id})
           AND (n.removed_at IS NULL OR n.removed_at > to_timestamp(${since}))
-          AND EXISTS (SELECT 1 FROM users u WHERE u.id = ${person.userId}
-            AND u.company_id = ${person.companyId} AND u.deactivated_at IS NULL)
           AND (n.created_by = ${person.userId}
-            OR (${admits("n", person)} AND EXISTS (SELECT 1 FROM brain.past p
+            OR (n.removed_at IS NOT NULL AND n.changed_by = ${person.userId})
+            OR (n.removed_at IS NULL AND ${admits("n", person)} AND EXISTS (
+              SELECT 1 FROM brain.past p
               WHERE p.note_id = n.id AND p.by_user = ${person.userId} AND p.did <> 'moved'
                 AND p.at > to_timestamp(${since}))))
       )
@@ -574,7 +594,7 @@ export const make = Effect.gen(function* () {
         n.removed_at IS NOT NULL AS removed
       FROM latest JOIN brain.notes n USING (id) ${noteJoins} CROSS JOIN q
       WHERE latest.at > to_timestamp(${since})
-        AND (q.any_word IS NULL OR n.id = ${query}
+        AND (q.any_word IS NULL
           OR (n.doc @@ q.any_word AND ${seen("n", person)})
           OR EXISTS (SELECT 1 FROM brain.past p WHERE p.note_id = n.id
             AND p.at > to_timestamp(${since}) AND ${seen("p", person)}
@@ -588,8 +608,11 @@ export const make = Effect.gen(function* () {
       SELECT p.note_id AS "noteId", p.version, p.title, p.body, p.audience, p.team_id AS "teamId",
         p.team_name AS "teamName", ${seen("p", person)} AS seen, p.did, b.id AS "byId",
         b.name AS by, p.agent, p.at
-      FROM brain.past p JOIN brain.notes n ON n.id = p.note_id JOIN users b ON b.id = p.by_user
-      WHERE p.note_id = ANY(${ids}::text[]) AND p.at > to_timestamp(${since})
+      FROM brain.notes n CROSS JOIN LATERAL (
+        SELECT * FROM brain.past WHERE note_id = n.id AND at > to_timestamp(${since})
+        ORDER BY version DESC LIMIT ${CHANGES_MAX}
+      ) p JOIN users b ON b.id = p.by_user
+      WHERE n.id = ANY(${ids}::text[])
       ORDER BY p.note_id, p.version`
   });
 
@@ -713,6 +736,17 @@ export const make = Effect.gen(function* () {
     return { title, text };
   });
 
+  /** Refuses one more note at a company that keeps all it may; some saved at once can pass it. */
+  const roomFor = Effect.fn("Brain.roomFor")(function* ({ companyId }: Person) {
+    const limit = yield* operating
+      .get({ companyId, limitId: "brain.notes" })
+      .pipe(Effect.catchTags({ InvalidLimit: Effect.die, CompanyNotFound: Effect.die }));
+    const [kept] = yield* sql<{ readonly notes: number }>`
+      SELECT count(*)::int AS notes FROM brain.notes
+      WHERE company_id = ${companyId} AND removed_at IS NULL`;
+    if ((kept?.notes ?? 0) >= limit.value) return yield* new BrainFull({ limit: limit.value });
+  });
+
   /** The note as it is now, for an answer after a write in the same transaction. */
   const saved = Effect.fn("Brain.saved")(function* (id: string) {
     const [row] = yield* rowById(id);
@@ -725,6 +759,7 @@ export const make = Effect.gen(function* () {
     id: string,
     version: number | undefined
   ) {
+    if (!isNoteId(id)) return yield* new NoteNotFound({ id, removed: false });
     // Locked first and read after, so a change that was waited for is the one read.
     yield* sql`SELECT id FROM brain.notes WHERE id = ${id} AND company_id = ${person.companyId}
       FOR UPDATE`;
@@ -762,19 +797,13 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const audience = yield* audienceFor(by, input.audience);
         yield* spendSave(by);
-        const limit = yield* operating
-          .get({ companyId: by.companyId, limitId: "brain.notes" })
-          .pipe(Effect.catchTags({ InvalidLimit: Effect.die, CompanyNotFound: Effect.die }));
+        yield* roomFor(by);
         const now = yield* Clock.currentTimeMillis;
-        const added = yield* sql`
+        yield* sql`
           INSERT INTO brain.notes (id, company_id, audience, team_id, title, body, created_by,
             changed_by, changed_at)
-          SELECT ${id}, ${by.companyId}, ${audience.kind}, ${audience.teamId}, ${title}, ${text},
-            ${by.userId}, ${by.userId}, to_timestamp(${now / 1_000})
-          WHERE (SELECT count(*) FROM brain.notes
-            WHERE company_id = ${by.companyId} AND removed_at IS NULL) < ${limit.value}::int
-          RETURNING id`;
-        if (added.length === 0) return yield* new BrainFull({ limit: limit.value });
+          VALUES (${id}, ${by.companyId}, ${audience.kind}, ${audience.teamId}, ${title}, ${text},
+            ${by.userId}, ${by.userId}, to_timestamp(${now / 1_000}))`;
         return yield* saved(id);
       }).pipe(Effect.catchTags(dieOnSchemaError))
     ).pipe(orTeamGone(by, input.audience));
@@ -880,28 +909,45 @@ export const make = Effect.gen(function* () {
 
   const bringBack = Effect.fn("Brain.bringBack")(function* ({
     by,
-    id
+    id,
+    version
   }: Parameters<Brain["Service"]["bringBack"]>[0]) {
-    const note = yield* bounded(
+    const back = yield* bounded(
       Effect.gen(function* () {
+        const gone = new NoteNotFound({ id, removed: true });
+        if (!isNoteId(id)) return yield* gone;
         const cutoff = (yield* Clock.currentTimeMillis) - KEPT_MS;
-        // While a note is removed, whoever changed it last is who removed it.
-        const [removed] = yield* sql`
-          SELECT n.id FROM brain.notes n
-          WHERE n.id = ${id} AND n.removed_at > to_timestamp(${cutoff / 1_000})
-            AND ${admits("n", by)} AND ${by.userId} IN (n.created_by, n.changed_by)
+        // While a note is removed, whoever changed it last is who removed it: a move with its
+        // team leaves that be.
+        const [removed] = yield* sql<{ readonly version: number; readonly readable: boolean }>`
+          SELECT n.version, (${admits("n", by)}) AS readable FROM brain.notes n
+          WHERE n.id = ${id} AND ${theirs(by)} AND n.removed_at > to_timestamp(${cutoff / 1_000})
+            AND ${by.userId} IN (n.created_by, n.changed_by)
           FOR UPDATE OF n`;
-        if (removed === undefined) return yield* new NoteNotFound({ id, removed: true });
+        if (removed === undefined) return yield* gone;
+        if (version !== undefined && version !== removed.version) {
+          const now = removed.readable ? yield* saved(id) : null;
+          return yield* new NoteMoved({
+            id,
+            sent: version,
+            version: removed.version,
+            title: now?.title ?? null,
+            text: now?.body ?? null
+          });
+        }
         yield* spendSave(by);
-        return yield* setRemoved(id, by, false);
+        yield* roomFor(by);
+        const note = yield* setRemoved(id, by, false);
+        const { audience } = note;
+        return { id, version: note.version, audience, note: removed.readable ? note : null };
       }).pipe(Effect.catchTags(dieOnSchemaError))
     );
     yield* WideEvents.enrich({
       brainNoteId: id,
       brainDid: "brought back",
-      brainAudience: note.audience.kind
+      brainAudience: back.audience.kind
     });
-    return note;
+    return back;
   });
 
   const mine = Effect.fn("Brain.mine")(function* ({
@@ -909,10 +955,11 @@ export const make = Effect.gen(function* () {
     query
   }: Parameters<Brain["Service"]["mine"]>[0]) {
     const words = asWords(query ?? "");
+    const id = isNoteId(words) ? words : null;
     const since = ((yield* Clock.currentTimeMillis) - KEPT_MS) / 1_000;
     return yield* bounded(
       Effect.gen(function* () {
-        const rows = yield* touched({ ...person, query: words, since });
+        const rows = yield* touched({ ...person, query: id === null ? words : "", id, since });
         const past = yield* pastOf({ ...person, ids: rows.map((row) => row.id), since });
         return rows.flatMap(
           (row) =>
@@ -926,32 +973,41 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const clearExpired = Effect.fn("Brain.team.clearExpired")(function* ({
+    companyId,
+    teamId
+  }: TeamRef) {
+    const cutoff = (yield* Clock.currentTimeMillis) - KEPT_MS;
+    yield* sql`DELETE FROM brain.notes WHERE company_id = ${companyId} AND team_id = ${teamId}
+      AND removed_at <= to_timestamp(${cutoff / 1_000})`;
+  });
   const hasNotes = Effect.fn("Brain.team.hasNotes")(function* ({ companyId, teamId }: TeamRef) {
+    const cutoff = (yield* Clock.currentTimeMillis) - KEPT_MS;
     const rows = yield* sql`SELECT 1 FROM brain.notes
-      WHERE company_id = ${companyId} AND team_id = ${teamId} LIMIT 1`;
+      WHERE company_id = ${companyId} AND team_id = ${teamId}
+        AND (removed_at IS NULL OR removed_at > to_timestamp(${cutoff / 1_000})) LIMIT 1`;
     return rows.length > 0;
   });
   // Who last wrote each note, and when, stays theirs: the admin moved it without reading it.
-  // A removed note goes along silently, so it can still be brought back where the others went.
   const moveNotes = Effect.fn("Brain.team.moveNotes")(
     ({ companyId, teamId, to, by }: TeamRef & { readonly to: string; readonly by: string }) =>
       sql.withTransaction(
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
-          const notes = yield* sql<{ readonly id: string; readonly removed: boolean }>`
-            SELECT id, removed_at IS NOT NULL AS removed FROM brain.notes
-            WHERE company_id = ${companyId} AND team_id = ${teamId} ORDER BY id FOR UPDATE`;
-          const live = notes.filter((note) => !note.removed).map((note) => note.id);
-          yield* sql`
+          // One statement reads the notes for their past before the next one moves them.
+          const moved = yield* sql<{ readonly noteId: string }>`
+            WITH notes AS (
+              SELECT * FROM brain.notes WHERE company_id = ${companyId} AND team_id = ${teamId}
+              ORDER BY id FOR UPDATE
+            )
             INSERT INTO brain.past (note_id, version, audience, team_id, team_name, title, body,
               written_by, did, by_user, at)
             SELECT n.id, n.version, n.audience, n.team_id, t.name, n.title, n.body, n.changed_by,
               'moved', ${by}, to_timestamp(${now / 1_000})
-            FROM brain.notes n JOIN company_teams t ON t.id = n.team_id
-            WHERE n.id = ANY(${live}::text[])`;
-          yield* sql`UPDATE brain.notes SET team_id = ${to},
-              version = version + CASE WHEN removed_at IS NULL THEN 1 ELSE 0 END
-            WHERE id = ANY(${notes.map((note) => note.id)}::text[])`;
+            FROM notes n JOIN company_teams t ON t.id = n.team_id
+            RETURNING note_id AS "noteId"`;
+          yield* sql`UPDATE brain.notes SET team_id = ${to}, version = version + 1
+            WHERE id = ANY(${moved.map((note) => note.noteId)}::text[])`;
         })
       )
   );
@@ -974,7 +1030,7 @@ export const make = Effect.gen(function* () {
     change,
     remove,
     bringBack,
-    team: { hasNotes, moveNotes, deleteNotes },
+    team: { clearExpired, hasNotes, moveNotes, deleteNotes },
     sweep
   });
 });

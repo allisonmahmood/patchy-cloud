@@ -33,5 +33,5 @@ What each change replaced, with who did it and when, kept for 30 days and then d
 _Avoid_: history, audit log, trash
 
 **Remove**:
-Taking a note away from everyone who could read it. For 30 days its creator or whoever removed it can bring it back as it was; after that it is gone.
+Taking a note away from everyone who could read it. For 30 days its creator or whoever removed it can bring it back as it was, wherever its audience has moved since, and nobody else hears of it; after that it is gone.
 _Avoid_: delete (what happens after the 30 days), archive, retire

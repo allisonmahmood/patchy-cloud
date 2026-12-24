@@ -21,7 +21,12 @@ export interface Edit {
   readonly new: string;
 }
 
-const timesIn = (text: string, words: string) => text.split(words).length - 1;
+/** How often words stand in a text, places that overlap counted each: twice for "ana" in "banana". */
+const timesIn = (text: string, words: string) => {
+  let times = 0;
+  for (let at = text.indexOf(words); at !== -1; at = text.indexOf(words, at + 1)) times++;
+  return times;
+};
 
 /**
  * The text with each edit made in turn, or the first edit whose words aren't there exactly once:

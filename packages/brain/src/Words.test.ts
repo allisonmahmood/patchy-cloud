@@ -28,6 +28,12 @@ it("changes only the words an edit names, one after the other", () => {
     times: 3,
     before: 3
   });
+  // Words that overlap themselves are there twice, so which one is meant isn't clear.
+  assert.deepStrictEqual(Words.edit("banana", [{ old: "ana", new: "o" }]), {
+    old: "ana",
+    times: 2,
+    before: 2
+  });
   assert.deepStrictEqual(
     Words.edit(text, [
       { old: "€35", new: "€45" },

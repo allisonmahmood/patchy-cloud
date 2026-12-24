@@ -16,14 +16,15 @@ A save takes a `Brain.Saver`: the person and the name of the agent it came throu
 | `add`       | `{ by, title, text, audience }`                  | anyone                             | `InvalidNote`, `ContainsSecret`, `AudienceRefused`, `BrainFull`, `SaveLimited`                                                |
 | `change`    | `{ by, id, version, title?, edits?, audience? }` | whoever can read it                | `NoteNotFound`, `NoteMoved`, `WordsNotFound`, `NotCreator`, `InvalidNote`, `ContainsSecret`, `AudienceRefused`, `SaveLimited` |
 | `remove`    | `{ by, id, version }`                            | whoever can read it                | `NoteNotFound`, `NoteMoved`, `SaveLimited`                                                                                    |
-| `bringBack` | `{ by, id }`                                     | its creator, or whoever removed it | `NoteNotFound`, `SaveLimited`                                                                                                 |
+| `bringBack` | `{ by, id, version? }`                           | its creator, or whoever removed it | `NoteNotFound`, `NoteMoved`, `BrainFull`, `SaveLimited`                                                                       |
 | `mine`      | `{ person, query? }`                             | anyone                             | nothing of its own                                                                                                            |
 
 - An audience is written `company`, `personal` or `team:<name>`, and only one the person is in is accepted.
 - An edit is `{ old, new }`: `old` must be in the note exactly once. Without `old`, `new` goes at the end.
 - `NoteMoved` and `WordsNotFound` carry the note as it is, so the agent's next call works without another search.
 - Hidden characters are stripped and credentials refused (`Secrets` in `@patchy/core`) before anything is stored.
-- `mine` answers what the person's agents did in 30 days and what others did to notes the person created, with the sentences that differ. A version's words show only to someone who can read it now or who wrote it, and what is done to a note after its creator lost sight of it doesn't show at all, except that it moved with a deleted team.
+- Bringing a note back is its creator's and its remover's to do even when they can't read it, such as after it moved with a deleted team; the answer's `note` is then null.
+- `mine` answers what the person's agents did in 30 days and what others did to notes the person created, with the sentences that differ. A version's words show only to someone who can read it now or who wrote it, and what is done to a note after its creator lost sight of it doesn't show at all, except that it moved with a deleted team. Of a removed note only its creator and whoever removed it hear.
 - A person saves at most `brain.saves.perMinute` (120) a minute and removes or moves `brain.removals.perHour` (30) an hour, per host replica; a company keeps `brain.notes` (10,000), which an operator can override.
 - The request's wide event gains the note's id, what was done, its audience before and after, and how many notes a search found. Never a word of a note or a query.
 
@@ -31,7 +32,7 @@ A save takes a `Brain.Saver`: the person and the name of the agent it came throu
 
 ### When a team is deleted
 
-A team's notes hold it by foreign key, removed ones included, so it can't go before `team.moveNotes` or `team.deleteNotes` has run in the same transaction. Moving gives them to another team, records the move in each one's past, and shows the admin nothing of them.
+A team's notes hold it by foreign key, removed ones included, so it can't go before `team.clearExpired`, and `team.moveNotes` or `team.deleteNotes` where `team.hasNotes`, have run in the same transaction. Moving gives them to another team, records the move in each one's past, and shows the admin nothing of them.
 
 ## Search
 
@@ -39,4 +40,4 @@ A team's notes hold it by foreign key, removed ones included, so it can't go bef
 
 Ranking is BM25 in plain SQL, with no extension, index service or model: Postgres's `english` words, a title's counting five times, and every statistic counted over only the notes the person can read. So a note they can't read changes nothing in their results, not even their order.
 
-Every statement of the service, saves included, stops after two seconds and answers `BrainBusy`. Over 10,000 notes of 600 characters on a developer's machine a search takes 0.04 s for a rare word, 0.2 s for words in a quarter of the notes, and 0.7 s when nearly every note holds one. Unpacking each matching note's words is the cost; if a company outgrows that, store a row per note and word and join on it.
+Every statement an agent's search or save runs stops after two seconds and answers `BrainBusy`. Over 10,000 notes of 600 characters on a developer's machine a search takes 0.04 s for a rare word, 0.2 s for words in a quarter of the notes, and 0.7 s when nearly every note holds one. Unpacking each matching note's words is the cost; if a company outgrows that, store a row per note and word and join on it.
