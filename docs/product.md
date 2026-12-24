@@ -2459,7 +2459,7 @@ The promise: **your agent can do in a patch only what you can, only through the 
 
 ### What a worker agent reaches
 
-Patchy MCP is one door at `<instance>/mcp` with five fixed tools. Four disclose progressively, `find_patches`, `open_patch`, `read_patch` and `change_patch`: find the company's patches, open one to see its tools, then read or change through them. The fifth, `tell_patchy`, sends Patchy's team a request or feedback about Patchy itself, as the person ([Requests and feedback](#requests-and-feedback)). The door is Patchy's server, so every worker agent gets the newest door on each deploy with nothing to install. There is no connection per patch.
+Patchy MCP is one door at `<instance>/mcp` with five fixed tools. Four disclose progressively, `find_patches`, `open_patch`, `read_patch` and `change_patch`: find the company's patches, open one to see its tools, then read or change through them. The fifth, `tell_patchy`, sends Patchy's team a request or feedback about Patchy itself, as the person ([Requests and feedback](#requests-and-feedback)). A company whose Brain is on has two more, which search and keep what it knows ([Company Brain](#company-brain)). The door is Patchy's server, so every worker agent gets the newest door on each deploy with nothing to install. There is no connection per patch.
 
 An agent reaches only a patch's **agent area**: the tools its builder wrote for agents, on tier 2 or later. Nothing else in a patch is reachable, not its page, its server handlers, or its tables, files and connections directly. Patchy offers the agent area and enforces whatever rules the patch writes; the person and their builder agent decide what agents may do. Patchy steers no patch design: no drafts feature, no approvals reserved for people, no agent area by default.
 
@@ -2506,7 +2506,7 @@ To give agents a handler the page already uses, re-export it: `export { listDeal
 - Authority comes only from the bearer token; the door never reads cookies.
 - CORS is `Access-Control-Allow-Origin: *` without credentials on `/mcp` and the OAuth machine endpoints (metadata and token), allowing `Authorization`, `Content-Type`, `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` and exposing `WWW-Authenticate` and `Retry-After`. Preflights need no auth. The consent page and the cookie-authenticated web app stay outside CORS, and a dev instance has none.
 
-**What a client learns first.** The instructions stay under 512 characters with the person's and company's names cut at 64: who the agent acts for and at which company; the find, open, read or change loop; that it reaches only what builders added, so it names the owner when something is missing; that every change is logged as the person; and that what Patchy itself lacks or gets wrong goes to `tell_patchy`. `server/discover` is cached `private`; `tools/list` is identical for everyone and cached `public` with a long TTL. Because clients may skip instructions, `find_patches` results repeat who the agent acts for and the tool descriptions carry the loop. Patchy MCP offers no resources, prompts, elicitation, sampling or completions, and `listChanged` is false.
+**What a client learns first.** The instructions stay under 512 characters with the person's and company's names cut at 64: who the agent acts for and at which company; the find, open, read or change loop; that it reaches only what builders added, so it names the owner when something is missing; that every change is logged as the person; and that what Patchy itself lacks or gets wrong goes to `tell_patchy`. Where the Company Brain is on, they open with its two standing rules instead, look before answering how the company works and save what the person states or changes, with names cut at 32. `server/discover` and `tools/list` are cached `private` for an hour: the first names the person, and the second is one list per company, with the Brain's two tools only where it is on. Because clients may skip instructions, `find_patches` results repeat who the agent acts for and the tool descriptions carry the loop. Patchy MCP offers no resources, prompts, elicitation, sampling or completions, and `listChanged` is false.
 
 **The tools.**
 
@@ -2617,6 +2617,37 @@ Passed in production on 30 Oct 2026; [#861's record](https://github.com/allisonm
 ### What remains
 
 A per-patch admin control over agent access, beyond the switch and the owner's choice to add an agent area, waits until an admin needs one. Limits are tuned from launch data. Replaying a finished action that writes waits until agents need it. A local MCP endpoint on the dev daemon waits until someone wants their own client on unpublished agent tools. Pushing changes to agents and unattended agent work are tier 3's; uploads and file handles across MCP may come later as their own effort. Tier 1 patches are never reached by agents, Patchy is not an MCP client of other servers, and billing for agent use is future work. Disconnect everything ends credentials, not browser sessions ([#821](https://github.com/allisonmahmood/patchy-cloud/issues/821)).
+
+## Company Brain
+
+**The store, the search, saving and Patchy MCP's two tools are built.** [#1822](https://github.com/allisonmahmood/patchy-cloud/issues/1822) records the decisions. Every company starts with its Brain off, and the page that turns it on is the next step.
+
+What a company knows, kept and used by its people's own agents: how it works, what was decided and why, its rules and its people's preferences. **Agents run it. People never do.** Every act on a note happens because someone worked or said something and their agent did it: write it, correct it, share it, take it back, remove it, bring a wiki in. There is no page to tend, no queue, no owner to assign and nothing to approve, and agents don't ask before they save. A person tells their agent, in their own words, when something is wrong.
+
+A **note** is one thing in plain words, up to 4,000 characters, for exactly one audience: the company, one team, or only its creator. It has no summary, tags, type or status.
+
+**Two tools**, at the same door and through the same connection as patches:
+
+- `search_company_knowledge { query?, mine? }` answers up to eight notes the person can read, best first: the best whole, up to 3,000 characters together, and the rest as their first words. A note's id as the query brings that one whole. It also says who the person can save to (`youCanSave`) and brings up to ten of their own newest notes (`yours`), so their preferences reach their agent unasked. `mine: true` answers what their agents did in the last 30 days and what others did to notes they created, with the words from before.
+- `save_company_knowledge { title?, text?, audience?, id?, version?, edits?, remove? }` saves a note, or with an `id` changes only what is named: `edits` replace exact words, `audience` shares it wider or narrower, `remove` takes it away or brings it back. A change over a version that has moved on, or of words that aren't there, is refused with the note as it is now. The answer says who can read it, and the agent tells its person in one line.
+
+There is no third tool to read a note, since the search carries it. The tools are marked read-only and not, and never destructive, because everything can be put back for 30 days.
+
+**Who may do what.** An agent may do whatever its person may. Reading follows the note's audience, with team membership read on every call and no exception for admins; what someone can't read answers as if it weren't there, and changes nothing in how their results are ranked. Whoever can read a note can change it, remove it or share it with an audience they are in. Only its creator can make it personal. A removed note comes back for its creator or whoever removed it.
+
+**What keeps it safe without asking anyone:**
+
+- Exact edits and versions, so nothing is lost unnoticed.
+- 30 days of the past, after which the old words are deleted.
+- **The guard**: a save for the company or a team is refused by name when it carries an amount, percentage, large number, code or note id that only narrower notes hold, of those the person can read. It leaves alone the note being shared and what the person's agents wrote in the last hour.
+- Credentials are refused and hidden characters removed.
+- 120 saves a minute and 30 removals or moves an hour per person, and 10,000 notes a company.
+
+**What it doesn't do.** Restricted content in someone's own words can still reach a wider note: the guard sees figures, not meaning. An old note in other words can stay beside a new one. A fact nobody mentions again is never checked. Nothing refreshes an imported page.
+
+**Import** is the person's own agent reading what it already can, such as a connected wiki or a folder, and saving it section by section in the page's own words. The save tool carries how. There is no import command, file format or source tracking.
+
+Search is Postgres's own, with no model, key or index service. Notes live in a `brain` schema of the platform database ([ADR-0009](./adr/ADR-0009-one-postgres-database-per-company.md)). Events carry a note's id, what was done and its audience, never its words or a query's.
 
 ## Requests and feedback
 

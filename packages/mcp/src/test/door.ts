@@ -1,6 +1,6 @@
 /**
  * The door over a migrated database, a request at a time as the router hands it over, with
- * what its tools read and write: Patches, Companies, Users, change keys, Feedback and the
+ * what its tools read and write: Patches, Companies, Users, change keys, Feedback, the Brain and the
  * company admission pages share. Each suite builds its own door per test, so its in-memory buckets
  * and calls in flight start empty, and sends from its own address.
  */
@@ -26,6 +26,7 @@ import {
   type ServerCallReply
 } from "@patchy/api";
 import { AgentConnections, MachineTokens } from "@patchy/auth";
+import { Brain } from "@patchy/brain";
 import { Companies, Teams, Users } from "@patchy/companies";
 import * as CompanyTesting from "@patchy/company-database/testing";
 import { contentHash } from "../../../../test/crypto.js";
@@ -64,6 +65,7 @@ export const harnessWith = (connections: ReadonlyArray<ConnectionStoreDev.DevCon
     Companies.layer,
     Users.layer,
     Feedback.layer,
+    Brain.layer,
     WideEvents.layerWithSink.pipe(Layer.provide(sink))
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(Limits.layer, OperatingLimits.layer)),

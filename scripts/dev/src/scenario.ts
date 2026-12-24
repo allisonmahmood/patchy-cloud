@@ -260,7 +260,9 @@ export const Scenario = Schema.Struct({
     name: Schema.NonEmptyString,
     handle: Slug,
     /** The company's agent access starts on, turned on by the publisher, so worker agents can use its agent areas. */
-    agentAccess: Schema.optionalKey(Schema.Boolean)
+    agentAccess: Schema.optionalKey(Schema.Boolean),
+    /** The company's Brain starts on, turned on by the publisher, so agents find and keep `notes`. */
+    brain: Schema.optionalKey(Schema.Boolean)
   }),
   /** Other companies, whose people the company can share a patch with as its guests. */
   companies: Schema.optionalKey(
@@ -300,6 +302,21 @@ export const Scenario = Schema.Struct({
         title: Schema.NonEmptyString,
         status: Schema.Literals(["open", "planned", "shipped", "declined"]),
         note: Schema.optionalKey(Schema.NonEmptyString)
+      })
+    )
+  ),
+  /** What the company's Brain holds: each note's creator, and who reads it. */
+  notes: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        by: Slug,
+        /** `company`, `personal`, or one of the scenario's teams by key that `by` is on. */
+        audience: Slug,
+        title: Schema.NonEmptyString,
+        text: Schema.NonEmptyString,
+        /** The agent it was saved through; Claude when absent. */
+        agent: Schema.optionalKey(Schema.NonEmptyString),
+        ago: Ago
       })
     )
   ),
@@ -368,6 +385,20 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
         problem: "team members must be people at the scenario company."
       });
   }
+  const misplaced = scenario.notes?.find(
+    (note) =>
+      !scenario.people.some((person) => person.key === note.by && person.company === undefined) ||
+      (note.audience !== "company" &&
+        note.audience !== "personal" &&
+        !scenario.teams?.some(
+          (team) => team.key === note.audience && team.members.includes(note.by)
+        ))
+  );
+  if (misplaced !== undefined)
+    return yield* new ScenarioInvalid({
+      name,
+      problem: `the note "${misplaced.title}" needs a creator at the scenario's company who can read it.`
+    });
   const keys = new Set(scenario.people.map((person) => person.key));
   const emails = new Set(scenario.people.map((person) => person.email.toLowerCase()));
   if (keys.size !== scenario.people.length || emails.size !== scenario.people.length)
@@ -574,9 +605,9 @@ export const allowPublishing = Effect.fn("allowPublishing")(function* (
 
 /**
  * Seeds the scenario's companies, people, their acceptance of the current terms and publishing
- * key into a migrated database, and turns agent access on when the scenario asks. Every start
- * seeds again; agent access is turned on only while nobody has ever switched it, so a switch in
- * Settings survives restarts, and a person whose terms are pending stays asked until they accept.
+ * key into a migrated database, and turns agent access and the Company Brain on when the scenario
+ * asks. Every start seeds again; each is turned on only while nobody has ever switched it, so a
+ * switch in Settings survives restarts, and a person whose terms are pending stays asked until they accept.
  */
 export const seedScenario = Effect.fn("seedScenario")(function* (scenario: Scenario) {
   const sql = yield* SqlClient.SqlClient;
@@ -618,6 +649,13 @@ export const seedScenario = Effect.fn("seedScenario")(function* (scenario: Scena
           UPDATE companies SET agent_access_on = true,
             agent_access_changed_by = ${ids(scenario, publisher).userId}, agent_access_changed_at = now()
           WHERE id = ${companyId} AND agent_access_changed_at IS NULL`;
+      }
+      if (scenario.company.brain === true) {
+        const publisher = scenario.people.find((person) => person.key === scenario.publisher)!;
+        yield* sql`
+          UPDATE companies SET brain_on = true,
+            brain_changed_by = ${ids(scenario, publisher).userId}, brain_changed_at = now()
+          WHERE id = ${companyId} AND brain_changed_at IS NULL`;
       }
     })
   );

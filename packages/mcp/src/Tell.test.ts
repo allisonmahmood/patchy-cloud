@@ -1,7 +1,7 @@
 /**
  * `tell_patchy` through the door, a request at a time (`test/door.ts`): what it records and
- * answers, its refusals, and every revision offering it. Feedback's own rules, such as matching
- * and the secret check's shapes, are `packages/feedback`'s tests.
+ * answers, its refusals, and every revision offering it. Feedback's own rules, such as matching,
+ * are `packages/feedback`'s tests, and the secret check's shapes are `packages/core`'s.
  */
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

@@ -585,6 +585,9 @@ importers:
       '@patchy/auth':
         specifier: workspace:*
         version: link:../auth
+      '@patchy/brain':
+        specifier: workspace:*
+        version: link:../brain
       '@patchy/companies':
         specifier: workspace:*
         version: link:../companies
@@ -1056,6 +1059,9 @@ importers:
       '@patchy/auth':
         specifier: workspace:*
         version: link:../../packages/auth
+      '@patchy/brain':
+        specifier: workspace:*
+        version: link:../../packages/brain
       '@patchy/companies':
         specifier: workspace:*
         version: link:../../packages/companies

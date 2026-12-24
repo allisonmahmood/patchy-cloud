@@ -23,6 +23,7 @@
     "@patchy/analytics": "workspace:*",
     "@patchy/api": "workspace:*",
     "@patchy/auth": "workspace:*",
+    "@patchy/brain": "workspace:*",
     "@patchy/companies": "workspace:*",
     "@patchy/core": "workspace:*",
     "@patchy/feedback": "workspace:*",

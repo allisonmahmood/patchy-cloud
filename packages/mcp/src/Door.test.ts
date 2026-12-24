@@ -348,7 +348,7 @@ it.layer(harness)("the door", (it) => {
       });
 
       const list = objectAt((yield* send(modern(token, "tools/list"))).json, "result");
-      assert.include(list, { resultType: "complete", cacheScope: "public" });
+      assert.include(list, { resultType: "complete", cacheScope: "private" });
       assert.isAtLeast(Number(list["ttlMs"]), 60 * 60 * 1000);
 
       // Neither ping nor initialize exists in this revision.
@@ -361,7 +361,7 @@ it.layer(harness)("the door", (it) => {
   );
 
   it.effect(
-    "lists the same five tools for everyone, read_patch read-only and change_patch destructive",
+    "lists the same five tools for everyone where the Brain is off, read_patch read-only and change_patch destructive",
     () =>
       Effect.gen(function* () {
         const first = yield* connected("list-a");
@@ -407,10 +407,13 @@ it.layer(harness)("the door", (it) => {
   );
 
   it("keeps the instructions under 512 characters with the longest name and company", () => {
-    const long = Tools.instructions({
-      user: { name: "Ä".repeat(300), email: "ada@example.com" },
-      company: { name: "Z".repeat(300) }
-    });
+    const long = Tools.instructions(
+      {
+        user: { name: "Ä".repeat(300), email: "ada@example.com" },
+        company: { name: "Z".repeat(300) }
+      },
+      false
+    );
     assert.isBelow([...long].length, 512);
     assert.include(long, "Send what Patchy itself lacks or gets wrong to tell_patchy.");
     assert.include(long, `You act for ${"Ä".repeat(63)}… at ${"Z".repeat(63)}…`);

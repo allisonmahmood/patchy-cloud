@@ -10,6 +10,7 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@patchy/auth": "workspace:*",
+    "@patchy/brain": "workspace:*",
     "@patchy/companies": "workspace:*",
     "@patchy/company-database": "workspace:*",
     "@patchy/core": "workspace:*",

@@ -8,6 +8,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { AgentConnections, MachineTokens } from "@patchy/auth";
+import { Brain } from "@patchy/brain";
 import { Companies, Users, Teams } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
 import {
@@ -23,6 +24,7 @@ import {
   SqlConnectionStore,
   Github
 } from "@patchy/integrations";
+import { Limits, OperatingLimits } from "@patchy/limits";
 import { InvocationLog, RuntimeLog } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
 import { saveConnections } from "./connections.js";
@@ -45,6 +47,7 @@ const sources = Layer.mergeAll(
 it.layer(
   Layer.mergeAll(
     SqlConnectionStore.layer.pipe(Layer.provide(sources)),
+    Brain.layer.pipe(Layer.provide([Limits.layer, OperatingLimits.layer])),
     Companies.layer,
     Users.layer,
     InvocationLog.layer,
@@ -62,7 +65,31 @@ it.layer(
     Layer.provideMerge(NodeCryptography.layer),
     Layer.provideMerge(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer))
   )
-)("dense's history", (it) => {
+)("a scenario's history", (it) => {
+  it.effect("starts the knowledge scenario's Brain on, with each note for its own people", () =>
+    Effect.gen(function* () {
+      const { scenario } = yield* loadScenario(repo, "knowledge");
+      yield* seedScenario(scenario);
+      yield* writeHistory(scenario, []);
+      yield* writeHistory(scenario, []);
+      const brain = yield* Brain.Brain;
+      const found = Effect.fn("found")(function* (key: string, query: string) {
+        const { companyId, userId } = ids(
+          scenario,
+          scenario.people.find((p) => p.key === key)!
+        );
+        expect((yield* (yield* Companies.Companies).brain(companyId)).on).toBe(true);
+        const { notes } = yield* brain.search({ person: { userId, companyId }, query });
+        return notes.map((note) => note.title);
+      });
+      expect(yield* found("noor", "Tessera")).toEqual(["Tessera: where we walk away"]);
+      expect(yield* found("jonas", "Tessera")).toEqual([]);
+      expect(yield* found("jonas", "hotel limits")).toEqual([
+        "Hotel and meal limits when you travel"
+      ]);
+    })
+  );
+
   // History is measured back from now, and the database's own clock ends an app, so both run on
   // the live clock: the block shares one database, and the second sees the first's rows.
   it.effect("saves its connections as connect does, then leaves each in its state", () =>
