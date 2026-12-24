@@ -25,7 +25,7 @@ const YOURS_CHARS = 160;
  * a note, the words of each, and all their words together, past which a change comes with a few.
  */
 const MANY = { changes: 5, each: 600, words: 8_000 };
-const ONE = { changes: 10, each: Brain.TEXT_MAX, words: 40_000 };
+const ONE = { changes: Brain.CHANGES_MAX, each: Brain.TEXT_MAX, words: 40_000 };
 const SPENT_CHARS = 80;
 /** The longest changed note a save answers whole, so the agent sees what it made. */
 const ECHO_CHARS = 1_200;
@@ -165,7 +165,7 @@ export const search = Effect.fn("Knowledge.search")(function* (
       Effect.map((touched) =>
         toolAnswer({
           lately: latelyOf(touched, touched.length === 1 && touched[0]?.id === query ? ONE : MANY),
-          next: "To put words back, change the note as it is now. To bring back a removed note, send its id and remove: false. Words that end in … come whole with the note's id as query."
+          next: "To put words back, change the note as it is now. To bring back a removed note, send its id, its version and remove: false. Words that end in … come longer with the note's id as query."
         })
       ),
       Effect.catchTags(busy)
@@ -210,6 +210,17 @@ export const search = Effect.fn("Knowledge.search")(function* (
   );
 });
 
+/** A note as a call left it, with its text when that is short, so the agent sees what it made. */
+const changed = (note: Brain.Note, next: string) =>
+  toolAnswer({
+    id: note.id,
+    version: note.version,
+    title: note.title,
+    audience: audienceName(note.audience),
+    ...(note.body.length <= ECHO_CHARS ? { text: note.body } : {}),
+    next
+  });
+
 /**
  * `save_company_knowledge`: with no `id`, a new note; with one, a change to it, its removal or
  * its return. Every answer has the note's `id` and `next`, who can read it now.
@@ -240,6 +251,11 @@ export const save = Effect.fn("Knowledge.save")(function* (
 
   return yield* Effect.gen(function* () {
     if (id === undefined) {
+      if (version !== undefined || edits !== undefined || remove !== undefined)
+        return refuseArgs(
+          "version, edits and remove are for a note there is, and it has no id",
+          "Send that note's id, or for a new note only title, text and audience."
+        );
       if (title === undefined || text === undefined || audience === undefined) {
         const missing = Object.entries({ title, text, audience }).flatMap(([field, value]) =>
           value === undefined ? [field] : []
@@ -268,9 +284,10 @@ export const save = Effect.fn("Knowledge.save")(function* (
         "Send the change or the removal, one at a time."
       );
     if (remove === true) {
-      yield* brain.remove({ by, id, ...seen });
+      const { version } = yield* brain.remove({ by, id, ...seen });
       return toolAnswer({
         id,
+        version,
         next: `Removed. It can be brought back for ${Brain.KEPT_DAYS} days.`
       });
     }
@@ -279,28 +296,30 @@ export const save = Effect.fn("Knowledge.save")(function* (
         "it names a note and no change",
         "Send what changes: edits, title, audience or remove."
       );
-    const note = yield* remove === false
-      ? brain.bringBack({ by, id })
-      : brain.change({
-          by,
-          id,
-          ...seen,
-          ...(title === undefined ? {} : { title }),
-          ...(audience === undefined ? {} : { audience }),
-          ...(edits === undefined ? {} : { edits })
-        });
-    return toolAnswer({
+    if (remove === false) {
+      const back = yield* brain.bringBack({ by, id, ...seen });
+      const who = readers(back.audience, company);
+      if (back.note !== null) return changed(back.note, `It is back; ${who} can read it now.`);
+      return toolAnswer({
+        id,
+        version: back.version,
+        audience: audienceName(back.audience),
+        next: `It is back; ${who} can read it now, and ${person} isn't among them.`
+      });
+    }
+    const note = yield* brain.change({
+      by,
       id,
-      version: note.version,
-      title: note.title,
-      audience: audienceName(note.audience),
-      ...(note.body.length <= ECHO_CHARS ? { text: note.body } : {}),
-      next:
-        remove === false
-          ? "It is back."
-          : audience === undefined
-            ? `Changed; ${readers(note.audience, company)} can read it now.`
-            : reach(note.audience, person, company)
+      ...seen,
+      ...(title === undefined ? {} : { title }),
+      ...(audience === undefined ? {} : { audience }),
+      ...(edits === undefined ? {} : { edits })
     });
+    return changed(
+      note,
+      audience === undefined
+        ? `Changed; ${readers(note.audience, company)} can read it now.`
+        : reach(note.audience, person, company)
+    );
   }).pipe(Effect.catchTags(refusals));
 });

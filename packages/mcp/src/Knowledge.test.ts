@@ -132,7 +132,7 @@ it.layer(harness)("company knowledge", (it) => {
 
   it.effect("keeps what one person says and gives it to a colleague's agent, whole", () =>
     Effect.gen(function* () {
-      const { ada, ben, cat } = yield* knowing("round", "203.0.113.61");
+      const { acme, ada, ben, cat } = yield* knowing("round", "203.0.113.61");
       const saved = yield* ada(SAVE, {
         title: "Refunds",
         text: "Finance pays them within five days.",
@@ -200,6 +200,7 @@ it.layer(harness)("company knowledge", (it) => {
       const removed = yield* ben(SAVE, { id, version: 2, remove: true });
       assert.deepStrictEqual(removed.answer, {
         id,
+        version: 3,
         next: "Removed. It can be brought back for 30 days."
       });
       const lately = yield* ada(SEARCH, { mine: true });
@@ -225,11 +226,33 @@ it.layer(harness)("company knowledge", (it) => {
           ]
         }
       ]);
-      const back = yield* ada(SAVE, { id, remove: false });
-      assert.include(back.answer, { version: 4, next: "It is back." });
+      assert.deepStrictEqual(refused(yield* ada(SAVE, { id, version: 2, remove: false })), [
+        "note_moved",
+        'Nothing changed: the note is not as you saw it. It is version 3 now, "Refunds":\nFinance pays them within ten days.'
+      ]);
+      const back = yield* ada(SAVE, { id, version: 3, remove: false });
+      assert.include(back.answer, {
+        version: 4,
+        text: "Finance pays them within ten days.",
+        next: "It is back; the Sales team can read it now."
+      });
       const shared = yield* ada(SAVE, { id, version: 4, audience: "company" });
       assert.strictEqual(shared.answer["next"], "Saved for everyone at Tarnwick.");
       assert.strictEqual(at((yield* cat(SEARCH, { query: id })).answer, "notes.0.version"), 5);
+
+      // Hers to bring back after she left the team, though no longer hers to read.
+      const teams = { title: "Quota", text: "Forty a month.", audience: "team:Sales" };
+      const quota = String((yield* ada(SAVE, teams)).answer["id"]);
+      yield* ben(SAVE, { id: quota, version: 1, remove: true });
+      yield* SqlClient.SqlClient.use(
+        (sql) => sql`DELETE FROM company_team_members WHERE user_id = ${acme.people[0]!.id}`
+      );
+      assert.deepStrictEqual((yield* ada(SAVE, { id: quota, version: 2, remove: false })).answer, {
+        id: quota,
+        version: 3,
+        audience: "team:Sales",
+        next: "It is back; the Sales team can read it now, and Ada Admin isn't among them."
+      });
     })
   );
 
@@ -284,7 +307,7 @@ it.layer(harness)("company knowledge", (it) => {
       assert.strictEqual(last!["olderChanges"], 7);
       const one = yield* ada(SEARCH, { mine: true, query: String(last!["id"]) });
       assert.isBelow(one.text.length, 60_000);
-      assert.strictEqual(at(one.answer, "lately.0.olderChanges"), 2);
+      assert.lengthOf(at(one.answer, "lately.0.changes") as ReadonlyArray<unknown>, 12);
     })
   );
 
@@ -295,6 +318,11 @@ it.layer(harness)("company knowledge", (it) => {
         [SEARCH, {}, "Send words to look for as query, or mine: true."],
         [SEARCH, { words: "x" }, "Send query, mine or both"],
         [SAVE, { title: "Refunds" }, "text and audience are missing"],
+        [
+          SAVE,
+          { title: "Refunds", text: "Ten days.", audience: "company", version: 1, remove: true },
+          "Send that note's id"
+        ],
         [SAVE, { id: "note_x", text: "All new." }, "send edits with only the words that change"],
         [
           SAVE,
