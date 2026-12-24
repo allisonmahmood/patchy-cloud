@@ -21,7 +21,7 @@ it("finds the figures that tell where a text came from, and only those", () => {
   // Dates, times, years, small numbers, names, and numbers in words are shared by chance.
   assert.deepStrictEqual(
     written(
-      "On 2026-12-24 at 16:30, 30 June 2027, in 2025, 12 people from A-team waited 3 days for eleven thousand texts, v2.3."
+      "On 2026-12-24 at 16:30, 30 June 2027, in 2025, 12 people from A-team waited 3 days for eleven thousand texts, v2.3, with 40 m of cable and .5 to spare."
     ),
     []
   );
@@ -42,6 +42,21 @@ it("knows one figure in every way people write it", () => {
     ["€40 000,50", "40,000.50 euros"],
     ["eur 40k", "40,000 Euros"],
     ["$3 Million", "3m usd"],
+    ["€40k", "40,000EUR"],
+    ["€46k", "46kEUR"],
+    ["$129", "129USD"],
+    ["$129", "129 dollars"],
+    ["$129", "129 $"],
+    ["US$129", "$129"],
+    ["£91", "91 pounds"],
+    ["¥900", "900 yen"],
+    ["CZK 129", "129 Kč"],
+    ["€40k", "€40 k"],
+    ["€1.5m", "€1.5 M"],
+    ["40 thousand euros", "€40,000"],
+    ["€0.25", "€.25"],
+    ["0.5%", ".5%"],
+    ["€0.250", "€.250"],
     ["~3,400 pet owners", "3400 owners"],
     // A bare large number and the same amount of money are one figure.
     ["between 34,000 and 41,000 a year", "€34,000"],
@@ -59,6 +74,13 @@ it("keeps different figures apart, the same number in another currency included"
     ["7%", "€7"],
     ["8.125%", "8125%"],
     ["€40 000,50", "€40,000"],
+    ["€40k", "40,000 dollars"],
+    ["€40k", "40,000 $"],
+    ["$40k", "40,000 yen"],
+    ["$129", "CAD$129"],
+    ["$129", "C$129"],
+    ["€40", "€40 k"],
+    ["€1.50", "€1.5 M"],
     ["DEC-163", "DEC-164"],
     ["€1,500", "€1.50"]
   ] as const)
