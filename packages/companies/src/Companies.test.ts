@@ -467,6 +467,30 @@ it.layer(Layer.mergeAll(Companies.layer, Users.layer).pipe(Layer.provideMerge(da
       })
     );
 
+    it.effect("keeps the Brain's switch apart from agent access, starting off", () =>
+      Effect.gen(function* () {
+        const companies = yield* Companies.Companies;
+        const { company, user } = yield* companies.create(companyInput("brain-switch"));
+        const off = { on: false, latest: null };
+        assert.deepStrictEqual(yield* companies.brain(company.id), off);
+        yield* TestClock.setTime(Date.parse("2026-12-24T09:00:00Z"));
+        const set = (on: boolean) => companies.setBrain({ companyId: company.id, on, by: user.id });
+        const latest = {
+          by: { id: user.id, name: "Founder" },
+          at: new Date("2026-12-24T09:00:00Z")
+        };
+        assert.deepStrictEqual(yield* set(true), { brain: { on: true, latest }, changed: true });
+        yield* TestClock.adjust("1 hour");
+        assert.deepStrictEqual(yield* set(true), { brain: { on: true, latest }, changed: false });
+        assert.deepStrictEqual(yield* companies.agentAccess(company.id), off);
+        assert.isFalse((yield* set(false)).brain.on);
+        assert.strictEqual(
+          yield* companies.brain("cmp_missing").pipe(Effect.match(outcome)),
+          "CompanyNotFound"
+        );
+      })
+    );
+
     it.effect("refuses agent access for a company that doesn't exist", () =>
       Effect.gen(function* () {
         const companies = yield* Companies.Companies;

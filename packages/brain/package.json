@@ -1,0 +1,31 @@
+{
+  "name": "@patchy/brain",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "What a company's agents remember for it: the brain schema, who can read each note, and the search over the notes a person can read.",
+  "exports": {
+    ".": {
+      "development": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "effect-tsgo tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@patchy/sql": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "vitest": "^5.1.2"
+  }
+}

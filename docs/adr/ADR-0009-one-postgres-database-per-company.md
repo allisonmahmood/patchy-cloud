@@ -2,6 +2,8 @@
 
 Company resources live in one Postgres database per company, separate from the platform database. This gives a company an explicit dump/restore boundary without making every patch a database. Compute, storage, connection limits and server-wide backups remain shared: this is not per-company resource isolation or independent point-in-time recovery.
 
+Company resources are what patches own: tables, files and their inventory. A company's own records stay in the platform database, the Company Brain's notes among them. Who can read a note depends on the company's people and teams at that moment, and deleting a team moves or deletes its notes with it, so notes, people and teams share one database, its foreign keys and its transactions. A company also needs no database of its own to keep notes. In exchange, a dump of the company's database doesn't carry its notes.
+
 ## Placement and creation
 
 The platform `company_databases` row is the authority: company id, server id, database name, placement version, status and creation/readiness timestamps. A first operation needing resources claims it idempotently; company signup and primitive-free publishing create nothing. One server exists today, `primary`. A claim moves to `ready` only after creation, ownership, grants, settings and inventory initialization succeed. An interrupted operation resumes the same claim, including when `CREATE DATABASE` succeeded before the process stopped.

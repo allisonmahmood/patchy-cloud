@@ -33,6 +33,7 @@
     "@patchy/analytics": "workspace:*",
     "@patchy/api": "workspace:*",
     "@patchy/auth": "workspace:*",
+    "@patchy/brain": "workspace:*",
     "@patchy/companies": "workspace:*",
     "@patchy/company-database": "workspace:*",
     "@patchy/content-store": "workspace:*",
