@@ -79,3 +79,22 @@ it.layer(Testing.emptyLayer(before("0038_single_key_shortcuts")))(
     );
   }
 );
+
+it.layer(Testing.emptyLayer(before("0053_company_brain")))("the Company Brain switch", (it) => {
+  it.effect("starts off for every company already here, whatever its agent access", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO companies (id, handle, name, agent_access_on) VALUES
+        ('cmp_off', 'brain-off', 'Northwind', false), ('cmp_on', 'brain-on', 'Contoso', true)`;
+      yield* migrate(migrations);
+      assert.deepStrictEqual(
+        yield* sql`SELECT id, agent_access_on AS access, brain_on AS brain, brain_changed_by AS by
+          FROM companies ORDER BY id`,
+        [
+          { id: "cmp_off", access: false, brain: false, by: null },
+          { id: "cmp_on", access: true, brain: false, by: null }
+        ]
+      );
+    })
+  );
+});

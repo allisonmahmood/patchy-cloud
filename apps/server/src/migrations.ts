@@ -1,4 +1,5 @@
 import { migrations as auth } from "@patchy/auth";
+import { migrations as brain } from "@patchy/brain";
 import { migrations as companies } from "@patchy/companies";
 import { migrations as companyDatabase } from "@patchy/company-database";
 import { migrations as execution } from "@patchy/execution/migrations";
@@ -25,7 +26,8 @@ export const capabilityMigrations: ReadonlyArray<Migrations> = [
   limits,
   execution,
   mcp,
-  feedback
+  feedback,
+  brain
 ];
 
 /**

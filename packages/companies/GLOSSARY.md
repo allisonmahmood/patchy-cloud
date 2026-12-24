@@ -100,6 +100,10 @@ _Avoid_: enterprise connection (Clerk's word), SAML (one of the two shapes)
 A company's switch, off until an admin turns it on, that lets its people's worker agents use the company's patches through Patchy MCP. Off refuses every agent's calls and new connections and cancels consents in progress, but ends no agent connection; on again, the same connections work. Admins turn it on and off on its own page, Agent access, which shows every member the state, who made the latest change and when, and who the admins are.
 _Avoid_: MCP enabled, agent permission, agent mode
 
+**Company Brain switch**:
+A company's second switch, off until an admin turns it on, that lets its people's agents keep and search the company's notes ([Company Brain](../brain/GLOSSARY.md)). Off hides the notes and deletes none, so on again finds them as they were. It keeps who made its latest change and when, as agent access does, and does nothing while agent access is off.
+_Avoid_: memory setting, knowledge mode
+
 **Deactivation**:
 An admin ending a user's company access and revoking every machine token, agent connection and approval not yet collected while keeping their data, reversible except that the last active admin cannot be deactivated. The pick page offers to keep their patches live or retire some or all in the same act, with confirmation of what breaks outside the selection.
 _Avoid_: ban, suspend (the operator's act on a company), delete (the later act)

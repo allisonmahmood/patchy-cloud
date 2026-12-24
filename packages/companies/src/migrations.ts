@@ -194,5 +194,19 @@ export const migrations: Migrations = {
       FOREIGN KEY (company_id, actor_id) REFERENCES users(company_id, id)
     )`,
     `CREATE INDEX company_team_changes_team ON company_team_changes(company_id, team_id, revision)`
+  ),
+  // The Company Brain starts off, for every company already here and every new one, with the same
+  // record of its latest change as agent access. The lock timeout keeps a busy companies table
+  // from holding up the rest of the server while this waits.
+  "0053_company_brain": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `ALTER TABLE companies
+      ADD COLUMN brain_on BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN brain_changed_by TEXT REFERENCES users(id),
+      ADD COLUMN brain_changed_at TIMESTAMPTZ,
+      ADD CONSTRAINT companies_brain_change_check CHECK (
+        (brain_changed_by IS NULL) = (brain_changed_at IS NULL)
+      )`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

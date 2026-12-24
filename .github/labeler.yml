@@ -15,6 +15,7 @@
           - "packages/analytics/**"
           - "packages/api/**"
           - "packages/auth/**"
+          - "packages/brain/**"
           - "packages/companies/**"
           - "packages/company-database/**"
           - "packages/content-store/**"

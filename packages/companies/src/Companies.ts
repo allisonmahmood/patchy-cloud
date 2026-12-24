@@ -54,10 +54,10 @@ export class Company extends Schema.Class<Company>("Company")({
 }) {}
 
 /**
- * A company's agent access switch (docs/product.md › Patchy MCP) and its latest change, which
- * is null for the starting Off. Only the latest change is kept.
+ * One of a company's switches, agent access or the Company Brain (docs/product.md › Patchy MCP),
+ * and its latest change, which is null for the starting Off. Only the latest change is kept.
  */
-export interface AgentAccess {
+export interface CompanySwitch {
   readonly on: boolean;
   readonly latest: {
     readonly by: { readonly id: string; readonly name: string };
@@ -134,7 +134,7 @@ export interface CreateInput {
   readonly email: string;
   readonly userName: string;
 }
-export interface AgentAccessInput {
+export interface SwitchInput {
   readonly companyId: string;
   readonly on: boolean;
   /** The admin making the change. */
@@ -174,7 +174,7 @@ export class Companies extends Context.Service<
     ) => Effect.Effect<User, AlreadyInCompany | InviteUnavailable | SqlError>;
     readonly agentAccess: (
       companyId: string
-    ) => Effect.Effect<AgentAccess, CompanyNotFound | SqlError>;
+    ) => Effect.Effect<CompanySwitch, CompanyNotFound | SqlError>;
     /**
      * Whether agent access is on, held until the caller's transaction ends: a change waits for
      * the holder, and the read waits for a change in flight. Code issuance and the code exchange
@@ -188,9 +188,21 @@ export class Companies extends Context.Service<
      * cancels every consent in progress at the company, in the same transaction.
      */
     readonly setAgentAccess: (
-      input: AgentAccessInput
+      input: SwitchInput
     ) => Effect.Effect<
-      { readonly access: AgentAccess; readonly changed: boolean },
+      { readonly access: CompanySwitch; readonly changed: boolean },
+      CompanyNotFound | SqlError
+    >;
+    /** Whether the company's agents keep and share what people tell them. */
+    readonly brain: (companyId: string) => Effect.Effect<CompanySwitch, CompanyNotFound | SqlError>;
+    /**
+     * Turns the Company Brain on or off; asking for the state it already has changes nothing.
+     * Off hides the notes and keeps them, so on again finds them as they were.
+     */
+    readonly setBrain: (
+      input: SwitchInput
+    ) => Effect.Effect<
+      { readonly brain: CompanySwitch; readonly changed: boolean },
       CompanyNotFound | SqlError
     >;
   }
@@ -316,20 +328,29 @@ export const make = Effect.gen(function* () {
         AND revoked_at IS NULL AND consumed_at IS NULL FOR UPDATE`
   });
 
-  const agentAccessRow = SqlSchema.findOneOption({
-    Request: Schema.String,
-    Result: Schema.Struct({
-      on: Schema.Boolean,
-      byId: Schema.NullOr(Schema.String),
-      byName: Schema.NullOr(Schema.String),
-      at: Schema.NullOr(Schema.Date)
-    }),
-    execute: (companyId) => sql`
-      SELECT c.agent_access_on AS "on", u.id AS "byId", u.name AS "byName",
-        c.agent_access_changed_at AS "at"
-      FROM companies c LEFT JOIN users u ON u.id = c.agent_access_changed_by
-      WHERE c.id = ${companyId}`
-  });
+  /** Where the company row keeps each switch: its state, and who changed it last and when. */
+  const switches = {
+    agentAccess: {
+      on: sql("agent_access_on"),
+      by: sql("agent_access_changed_by"),
+      at: sql("agent_access_changed_at")
+    },
+    brain: { on: sql("brain_on"), by: sql("brain_changed_by"), at: sql("brain_changed_at") }
+  };
+  const switchRow = ({ on, by, at }: (typeof switches)[keyof typeof switches]) =>
+    SqlSchema.findOneOption({
+      Request: Schema.String,
+      Result: Schema.Struct({
+        on: Schema.Boolean,
+        byId: Schema.NullOr(Schema.String),
+        byName: Schema.NullOr(Schema.String),
+        at: Schema.NullOr(Schema.Date)
+      }),
+      execute: (companyId) => sql`
+        SELECT c.${on} AS "on", u.id AS "byId", u.name AS "byName", c.${at} AS "at"
+        FROM companies c LEFT JOIN users u ON u.id = c.${by}
+        WHERE c.id = ${companyId}`
+    });
   // A share lock on the company row: changes update that row, so they wait for its holders. It
   // reads the switch alone, because a read that waited re-reads only the locked row, not a join.
   const heldAgentAccess = SqlSchema.findOneOption({
@@ -338,19 +359,20 @@ export const make = Effect.gen(function* () {
     execute: (companyId) => sql`
       SELECT agent_access_on AS "on" FROM companies WHERE id = ${companyId} FOR SHARE`
   });
-  const changeAgentAccess = SqlSchema.findAll({
-    Request: Schema.Struct({
-      companyId: Schema.String,
-      on: Schema.Boolean,
-      by: Schema.String,
-      now: Schema.Number
-    }),
-    Result: Schema.Struct({ id: Schema.String }),
-    execute: ({ companyId, on, by, now }) => sql`
-      UPDATE companies SET agent_access_on = ${on}, agent_access_changed_by = ${by},
-        agent_access_changed_at = to_timestamp(${now / 1_000})
-      WHERE id = ${companyId} AND agent_access_on <> ${on} RETURNING id`
-  });
+  const changeSwitch = ({ on, by, at }: (typeof switches)[keyof typeof switches]) =>
+    SqlSchema.findAll({
+      Request: Schema.Struct({
+        companyId: Schema.String,
+        on: Schema.Boolean,
+        by: Schema.String,
+        now: Schema.Number
+      }),
+      Result: Schema.Struct({ id: Schema.String }),
+      execute: (change) => sql`
+        UPDATE companies SET ${on} = ${change.on}, ${by} = ${change.by},
+          ${at} = to_timestamp(${change.now / 1_000})
+        WHERE id = ${change.companyId} AND ${on} <> ${change.on} RETURNING id`
+    });
 
   const findById = Effect.fn("Companies.findById")((companyId: string) =>
     companyById(companyId).pipe(Effect.catchTags(dieOnSchemaError), Effect.map(Option.getOrNull))
@@ -460,24 +482,30 @@ export const make = Effect.gen(function* () {
       )
   );
 
-  const agentAccess = Effect.fn("Companies.agentAccess")(function* (companyId: string) {
-    const row = yield* agentAccessRow(companyId).pipe(Effect.catchTags(dieOnSchemaError));
-    if (Option.isNone(row)) return yield* new CompanyNotFound({ companyId });
-    const { on, byId, byName, at } = row.value;
-    return {
-      on,
-      latest:
-        byId === null || byName === null || at === null
-          ? null
-          : { by: { id: byId, name: byName }, at }
-    } satisfies AgentAccess;
-  });
+  const readSwitch = (find: ReturnType<typeof switchRow>) =>
+    Effect.fnUntraced(function* (companyId: string) {
+      const row = yield* find(companyId).pipe(Effect.catchTags(dieOnSchemaError));
+      if (Option.isNone(row)) return yield* new CompanyNotFound({ companyId });
+      const { on, byId, byName, at } = row.value;
+      return {
+        on,
+        latest:
+          byId === null || byName === null || at === null
+            ? null
+            : { by: { id: byId, name: byName }, at }
+      } satisfies CompanySwitch;
+    });
+  const agentAccess = Effect.fn("Companies.agentAccess")(
+    readSwitch(switchRow(switches.agentAccess))
+  );
+  const brain = Effect.fn("Companies.brain")(readSwitch(switchRow(switches.brain)));
   const holdAgentAccess = Effect.fn("Companies.holdAgentAccess")(function* (companyId: string) {
     const row = yield* heldAgentAccess(companyId).pipe(Effect.catchTags(dieOnSchemaError));
     if (Option.isNone(row)) return yield* new CompanyNotFound({ companyId });
     return row.value.on;
   });
-  const setAgentAccess = Effect.fn("Companies.setAgentAccess")((input: AgentAccessInput) =>
+  const changeAgentAccess = changeSwitch(switches.agentAccess);
+  const setAgentAccess = Effect.fn("Companies.setAgentAccess")((input: SwitchInput) =>
     sql.withTransaction(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -496,6 +524,18 @@ export const make = Effect.gen(function* () {
       })
     )
   );
+  const changeBrain = changeSwitch(switches.brain);
+  const setBrain = Effect.fn("Companies.setBrain")((input: SwitchInput) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const changed = yield* changeBrain({ ...input, now }).pipe(
+          Effect.catchTags(dieOnSchemaError)
+        );
+        return { brain: yield* brain(input.companyId), changed: changed.length > 0 };
+      })
+    )
+  );
 
   return Companies.of({
     create,
@@ -508,7 +548,9 @@ export const make = Effect.gen(function* () {
     consumeInvite,
     agentAccess,
     holdAgentAccess,
-    setAgentAccess
+    setAgentAccess,
+    brain,
+    setBrain
   });
 });
 
