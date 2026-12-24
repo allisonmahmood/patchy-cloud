@@ -35,3 +35,11 @@ _Avoid_: history, audit log, trash
 **Remove**:
 Taking a note away from everyone who could read it. For 30 days its creator or whoever removed it can bring it back as it was, wherever its audience has moved since, and nobody else hears of it; after that it is gone.
 _Avoid_: delete (what happens after the 30 days), archive, retire
+
+**Figure**:
+Something in a note that tells where it came from: a currency amount, a percentage, a large number, a code such as REQ-2026-07 or a note's id. A date, a year, a small number, a name and a figure in words are not. The same amount in another currency is another figure.
+_Avoid_: secret (a credential, which no note holds), sensitive data
+
+**Guard**:
+The refusal of a save for more than one person that carries a figure only narrower notes hold, of those the person can read. It names the figure and the note, so their agent leaves it out or saves for fewer people. It asks nothing about the note being shared itself, or what the person said in the last hour. It can't see restricted content in someone's own words.
+_Avoid_: DLP, filter, approval

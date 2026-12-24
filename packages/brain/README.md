@@ -11,13 +11,13 @@ An adapter authenticates the person, checks that the company's Brain is on, and 
 
 A save takes a `Brain.Saver`: the person and the name of the agent it came through.
 
-| Method      | Input                                            | Who may                            | Fails with                                                                                                                    |
-| ----------- | ------------------------------------------------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `add`       | `{ by, title, text, audience }`                  | anyone                             | `InvalidNote`, `ContainsSecret`, `AudienceRefused`, `BrainFull`, `SaveLimited`                                                |
-| `change`    | `{ by, id, version, title?, edits?, audience? }` | whoever can read it                | `NoteNotFound`, `NoteMoved`, `WordsNotFound`, `NotCreator`, `InvalidNote`, `ContainsSecret`, `AudienceRefused`, `SaveLimited` |
-| `remove`    | `{ by, id, version }`                            | whoever can read it                | `NoteNotFound`, `NoteMoved`, `SaveLimited`                                                                                    |
-| `bringBack` | `{ by, id, version? }`                           | its creator, or whoever removed it | `NoteNotFound`, `NoteMoved`, `BrainFull`, `SaveLimited`                                                                       |
-| `mine`      | `{ person, query? }`                             | anyone                             | nothing of its own                                                                                                            |
+| Method      | Input                                            | Who may                            | Fails with                                                                                                                                       |
+| ----------- | ------------------------------------------------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `add`       | `{ by, title, text, audience }`                  | anyone                             | `InvalidNote`, `ContainsSecret`, `AudienceRefused`, `NarrowerFigures`, `BrainFull`, `SaveLimited`                                                |
+| `change`    | `{ by, id, version, title?, edits?, audience? }` | whoever can read it                | `NoteNotFound`, `NoteMoved`, `WordsNotFound`, `NotCreator`, `InvalidNote`, `ContainsSecret`, `AudienceRefused`, `NarrowerFigures`, `SaveLimited` |
+| `remove`    | `{ by, id, version }`                            | whoever can read it                | `NoteNotFound`, `NoteMoved`, `SaveLimited`                                                                                                       |
+| `bringBack` | `{ by, id, version? }`                           | its creator, or whoever removed it | `NoteNotFound`, `NoteMoved`, `BrainFull`, `SaveLimited`                                                                                          |
+| `mine`      | `{ person, query? }`                             | anyone                             | nothing of its own                                                                                                                               |
 
 - An audience is written `company`, `personal` or `team:<name>`, and only one the person is in is accepted.
 - An edit is `{ old, new }`: `old` must be in the note exactly once. Without `old`, `new` goes at the end.
@@ -27,6 +27,14 @@ A save takes a `Brain.Saver`: the person and the name of the agent it came throu
 - `mine` answers what the person's agents did in 30 days and what others did to notes the person created, with the sentences that differ. A version's words show only to someone who can read it now or who made it. Of a note its creator can't read any more, they hear only that it was removed, brought back or moved with a deleted team, and nothing else done to it changes their answer. Of a removed note only its creator and whoever removed it hear.
 - A person saves at most `brain.saves.perMinute` (120) a minute and removes or moves `brain.removals.perHour` (30) an hour, per host replica; a company keeps `brain.notes` (10,000), which an operator can override.
 - The request's wide event gains the note's id, what was done, its audience before and after, and how many notes a search found. Never a word of a note or a query.
+
+### The guard
+
+A save for the company or a team is refused (`NarrowerFigures`) when it carries a figure that, of the notes the person can read, only narrower ones hold: notes that not everyone in the save's audience can read. `src/Figures.ts` says what a figure is and reads one figure in every way people write it, so €40k is 40,000 EUR but never £40k. Each note keeps its own in `figures`.
+
+- A new note, and one shared with more people, is checked whole. Any other change is checked for what it adds.
+- The note being shared isn't held against itself, nor is a narrower note the person changed in the last hour, because that is what they just said.
+- Only notes the person can read count, so a refusal never tells of one they can't.
 
 `sweep`, which the server runs hourly, deletes what is past its 30 days. Reads keep the 30 days whether or not it has run.
 
