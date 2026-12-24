@@ -273,6 +273,15 @@ importers:
 
   packages/brain:
     dependencies:
+      '@patchy/analytics':
+        specifier: workspace:*
+        version: link:../analytics
+      '@patchy/core':
+        specifier: workspace:*
+        version: link:../core
+      '@patchy/limits':
+        specifier: workspace:*
+        version: link:../limits
       '@patchy/sql':
         specifier: workspace:*
         version: link:../sql

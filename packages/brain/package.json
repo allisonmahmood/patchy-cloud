@@ -4,7 +4,7 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "What a company's agents remember for it: the brain schema, who can read each note, and the search over the notes a person can read.",
+  "description": "What a company's agents remember for it: the brain schema, who can read each note, the search over the notes a person can read, and saving, changing and removing them.",
   "exports": {
     ".": {
       "development": "./src/index.ts",
@@ -20,6 +20,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@patchy/analytics": "workspace:*",
+    "@patchy/core": "workspace:*",
+    "@patchy/limits": "workspace:*",
     "@patchy/sql": "workspace:*",
     "effect": "catalog:"
   },

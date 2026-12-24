@@ -2185,6 +2185,36 @@ export const registry = {
     refusal: "rate_limited",
     overridable: false
   },
+  "brain.saves.perMinute": {
+    kind: "operating",
+    default: 120,
+    unit: "saves/minute",
+    scope: "viewer",
+    measure:
+      "Notes one person's agents save, change, move, remove or bring back per host replica; searching spends none",
+    refusal: "rate_limited",
+    overridable: false
+  },
+  "brain.removals.perHour": {
+    kind: "operating",
+    default: 30,
+    unit: "notes/hour",
+    scope: "viewer",
+    measure:
+      "Notes one person's agents remove or give another audience per host replica, so a runaway agent can't empty the Brain",
+    refusal: "rate_limited",
+    overridable: false
+  },
+  "brain.notes": {
+    kind: "operating",
+    default: 10000,
+    unit: "notes",
+    scope: "company",
+    measure:
+      "Notes a company keeps, removed ones aside; notes saved at the same moment can pass it by a few",
+    refusal: "limit_exceeded",
+    overridable: true
+  },
   "rate.protectedApi.perMinute": {
     kind: "operating",
     configuration: "legacy",

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { AgentConnections } from "@patchy/auth";
+import { Brain } from "@patchy/brain";
 import { OrphanSweep } from "@patchy/company-database";
 import { GithubFlows } from "@patchy/integrations";
 import { ChangeKeys } from "@patchy/mcp";
@@ -65,6 +66,25 @@ it.effect(
           sweep: Effect.sync(() => void changeKeyPasses++)
         })
       );
+      let brainPasses = 0;
+      const brain = Layer.succeed(
+        Brain.Brain,
+        Brain.Brain.of({
+          search: () => Effect.die("not swept"),
+          mine: () => Effect.die("not swept"),
+          add: () => Effect.die("not swept"),
+          change: () => Effect.die("not swept"),
+          remove: () => Effect.die("not swept"),
+          bringBack: () => Effect.die("not swept"),
+          team: {
+            clearExpired: () => Effect.die("not swept"),
+            hasNotes: () => Effect.die("not swept"),
+            moveNotes: () => Effect.die("not swept"),
+            deleteNotes: () => Effect.die("not swept")
+          },
+          sweep: Effect.sync(() => void brainPasses++)
+        })
+      );
       let signInPasses = 0;
       const githubFlows = Layer.succeed(
         GithubFlows.Flows,
@@ -84,7 +104,7 @@ it.effect(
       yield* Effect.gen(function* () {
         yield* Layer.buildWithScope(
           Server.sweeper.pipe(
-            Layer.provide([deletion, orphan, connections, changeKeys, githubFlows]),
+            Layer.provide([deletion, orphan, connections, changeKeys, brain, githubFlows]),
             Layer.provide(
               Logger.layer([
                 Logger.make((event) => {

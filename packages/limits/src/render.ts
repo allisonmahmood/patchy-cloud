@@ -36,6 +36,7 @@ export function renderServerSkillLimits(): string {
           !id.startsWith("oauth.") &&
           !id.startsWith("mcp.") &&
           !id.startsWith("feedback.") &&
+          !id.startsWith("brain.") &&
           // A builder learns Models' limits from `patchy-models`, whose section is below.
           !id.startsWith("tier2.models.") &&
           !id.startsWith("models.")

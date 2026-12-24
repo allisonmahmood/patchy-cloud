@@ -175,6 +175,17 @@ const mcpFields = {
 };
 /** The request or feedback a request sent, linked, unlinked or withdrew: its id, never its text. */
 const feedbackFields = { submissionId: Schema.optionalKey(Schema.String) };
+/**
+ * What a call did in the Company Brain: how many notes a search found, or the note it saved, what
+ * it did to it, and who can read it now and could before. Never a word of the note or the query.
+ */
+const brainFields = {
+  brainFound: Schema.optionalKey(Schema.Number),
+  brainNoteId: Schema.optionalKey(Schema.String),
+  brainDid: Schema.optionalKey(Schema.Literals(["saved", "changed", "removed", "brought back"])),
+  brainAudience: Schema.optionalKey(Schema.Literals(["company", "team", "personal"])),
+  brainAudienceWas: Schema.optionalKey(Schema.Literals(["company", "team", "personal"]))
+};
 /** Why a subscription ran: what made it dirty first, while it waited for a slot. */
 export const RerunTrigger = Schema.Literals([
   "initial",
@@ -356,6 +367,7 @@ export const EventFields = Schema.Struct({
   ...cliFields,
   ...mcpFields,
   ...feedbackFields,
+  ...brainFields,
   ...documentFields,
   ...rerunFields,
   ...subscriptionRequestFields,
@@ -394,6 +406,7 @@ export const RequestEvent = Schema.Struct({
   ...cliFields,
   ...mcpFields,
   ...feedbackFields,
+  ...brainFields,
   ...documentFields,
   ...subscriptionRequestFields,
   ...operations

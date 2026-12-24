@@ -6,36 +6,9 @@ import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Testing from "@patchy/sql/testing";
 import * as Brain from "./Brain.js";
-
-const layer = Brain.layer.pipe(Layer.provideMerge(Testing.layer()));
-
-/** A company whose people are on the teams they name; `left` is deactivated and still recorded on theirs. */
-const company = Effect.fn("company")(function* (
-  handle: string,
-  people: Readonly<Record<string, ReadonlyArray<string>>>,
-  left: ReadonlyArray<string> = []
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const companyId = `cmp_${handle}`;
-  yield* sql`INSERT INTO companies (id, handle, name) VALUES (${companyId}, ${handle}, ${handle})`;
-  for (const team of new Set(Object.values(people).flat()))
-    yield* sql`INSERT INTO company_teams (id, company_id, name)
-      VALUES (${`team_${handle}_${team}`}, ${companyId}, ${team})`;
-  for (const [key, teams] of Object.entries(people)) {
-    const userId = `usr_${handle}_${key}`;
-    yield* sql`INSERT INTO users (id, clerk_user_id, company_id, email, name, role, deactivated_at)
-      VALUES (${userId}, ${`clerk_${userId}`}, ${companyId}, ${`${key}@${handle}.example`}, ${key},
-        'member', ${left.includes(key) ? new Date(0) : null})`;
-    for (const team of teams)
-      yield* sql`INSERT INTO company_team_members (company_id, team_id, user_id)
-        VALUES (${companyId}, ${`team_${handle}_${team}`}, ${userId})`;
-  }
-  return (key: string): Brain.Person => ({ userId: `usr_${handle}_${key}`, companyId });
-});
+import { company, database } from "./test/company.js";
 
 let noted = 0;
 /** A note by `by` for `company`, `personal` or a team of theirs by name; answers its id. */
@@ -62,7 +35,7 @@ const search = (person: Brain.Person, query: string) =>
   Brain.Brain.use((brain) => brain.search({ person, query }));
 const titles = (found: Brain.Found) => found.notes.map((each) => each.title);
 
-it.layer(layer)("searching company knowledge", (it) => {
+it.layer(database)("searching company knowledge", (it) => {
   it.effect("each person finds the notes written for them, by words or by id, and no others", () =>
     Effect.gen(function* () {
       const acme = yield* company(
