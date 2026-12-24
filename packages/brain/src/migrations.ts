@@ -37,7 +37,6 @@ export const migrations: Migrations = {
     created_by TEXT NOT NULL,
     changed_by TEXT NOT NULL,
     changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    agent TEXT NOT NULL,
     removed_at TIMESTAMPTZ,
     doc TSVECTOR NOT NULL GENERATED ALWAYS AS (${DOC}) STORED,
     len FLOAT8 NOT NULL GENERATED ALWAYS AS (brain.word_length(${DOC})) STORED,

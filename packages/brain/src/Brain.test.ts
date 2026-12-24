@@ -50,10 +50,10 @@ const note = Effect.fn("note")(function* (
   const id = `note_${String(++noted).padStart(24, "0")}`;
   const kind = audience === "company" || audience === "personal" ? audience : "team";
   yield* sql`INSERT INTO brain.notes
-      (id, company_id, audience, team_id, title, body, created_by, changed_by, changed_at, agent, removed_at)
+      (id, company_id, audience, team_id, title, body, created_by, changed_by, changed_at, removed_at)
     VALUES (${id}, ${by.companyId}, ${kind},
       ${kind === "team" ? by.companyId.replace("cmp_", "team_") + `_${audience}` : null},
-      ${title}, ${body}, ${by.userId}, ${by.userId}, to_timestamp(${noted}), 'Claude',
+      ${title}, ${body}, ${by.userId}, ${by.userId}, to_timestamp(${noted}),
       ${removed ? new Date(0) : null})`;
   return id;
 });
