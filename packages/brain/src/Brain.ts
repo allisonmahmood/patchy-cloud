@@ -124,15 +124,18 @@ export class NoteMoved extends Schema.TaggedError<NoteMoved>()("NoteMoved", {
   }
 }
 
-/** Words to replace that aren't in the note exactly once. */
+/** Words to replace that aren't in the note exactly once, `before` this call's other edits or by then. */
 export class WordsNotFound extends Schema.TaggedError<WordsNotFound>()("WordsNotFound", {
   id: Schema.String,
   old: Schema.String,
   times: Schema.Int,
+  before: Schema.Int,
   text: Schema.String
 }) {
   override get message() {
     const old = [...this.old].slice(0, 80).join("");
+    if (this.before === 1)
+      return `Nothing changed: "${old}" is in the note once, but the edits before it in this call ${this.times === 0 ? "take it out" : "put it there again"}. Send those words as one edit.`;
     return this.times === 0
       ? `Nothing changed: "${old}" isn't in the note word for word. Its text now:\n${this.text}`
       : `Nothing changed: "${old}" is in the note ${this.times} times. Send more of the words around the one you mean, one edit for each.`;
@@ -153,7 +156,7 @@ export class BrainFull extends Schema.TaggedError<BrainFull>()("BrainFull", {
   limit: Schema.Number
 }) {
   override get message() {
-    return `Nothing was saved: the company has all the ${count(this.limit)} notes it can keep. Tell them, and remove notes nobody needs first.`;
+    return `Nothing was saved: the company has all the ${count(this.limit)} notes it can keep. Stop here and tell them.`;
   }
 }
 
@@ -161,9 +164,13 @@ export class BrainFull extends Schema.TaggedError<BrainFull>()("BrainFull", {
 export class SaveLimited extends Schema.TaggedError<SaveLimited>()("SaveLimited", {
   limitId: Schema.Literals(["brain.saves.perMinute", "brain.removals.perHour"]),
   limit: Schema.Number,
+  /** `capacity`: this server can count no one else right now, whatever this person has spent. */
+  reason: Schema.Literals(["rate", "capacity"]),
   retryAfterSeconds: Schema.Int
 }) {
   override get message() {
+    if (this.reason === "capacity")
+      return `Nothing was saved: Patchy can't count another person's saves on this server right now. Try again in ${this.retryAfterSeconds} seconds.`;
     return this.limitId === "brain.saves.perMinute"
       ? `Nothing was saved: that is more than ${count(this.limit)} notes in a minute. Go on in ${this.retryAfterSeconds} seconds.`
       : `Nothing changed: that is more than ${count(this.limit)} notes removed or moved in an hour. Check with them that this is meant, and go on in ${Math.ceil(this.retryAfterSeconds / 60)} minutes.`;
@@ -227,7 +234,9 @@ export interface Change {
 }
 
 /** A note the person's agents touched, or that they created and others touched, in 30 days. */
-export interface Touched extends Note {
+export interface Touched extends Pick<Note, "id" | "version" | "audience" | "changed"> {
+  /** The latest one they may see; null when they created the note and may see none of it now. */
+  readonly title: string | null;
   readonly removed: boolean;
   /** Newest first; empty for a note they saved that is still as they saved it. */
   readonly changes: ReadonlyArray<Change>;
@@ -380,24 +389,31 @@ const PastRow = Schema.Struct({
   at: Schema.Date
 });
 
-/** A note's changes as one person may see them, or none when nothing of it is theirs to see. */
+/**
+ * A note's changes as one person may see them: their own, and on a note they created everyone's,
+ * for as long as they could see it. That their note was moved with its team they always see, even
+ * when they may read none of it. None when nothing of it is theirs to see.
+ */
 const touchedOf = (
   person: Person,
   row: typeof TouchedRow.Type,
   past: ReadonlyArray<typeof PastRow.Type>
 ): Touched | undefined => {
   const states = [...past, row];
-  const shown = [...states].reverse().find((state) => state.seen);
-  if (shown === undefined) return undefined;
   const changes = past.flatMap((before, index): Change[] => {
-    if (!row.created && before.byId !== person.userId) return [];
+    const theirs = row.created
+      ? before.seen || before.did === "moved"
+      : before.byId === person.userId;
+    if (!theirs) return [];
     const after = states[index + 1]!;
     const words = Words.difference(before.body, after.body);
     const differ = before.body !== after.body;
-    const change: Change = { did: before.did, by: before.by, agent: before.agent, at: before.at };
     return [
       {
-        ...change,
+        did: before.did,
+        by: before.by,
+        agent: before.agent,
+        at: before.at,
         ...(before.seen && before.did === "removed" ? { was: before.body } : {}),
         ...(before.seen && differ ? { was: words.was } : {}),
         ...(before.seen && after.seen && differ ? { now: words.now } : {}),
@@ -408,10 +424,14 @@ const touchedOf = (
       }
     ];
   });
+  if (changes.length === 0 && !row.seen) return undefined;
+  const { id, version, audience, changed } = noteOf(row);
   return {
-    ...noteOf(row),
-    title: shown.title,
-    body: row.seen ? row.body : "",
+    id,
+    version,
+    title: [...states].reverse().find((state) => state.seen)?.title ?? null,
+    audience,
+    changed,
     removed: row.removed,
     changes: changes.reverse()
   };
@@ -582,8 +602,30 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.catchIf(
           (error): error is SqlError =>
-            isSqlError(error) && error.reason._tag === "StatementTimeoutError",
+            isSqlError(error) &&
+            (error.reason._tag === "StatementTimeoutError" ||
+              error.reason._tag === "DeadlockError"),
           (cause) => Effect.fail(new BrainBusy({ seconds: STATEMENT_SECONDS, cause }))
+        )
+      );
+
+  /** A save to a team that was deleted while it waited: that is no audience any more. */
+  const orTeamGone =
+    (person: Person, audience: string) =>
+    <A, E>(save: Effect.Effect<A, E | SqlError>) =>
+      save.pipe(
+        Effect.catchIf(
+          (error): error is SqlError =>
+            isSqlError(error) && error.reason._tag === "ConstraintError",
+          () =>
+            teamNames(person).pipe(
+              Effect.catchTags(dieOnSchemaError),
+              Effect.flatMap((teams) =>
+                Effect.fail(
+                  new AudienceRefused({ audience, teams: teams.map((team) => team.name) })
+                )
+              )
+            )
         )
       );
 
@@ -632,6 +674,7 @@ export const make = Effect.gen(function* () {
     return yield* new SaveLimited({
       limitId,
       limit: limit.value,
+      reason: attempt.reason,
       retryAfterSeconds: attempt.retryAfterSeconds
     });
   });
@@ -725,16 +768,16 @@ export const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const added = yield* sql`
           INSERT INTO brain.notes (id, company_id, audience, team_id, title, body, created_by,
-            changed_by, changed_at, agent)
+            changed_by, changed_at)
           SELECT ${id}, ${by.companyId}, ${audience.kind}, ${audience.teamId}, ${title}, ${text},
-            ${by.userId}, ${by.userId}, to_timestamp(${now / 1_000}), ${by.agent}
+            ${by.userId}, ${by.userId}, to_timestamp(${now / 1_000})
           WHERE (SELECT count(*) FROM brain.notes
             WHERE company_id = ${by.companyId} AND removed_at IS NULL) < ${limit.value}::int
           RETURNING id`;
         if (added.length === 0) return yield* new BrainFull({ limit: limit.value });
         return yield* saved(id);
       }).pipe(Effect.catchTags(dieOnSchemaError))
-    );
+    ).pipe(orTeamGone(by, input.audience));
     yield* WideEvents.enrich({
       brainNoteId: id,
       brainDid: "saved",
@@ -787,11 +830,11 @@ export const make = Effect.gen(function* () {
         yield* sql`
           UPDATE brain.notes SET title = ${title}, body = ${text}, audience = ${audience.kind},
             team_id = ${audience.teamId}, version = version + 1, changed_by = ${by.userId},
-            changed_at = to_timestamp(${now / 1_000}), agent = ${by.agent}
+            changed_at = to_timestamp(${now / 1_000})
           WHERE id = ${id}`;
         return { before, after: yield* saved(id) };
       }).pipe(Effect.catchTags(dieOnSchemaError))
-    );
+    ).pipe(orTeamGone(by, input.audience ?? ""));
     yield* WideEvents.enrich({
       brainNoteId: id,
       brainDid: "changed",
@@ -809,7 +852,7 @@ export const make = Effect.gen(function* () {
       yield* sql`
         UPDATE brain.notes SET removed_at = ${removed ? sql`to_timestamp(${now / 1_000})` : null},
           version = version + 1, changed_by = ${by.userId},
-          changed_at = to_timestamp(${now / 1_000}), agent = ${by.agent}
+          changed_at = to_timestamp(${now / 1_000})
         WHERE id = ${id}`;
       return yield* saved(id);
     });

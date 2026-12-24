@@ -21,22 +21,26 @@ export interface Edit {
   readonly new: string;
 }
 
+const timesIn = (text: string, words: string) => text.split(words).length - 1;
+
 /**
- * The text with each edit made in turn, or the first edit whose words aren't there exactly once,
- * with how many times they are.
+ * The text with each edit made in turn, or the first edit whose words aren't there exactly once:
+ * how many times they are by then, and how many they were before the call's other edits.
  */
 export const edit = (
   text: string,
   edits: ReadonlyArray<Edit>
-): { readonly text: string } | { readonly old: string; readonly times: number } => {
+):
+  | { readonly text: string }
+  | { readonly old: string; readonly times: number; readonly before: number } => {
   let edited = text;
   for (const { old = "", new: becomes } of edits) {
     if (old === "") {
       edited = `${edited.trimEnd()}\n\n${becomes}`;
       continue;
     }
-    const times = edited.split(old).length - 1;
-    if (times !== 1) return { old, times };
+    const times = timesIn(edited, old);
+    if (times !== 1) return { old, times, before: timesIn(text, old) };
     edited = edited.replace(old, () => becomes);
   }
   return { text: edited };

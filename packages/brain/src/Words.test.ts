@@ -23,13 +23,17 @@ it("changes only the words an edit names, one after the other", () => {
       text: "Hotels: €220 a night in Germany, €150 in Czechia.\nMeals: €35.\n\nTrains: second class, $& and $1 as they are."
     }
   );
-  assert.deepStrictEqual(Words.edit(text, [{ old: "€", new: "$" }]), { old: "€", times: 3 });
+  assert.deepStrictEqual(Words.edit(text, [{ old: "€", new: "$" }]), {
+    old: "€",
+    times: 3,
+    before: 3
+  });
   assert.deepStrictEqual(
     Words.edit(text, [
       { old: "€35", new: "€45" },
       { old: "€35", new: "€50" }
     ]),
-    { old: "€35", times: 0 }
+    { old: "€35", times: 0, before: 1 }
   );
 });
 

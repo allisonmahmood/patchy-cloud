@@ -1,6 +1,9 @@
 /** What a person's agents may do to a note, what they are refused, and what stays to put it right. */
 import { assert, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { OperatingLimits } from "@patchy/limits";
@@ -144,9 +147,20 @@ it.layer(database)("keeping company knowledge", (it) => {
         ada.change(at(second), { edits: [{ old: "€175", new: "€180" }] })
       );
       assert.include(missing.message, second.body);
+      const often = yield* Effect.flip(ada.change(at(second), { edits: [{ old: "€", new: "$" }] }));
+      assert.include(often.message, `"€" is in the note 2 times`);
+      // An edit whose words an earlier one in the call took is told so, not that they aren't there.
+      const taken = yield* Effect.flip(
+        ada.change(at(second), {
+          edits: [
+            { old: "Book early.", new: "" },
+            { old: "early", new: "soon" }
+          ]
+        })
+      );
       assert.strictEqual(
-        yield* refusal(ada.change(at(second), { edits: [{ old: "€", new: "$" }] })),
-        "WordsNotFound"
+        taken.message,
+        `Nothing changed: "early" is in the note once, but the edits before it in this call take it out. Send those words as one edit.`
       );
       // Asking for what it already says writes nothing.
       assert.deepStrictEqual(
@@ -240,7 +254,8 @@ it.layer(database)("keeping company knowledge", (it) => {
         "Sibel is away for an operation. Jonas covers.",
         "company"
       );
-      assert.deepStrictEqual(yield* ada.mine(), [{ ...first, removed: false, changes: [] }]);
+      const listed = (note: Brain.Note) => ({ ...Struct.omit(note, ["body"]), removed: false });
+      assert.deepStrictEqual(yield* ada.mine(), [{ ...listed(first), changes: [] }]);
       yield* TestClock.adjust("1 minute");
       const second = yield* cat.change(at(first), { edits: [{ old: "Jonas", new: "Oisin" }] });
       yield* TestClock.adjust("1 minute");
@@ -260,8 +275,7 @@ it.layer(database)("keeping company knowledge", (it) => {
       };
       assert.deepStrictEqual(yield* ada.mine(), [
         {
-          ...third,
-          removed: false,
+          ...listed(third),
           changes: [
             {
               did: "changed",
@@ -276,7 +290,7 @@ it.layer(database)("keeping company knowledge", (it) => {
           ]
         }
       ]);
-      assert.deepStrictEqual(yield* cat.mine(), [{ ...third, removed: false, changes: [byCat] }]);
+      assert.deepStrictEqual(yield* cat.mine(), [{ ...listed(third), changes: [byCat] }]);
       assert.deepStrictEqual(yield* ben.mine(), []);
       assert.lengthOf(yield* cat.mine("Jonas"), 1);
       assert.lengthOf(yield* cat.mine(first.id), 1);
@@ -290,15 +304,16 @@ it.layer(database)("keeping company knowledge", (it) => {
       yield* ben.change(at(fifth), { edits: [{ old: "the ninth", new: "the tenth" }] });
       const [gone] = yield* ada.mine();
       assert.deepStrictEqual(
-        { title: gone?.title, body: gone?.body, audience: gone?.audience },
+        { title: gone?.title, audience: gone?.audience, changes: gone?.changes.length },
         {
           title: "Cover for Sibel",
-          body: "",
-          audience: { kind: "team", id: "team_mine_Support", name: "Support" }
+          audience: { kind: "team", id: "team_mine_Support", name: "Support" },
+          // Where it went and what came before, not what is done to it there.
+          changes: 3
         }
       );
       assert.notInclude(JSON.stringify(gone), "ninth");
-      assert.deepStrictEqual(gone?.changes[2]?.audienceWas, { kind: "company" });
+      assert.deepStrictEqual(gone?.changes[0]?.audienceWas, { kind: "company" });
       assert.deepStrictEqual(yield* ada.mine("ninth"), []);
       assert.deepStrictEqual(yield* cat.mine(), []);
     })
@@ -348,6 +363,16 @@ it.layer(database)("keeping company knowledge", (it) => {
           audienceWas: { kind: "team", id: support.teamId, name: "Support" }
         }
       ]);
+      // So does the creator of one a colleague wrote last, more than 30 days ago.
+      const old = (yield* ada.mine("Refund"))[0];
+      assert.strictEqual(old?.title, "Refund steps");
+      yield* sql`UPDATE brain.notes SET changed_by = ${ben.userId} WHERE id = ${note.id}`;
+      yield* sql`UPDATE brain.past SET written_by = ${ben.userId} WHERE note_id = ${note.id}`;
+      const [unread] = yield* ada.mine();
+      assert.deepStrictEqual(
+        [unread?.id, unread?.title, unread?.changes.map((change) => change.did)],
+        [note.id, null, ["moved"]]
+      );
       // Moving them gave the admin nothing to read, and the removed one still comes back.
       assert.deepStrictEqual(yield* marit.mine(), []);
       assert.strictEqual((yield* ben.bringBack(removed.id)).body, "Ask Jonas.");
@@ -356,6 +381,48 @@ it.layer(database)("keeping company knowledge", (it) => {
       yield* team.deleteNotes(product);
       assert.isFalse(yield* team.hasNotes(product));
       assert.deepStrictEqual(yield* ada.mine(), []);
+    })
+  );
+
+  it.effect("a save that waited for a team's deletion hears the team is no audience", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const ada = (yield* people("gone", { ada: ["Support", "Sales"] }))("ada");
+      const note = yield* ada.add("Hours", "Nine to five.", "personal");
+      const locked = yield* Deferred.make<void>();
+      const go = yield* Deferred.make<void>();
+      const deletion = yield* Effect.forkChild(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`DELETE FROM company_teams WHERE id = 'team_gone_Support'`;
+            yield* Deferred.succeed(locked, undefined);
+            yield* Deferred.await(go);
+          })
+        )
+      );
+      yield* Deferred.await(locked);
+      const saves = yield* Effect.forkChild(
+        Effect.all(
+          [
+            Effect.flip(ada.add("New", "Text.", "team:Support")),
+            Effect.flip(ada.change(at(note), { audience: "team:Support" }))
+          ],
+          { concurrency: 2 }
+        )
+      );
+      // Both have found the team and wait for its row before it goes.
+      yield* sql`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+        AND datname = current_database()`.pipe(
+        Effect.repeat({ until: (rows) => rows.length === 2 })
+      );
+      yield* Deferred.succeed(go, undefined);
+      yield* Fiber.join(deletion);
+      for (const refused of yield* Fiber.join(saves))
+        assert.strictEqual(
+          refused.message,
+          "Nothing was saved: team:Support isn't somewhere they can save. It is one of: personal, team:Sales, company."
+        );
+      assert.strictEqual((yield* ada.read(note.id))?.version, 1);
     })
   );
 
