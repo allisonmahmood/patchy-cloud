@@ -21,5 +21,17 @@ A note only its creator can read, such as a preference. A search brings the pers
 _Avoid_: private note, draft
 
 **Creator**:
-The person whose agent first saved a note. It never changes, whoever changes the note.
+The person whose agent first saved a note. It never changes, whoever changes the note. Only they can make a shared note personal again.
 _Avoid_: owner (a note has none), author
+
+**Change**:
+Anything done to a note after it was saved: new words, a new audience, removing it or bringing it back. Whoever can read a note can change it, to an audience they are in themselves. A change names the version it saw and the exact words it replaces, so everything it doesn't name stays.
+_Avoid_: edit (for the whole act), update, revision
+
+**Past**:
+What each change replaced, with who did it and when, kept for 30 days and then deleted. It is shown to whoever made a change and to the note's creator, only ever in words they could see at the time or can now.
+_Avoid_: history, audit log, trash
+
+**Remove**:
+Taking a note away from everyone who could read it. For 30 days its creator or whoever removed it can bring it back as it was; after that it is gone.
+_Avoid_: delete (what happens after the 30 days), archive, retire

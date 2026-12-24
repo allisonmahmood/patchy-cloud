@@ -44,6 +44,7 @@ import {
   Session,
   ViewerApi
 } from "@patchy/auth";
+import { Brain } from "@patchy/brain";
 import {
   Companies,
   CompanyPage,
@@ -378,6 +379,7 @@ const teamReach = Layer.effect(
 /** The services over a migrated database, with stdout events and optional PostHog delivery. */
 const services = Layer.mergeAll(
   Artifact.layer,
+  Brain.layer,
   Consents.layer.pipe(Layer.provideMerge(ClientDocuments.layer)),
   Content.layer,
   DeletionSweep.layer,
@@ -489,7 +491,8 @@ const services = Layer.mergeAll(
 
 /**
  * Each sweep runs once on the way up and then on its own interval in its own
- * scoped fiber: deletion, orphans and change keys past their 24 hours hourly,
+ * scoped fiber: deletion, orphans, change keys past their 24 hours and what the Company Brain
+ * keeps past its 30 days hourly,
  * agent connections' retry copies every 15 seconds, so none outlives its minute
  * by more, and GitHub sign-ins past their ten minutes every minute. A slow or defective
  * pass must not stop another. Contain pass failures inside each repeat so the
@@ -501,6 +504,7 @@ export const sweeper = Layer.effectDiscard(
     const orphan = yield* OrphanSweep.OrphanSweep;
     const connections = yield* AgentConnections.AgentConnections;
     const changeKeys = yield* ChangeKeys.ChangeKeys;
+    const brain = yield* Brain.Brain;
     const githubFlows = yield* GithubFlows.Flows;
     const sweeps: ReadonlyArray<
       readonly [name: string, sweep: Effect.Effect<void, SqlError>, every: Duration.Input]
@@ -509,6 +513,7 @@ export const sweeper = Layer.effectDiscard(
       ["orphan", Effect.asVoid(orphan.sweep), "1 hour"],
       ["agent connection retries", connections.sweepRetries, "15 seconds"],
       ["change keys", changeKeys.sweep, "1 hour"],
+      ["company brain", brain.sweep, "1 hour"],
       // A GitHub sign-in lasts ten minutes; once it ends, its token is revoked at GitHub.
       ["github sign-ins", githubFlows.sweep, "1 minute"]
     ];
