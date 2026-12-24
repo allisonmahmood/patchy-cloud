@@ -3,6 +3,7 @@
 What a company's agents remember for it. The words are in [`GLOSSARY.md`](./GLOSSARY.md).
 
 - `Brain` — the one service, over the `brain` schema in the platform database ([ADR-0009](../../docs/adr/ADR-0009-one-postgres-database-per-company.md)).
+- `Download` — `GET /settings/agent-access/notes.md`, every note the signed-in person can read as one Markdown file.
 - `migrations` — `0054_brain`: `brain.notes`, and `brain.past` for what each change replaced. The company's switch is Companies' (`Companies.brain`, `Companies.setBrain`).
 
 Patchy MCP's `Knowledge` is its adapter for agents ([the product](../../docs/product.md#company-brain)). An adapter authenticates the person, checks that the company's Brain is on, and calls the service with a `Brain.Person`. Who can read a note is the service's one rule, `readable` in `src/Brain.ts`; every statement that reads notes starts from it.
@@ -41,7 +42,7 @@ A save for the company or a team is refused (`NarrowerFigures`) when it carries 
 
 ### When a team is deleted
 
-A team's notes hold it by foreign key, removed ones included, so it can't go before `team.clearExpired`, and `team.moveNotes` or `team.deleteNotes` where `team.hasNotes`, have run in the same transaction. Moving gives them to another team, records the move in each one's past, and shows the admin nothing of them.
+A team's notes hold it by foreign key, removed ones included, so it can't go before `team.clearExpired`, and `team.moveNotes` or `team.deleteNotes` where `team.hasNotes`, have run in the same transaction. Moving gives them to another team, records the move in each one's past, and shows the admin nothing of them. The Teams page asks which through `TeamsPage.Notes`, and Agent access counts a person's notes through `CompanyPage.ReadableNotes`: Companies can't import this package, so the server provides both.
 
 ## Search
 

@@ -868,8 +868,8 @@ The events, by area:
   nothing, reports nothing.
 - Company look: `look.published`, `look.restored`, each after its change commits. Restoring
   the revision that is already current reports nothing.
-- Agent access: `agent_access.changed`, with `on`, after the change commits. Asking for the
-  state it already has reports nothing.
+- Agent access and the Company Brain: `agent_access.changed` and `brain.changed`, each with
+  `on`, after the change commits. Asking for the state it already has reports nothing.
 - Requests and feedback: `request.sent` with `matches`, `request.linked` with
   `targetId` and `target` (`request` or `general`), and `feedback.sent`, each after
   its change commits, whichever surface sent it. Each carries `submissionId`,

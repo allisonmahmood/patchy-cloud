@@ -91,7 +91,7 @@ const company = Effect.fn("AuthPages.company")(function* (action: CompanyPage.Ac
         });
   }
   const section: AppShell["section"] =
-    action.kind === "view-agent-access" || action.kind === "agent-access"
+    action.kind === "view-agent-access" || action.kind === "agent-access" || action.kind === "brain"
       ? "agent-access"
       : "people";
   // A receipt waits under a dialog until a page shows it.
@@ -313,7 +313,8 @@ export const layer: Layer.Layer<
       );
       for (const [path, kind] of [
         ["/settings/people/invites", "invite"],
-        ["/settings/agent-access", "agent-access"]
+        ["/settings/agent-access", "agent-access"],
+        ["/settings/agent-access/brain", "brain"]
       ] as const) {
         yield* router.add(
           "POST",

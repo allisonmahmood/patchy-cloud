@@ -51,7 +51,7 @@ const JUST_SAID_MS = 60 * 60 * 1_000;
 /** The most figures one refusal names. */
 const NAMED_MAX = 3;
 
-const count = (value: number) => value.toLocaleString("en-US");
+const written = (value: number) => value.toLocaleString("en-US");
 
 /** A statement ran past its time, so nothing was answered or stored. */
 export class BrainBusy extends Schema.TaggedError<BrainBusy>()("BrainBusy", {
@@ -78,7 +78,7 @@ export class InvalidNote extends Schema.TaggedError<InvalidNote>()("InvalidNote"
       this.field === "title"
         ? "Keep it to the words a colleague would look for."
         : "Split it into notes that each cover one thing.";
-    return `Nothing was saved: the ${this.field} would be ${count(this.length)} characters, and it holds up to ${count(this.maximum)}. ${fix}`;
+    return `Nothing was saved: the ${this.field} would be ${written(this.length)} characters, and it holds up to ${written(this.maximum)}. ${fix}`;
   }
 }
 
@@ -190,7 +190,7 @@ export class BrainFull extends Schema.TaggedError<BrainFull>()("BrainFull", {
   limit: Schema.Number
 }) {
   override get message() {
-    return `Nothing was saved: the company has all the ${count(this.limit)} notes it can keep. Stop here and tell them.`;
+    return `Nothing was saved: the company has all the ${written(this.limit)} notes it can keep. Stop here and tell them.`;
   }
 }
 
@@ -206,8 +206,8 @@ export class SaveLimited extends Schema.TaggedError<SaveLimited>()("SaveLimited"
     if (this.reason === "capacity")
       return `Nothing was saved: Patchy can't count another person's saves on this server right now. Try again in ${this.retryAfterSeconds} seconds.`;
     return this.limitId === "brain.saves.perMinute"
-      ? `Nothing was saved: that is more than ${count(this.limit)} notes in a minute. Go on in ${this.retryAfterSeconds} seconds.`
-      : `Nothing changed: that is more than ${count(this.limit)} notes removed or moved in an hour. Check with them that this is meant, and go on in ${Math.ceil(this.retryAfterSeconds / 60)} minutes.`;
+      ? `Nothing was saved: that is more than ${written(this.limit)} notes in a minute. Go on in ${this.retryAfterSeconds} seconds.`
+      : `Nothing changed: that is more than ${written(this.limit)} notes removed or moved in an hour. Check with them that this is meant, and go on in ${Math.ceil(this.retryAfterSeconds / 60)} minutes.`;
   }
 }
 
@@ -300,6 +300,10 @@ export class Brain extends Context.Service<
       readonly person: Person;
       readonly query: string;
     }) => Effect.Effect<Found, BrainBusy | SqlError>;
+    /** How many notes the person can read. */
+    readonly count: (person: Person) => Effect.Effect<number, SqlError>;
+    /** Every note the person can read: the company's, then each team's, then their own, by title. */
+    readonly all: (person: Person) => Effect.Effect<ReadonlyArray<Note>, BrainBusy | SqlError>;
     /**
      * What this person's agents did in 30 days, and what others did to notes the person created,
      * by latest first; `query` keeps those holding any of its words, or the note with that id.
@@ -565,6 +569,21 @@ export const make = Effect.gen(function* () {
       ORDER BY best.score DESC, n.changed_at DESC, n.id`
   });
 
+  const allNotes = SqlSchema.findAll({
+    Request: Schema.Struct(PersonRequest),
+    Result: NoteRow,
+    execute: (person) => sql`
+      SELECT ${noteColumns} FROM brain.notes n ${noteJoins} WHERE ${readable(person)}
+      ORDER BY array_position(ARRAY['company', 'team', 'personal'], n.audience), lower(t.name),
+        lower(n.title), n.id`
+  });
+  const countNotes = SqlSchema.findAll({
+    Request: Schema.Struct(PersonRequest),
+    Result: Schema.Struct({ notes: Schema.Int }),
+    execute: (person) =>
+      sql`SELECT count(*)::int AS notes FROM brain.notes n WHERE ${readable(person)}`
+  });
+
   const ownNotes = SqlSchema.findAll({
     Request: Schema.Struct({ ...PersonRequest, except: Schema.Array(Schema.String) }),
     Result: NoteRow,
@@ -759,6 +778,16 @@ export const make = Effect.gen(function* () {
       }).pipe(Effect.catchTags(dieOnSchemaError))
     ).pipe(Effect.tap((found) => WideEvents.enrich({ brainFound: found.notes.length })));
   });
+
+  const count = Effect.fn("Brain.count")(function* (person: Person) {
+    const [row] = yield* countNotes(person).pipe(Effect.catchTags(dieOnSchemaError));
+    return row?.notes ?? 0;
+  });
+  const all = Effect.fn("Brain.all")((person: Person) =>
+    bounded(allNotes(person).pipe(Effect.catchTags(dieOnSchemaError))).pipe(
+      Effect.map((rows) => rows.map(noteOf))
+    )
+  );
 
   /** Spends one of the person's saves a minute, or of their removals and moves an hour. */
   const spend = Effect.fn("Brain.spend")(function* (
@@ -1162,6 +1191,8 @@ export const make = Effect.gen(function* () {
 
   return Brain.of({
     search,
+    count,
+    all,
     mine,
     add,
     change,

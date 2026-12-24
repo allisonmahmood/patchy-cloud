@@ -191,7 +191,7 @@ const kicker = "Agent access";
  * already cleaned and cut to 64 characters (`AgentConnections.clientName`) and the site is a host
  * Patchy fetched from, and both are escaped here like every other value.
  */
-const consentPage = (shown: Shown, changed: Changed | undefined): DoorSpec => {
+const consentPage = (shown: Shown, changed: Changed | undefined, brainOn: boolean): DoorSpec => {
   const { request, viewer } = shown;
   const agent = request.client.name;
   const company = viewer.company.name;
@@ -228,6 +228,14 @@ const consentPage = (shown: Shown, changed: Changed | undefined): DoorSpec => {
         can: true,
         text: "It can find the patches you can open and use the agent tools their builders added, as you"
       },
+      ...(brainOn
+        ? [
+            {
+              can: true,
+              text: `It can look up what ${company} knows, and save what you tell it for you and the colleagues who need it`
+            }
+          ]
+        : []),
       { can: true, text: "It can send requests and feedback to Patchy’s team" },
       { can: true, text: `Every change it makes is logged as ${person} via ${agent}` },
       { can: false, text: "It can’t do anything you can’t, or publish" }
@@ -309,10 +317,16 @@ const adminNames = Effect.fn("OAuthEndpoints.adminNames")(function* (companyId: 
  */
 const ask = Effect.fn("OAuthEndpoints.ask")(function* (shown: Shown, changed?: Changed) {
   const session = yield* Session.Session;
-  const access = yield* (yield* Companies.Companies)
+  const companies = yield* Companies.Companies;
+  const access = yield* companies
     .agentAccess(shown.viewer.company.id)
     .pipe(Effect.catchTags({ CompanyNotFound: Effect.die }));
-  if (access.on) return doorResponse(consentPage(shown, changed), session);
+  if (access.on) {
+    const brain = yield* companies
+      .brain(shown.viewer.company.id)
+      .pipe(Effect.catchTags({ CompanyNotFound: Effect.die }));
+    return doorResponse(consentPage(shown, changed, brain.on), session);
+  }
   const admins = yield* adminNames(shown.viewer.company.id);
   return doorResponse(
     accessOffPage(shown, admins, { changed, status: changed === undefined ? 200 : 409 }),

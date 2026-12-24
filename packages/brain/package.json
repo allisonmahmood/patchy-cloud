@@ -21,6 +21,8 @@
   },
   "dependencies": {
     "@patchy/analytics": "workspace:*",
+    "@patchy/auth": "workspace:*",
+    "@patchy/companies": "workspace:*",
     "@patchy/core": "workspace:*",
     "@patchy/limits": "workspace:*",
     "@patchy/sql": "workspace:*",

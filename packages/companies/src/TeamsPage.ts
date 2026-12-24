@@ -33,7 +33,8 @@ import {
   refusalNotice,
   row,
   rows,
-  searchField
+  searchField,
+  select
 } from "@patchy/core";
 import type { Page } from "./CompanyPage.js";
 import * as Roster from "./Roster.js";
@@ -71,7 +72,8 @@ interface View {
   readonly staged: Staged;
 }
 interface Draft {
-  readonly name: string;
+  /** What was typed; a delete types nothing. */
+  readonly name?: string;
   readonly error: string;
   readonly status: number;
 }
@@ -87,6 +89,39 @@ interface Refusal {
 export const Reach = Context.Reference<
   ((viewer: Teams.Viewer) => Effect.Effect<Roster.Reach, SqlError>) | undefined
 >("@patchy/companies/TeamsPage/Reach", { defaultValue: () => undefined });
+
+interface NotesOf {
+  readonly companyId: string;
+  readonly teamId: string;
+}
+
+/**
+ * What a team's Company Brain notes need when it is deleted: they hold it until they are moved or
+ * deleted, in the same transaction. The Brain depends on Companies' data and not the other way,
+ * so hosting provides this; without it no team has notes.
+ */
+export const Notes = Context.Reference<
+  | {
+      /** Deletes the removed ones nobody can bring back any more, which hold the team too. */
+      readonly clearExpired: (team: NotesOf) => Effect.Effect<void, SqlError>;
+      readonly has: (team: NotesOf) => Effect.Effect<boolean, SqlError>;
+      readonly move: (
+        team: NotesOf & { readonly to: string; readonly by: string }
+      ) => Effect.Effect<void, SqlError>;
+      readonly remove: (team: NotesOf) => Effect.Effect<void, SqlError>;
+    }
+  | undefined
+>("@patchy/companies/TeamsPage/Notes", { defaultValue: () => undefined });
+/** The team has notes and the form didn't say where they go, or named a team that is gone. */
+class NotesUnplaced extends Schema.TaggedError<NotesUnplaced>()("NotesUnplaced", {
+  chosen: Schema.Boolean
+}) {
+  override get message() {
+    return this.chosen ? "That team is gone. Choose another." : "Choose where its notes go.";
+  }
+}
+/** The choice that deletes a team's notes, beside the teams that could take them; no team's id. */
+const DELETE_NOTES = "delete";
 
 /** The page's address: the open team, its search and unsaved changes, and a dialog over it. */
 const href = (spec: {
@@ -448,7 +483,11 @@ const render = Effect.fn("TeamsPage.render")(function* (
       if (
         refused === undefined &&
         own.patches.length + own.connections.length + unseen + unlisted === 0
-      )
+      ) {
+        const notes = yield* Notes;
+        const hasNotes =
+          notes !== undefined &&
+          (yield* notes.has({ companyId: ref.companyId, teamId: selected.id }));
         return {
           ...page,
           overlay: dialog({
@@ -463,10 +502,32 @@ const render = Effect.fn("TeamsPage.render")(function* (
                   ? `Its ${plural(members.length, "membership goes", "memberships go")} with it, for good.`
                   : "It goes for good."
               ].join(" ")
-            )}</p>`,
-            foot: cancel(here, true) + button("Delete team", { kind: "danger-solid" })
+            )}</p>${
+              hasNotes
+                ? field({
+                    id: "team-notes",
+                    label: "Move its notes to",
+                    ...(draft === undefined ? {} : { error: draft.error }),
+                    control: (aria) =>
+                      select(aria, {
+                        name: "notes",
+                        autofocus: draft !== undefined,
+                        choices: [
+                          { value: "", label: "Choose a team" },
+                          ...all
+                            .filter((team) => team.id !== selected.id)
+                            .map((team) => ({ value: team.id, label: team.name })),
+                          { value: DELETE_NOTES, label: "Nobody, delete them" }
+                        ]
+                      })
+                  })
+                : ""
+            }`,
+            foot:
+              cancel(here, draft === undefined) + button("Delete team", { kind: "danger-solid" })
           })
         };
+      }
       const ownerName = new Map(people.map((person) => [person.id, person.name]));
       const counts = [
         ...(own.patches.length ? [plural(own.patches.length, "patch", "patches")] : []),
@@ -688,18 +749,34 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
           })
         );
       }
-      case "delete":
-        return yield* teams.remove(target).pipe(
+      case "delete": {
+        const notes = yield* Notes;
+        const team = { companyId: ref.companyId, teamId: view.teamId };
+        const choice = UrlParams.getAll(form, "notes")[0] ?? "";
+        /** Moves or deletes the team's notes as chosen, and says so for the receipt. */
+        const placeNotes = Effect.gen(function* () {
+          if (notes === undefined) return "Team deleted.";
+          yield* notes.clearExpired(team);
+          if (!(yield* notes.has(team))) return "Team deleted.";
+          if (choice === DELETE_NOTES) {
+            yield* notes.remove(team);
+            return "Team and its notes deleted.";
+          }
+          const to = (yield* teams.list(ref)).find(
+            (other) => other.id === choice && other.id !== view.teamId
+          );
+          if (to === undefined) return yield* new NotesUnplaced({ chosen: choice !== "" });
+          yield* notes.move({ ...team, to: to.id, by: ref.actorId });
+          return `Team deleted. Its notes are with ${to.name} now.`;
+        });
+        return yield* teams.remove(target, placeNotes).pipe(
           Effect.map(
-            () =>
-              ({
-                title: "Teams",
-                body: "",
-                redirect: path,
-                receipt: "Team deleted."
-              }) satisfies Page
+            (receipt = "Team deleted.") =>
+              ({ title: "Teams", body: "", redirect: path, receipt }) satisfies Page
           ),
           Effect.catchTags({
+            NotesUnplaced: (error) =>
+              render(viewer, { ...view, dialog: "delete" }, { error: error.message, status: 422 }),
             TeamInUse: (error) =>
               render(viewer, { ...view, dialog: "delete" }, undefined, {
                 message: error.message,
@@ -707,6 +784,7 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
               })
           })
         );
+      }
       case "stage": {
         // Staging writes nothing, but answers only an admin, about a team that exists.
         if (!(yield* teams.list(ref)).some((team) => team.id === view.teamId))
