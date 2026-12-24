@@ -16,14 +16,14 @@ export interface Figure {
   readonly same: ReadonlyArray<string>;
 }
 
-const NUMBER = String.raw`\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d.,]*\d)|\d+(?:[.,]\d+)?`;
+const NUMBER = String.raw`\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?(?![\d.,]*\d)|\d+(?:[.,]\d+)?`;
 const SYMBOLS: Readonly<Record<string, string>> = {
   "€": "EUR",
   "£": "GBP",
   $: "USD",
   "¥": "JPY",
   "₹": "INR",
-  Kč: "CZK",
+  kč: "CZK",
   zł: "PLN",
   euro: "EUR",
   euros: "EUR"
@@ -40,16 +40,19 @@ const TIMES: Readonly<Record<string, number>> = {
 const NOTE_ID = /\bnote_[a-z0-9]{24}\b/gu;
 const CODE = /(?<![\w-])(?=[A-Z0-9-]*\d)[A-Z][A-Z0-9]{0,6}(?:-[A-Z0-9]+)+(?![\w-])/gu;
 const DATE = /(?<!\d)(?:19|20)\d\d-[01]\d-[0-3]\d(?!\d)/gu;
-const PERCENT = new RegExp(String.raw`(?<![\w.,])(${NUMBER})\s?(?:%|per ?cent\b)`, "gu");
+const PERCENT = new RegExp(String.raw`(?<![\w.,])(${NUMBER})\s?(?:%|per ?cent\b)`, "giu");
 const AMOUNT = new RegExp(
   String.raw`(?:(?<before>[€£$¥₹]|(?<![A-Za-z])(?:${CODES}|Kč))\s?|(?<![\w.,]))(?<number>${NUMBER})` +
-    String.raw`(?:\s?(?<word>million|billion)\b|(?<times>[kKmM]|bn)(?!\w))?(?![\w]|[.,]\d)` +
+    String.raw`(?:\s?(?<word>million|billion)\b|(?<times>k|m|bn)(?!\w))?(?![\w]|[.,]\d)` +
     String.raw`(?:\s?(?<after>(?:${CODES}|Kč|zł|euros?)(?![\wč])|[€£](?!\s?\d)))?`,
-  "gu"
+  "giu"
 );
 
-/** One spelling for a number: 12,480, 12.480 and 12 480 are 12480, and 0,036 is 0.036. */
-const plain = (number: string, times: number) => {
+/**
+ * One spelling for a number: 12,480, 12.480 and 12 480 are 12480, and 0,036 is 0.036. A mark that
+ * stands alone before three digits makes a thousand, except where `fraction` says it can't.
+ */
+const plain = (number: string, times: number, fraction = times > 1 || /\s/u.test(number)) => {
   const digits = number.replace(/\s/gu, "");
   const marks = [...digits.matchAll(/[.,]/gu)];
   const last = marks.at(-1);
@@ -59,7 +62,7 @@ const plain = (number: string, times: number) => {
     last !== undefined &&
     (marks.length > 1
       ? new Set(marks.map(([mark]) => mark)).size > 1
-      : digits.length - last.index !== 4 || digits.startsWith("0") || times > 1);
+      : fraction || digits.length - last.index !== 4 || digits.startsWith("0"));
   const whole = decimal ? digits.slice(0, last.index) : digits;
   const part = decimal ? digits.slice(last.index + 1) : "";
   const value = Number(`${whole.replace(/[.,]/gu, "")}.${part || "0"}`) * times;
@@ -91,7 +94,7 @@ export const figuresOf = (text: string): ReadonlyArray<Figure> => {
   take(NOTE_ID, ([id]) => same(id));
   take(CODE, ([code]) => same(code));
   take(DATE, () => null);
-  take(PERCENT, ([, number = ""]) => same(`${plain(number, 1)}%`));
+  take(PERCENT, ([, number = ""]) => same(`${plain(number, 1, true)}%`));
   take(AMOUNT, ({ groups = {} }) => {
     const { before, number = "", word, times, after } = groups;
     const value = plain(number, TIMES[(word ?? times ?? "").toLowerCase()] ?? 1);
@@ -101,7 +104,7 @@ export const figuresOf = (text: string): ReadonlyArray<Figure> => {
       return !large || (/^(?:19|20)\d\d$/u.test(number) && times === undefined)
         ? null
         : { kept: [`${value}`], same: [`${value}`, `*:${value}`] };
-    const amount = `${SYMBOLS[money] ?? money}:${value}`;
+    const amount = `${SYMBOLS[money.toLowerCase()] ?? money.toUpperCase()}:${value}`;
     // A large amount also matches the bare number, but never the same number of another currency.
     return large ? { kept: [amount, `*:${value}`], same: [amount, `${value}`] } : same(amount);
   });

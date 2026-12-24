@@ -36,7 +36,12 @@ it("knows one figure in every way people write it", () => {
     ["$1.2 million", "USD 1,200,000"],
     ["€0.041", "0,041 €"],
     ["€45.50", "45,5 EUR"],
-    ["7 %", "7 percent"],
+    ["7 %", "7 Percent"],
+    ["8.125%", "8,125 %"],
+    ["40 000,00 EUR", "€40,000"],
+    ["€40 000,50", "40,000.50 euros"],
+    ["eur 40k", "40,000 Euros"],
+    ["$3 Million", "3m usd"],
     ["~3,400 pet owners", "3400 owners"],
     // A bare large number and the same amount of money are one figure.
     ["between 34,000 and 41,000 a year", "€34,000"],
@@ -52,6 +57,8 @@ it("keeps different figures apart, the same number in another currency included"
     ["€0.041", "€41"],
     ["€45k", "€45"],
     ["7%", "€7"],
+    ["8.125%", "8125%"],
+    ["€40 000,50", "€40,000"],
     ["DEC-163", "DEC-164"],
     ["€1,500", "€1.50"]
   ] as const)
