@@ -30,6 +30,9 @@ export class BrainBusy extends Schema.TaggedError<BrainBusy>()("BrainBusy", {
   }
 }
 
+/** Whether a text has the shape of a note's id; anything else never reaches a query as one. */
+const isNoteId = (text: string) => /^note_[a-z0-9]{24}$/u.test(text);
+
 /** The person a call acts for, as an adapter authenticated them. */
 export interface Person {
   readonly userId: string;
@@ -65,8 +68,8 @@ export class Brain extends Context.Service<
   Brain,
   {
     /**
-     * The notes the person can read that hold any of the query's words, best first, or the one
-     * note whose id the query is.
+     * The notes the person can read that hold any of the query's words, best first; or for a
+     * note's id that note alone, and none when they can't read it.
      */
     readonly search: (input: {
       readonly person: Person;
@@ -135,6 +138,8 @@ export const make = Effect.gen(function* () {
   // run and how many hold a word are all counted among those, so a note they can't read changes
   // nothing in what they see. A title's words count five times (`brain.word_weight`). The usual
   // constants: 1.2 for how soon repeating a word stops helping, 0.75 for how much length counts.
+  // The corpus is counted once and the table joined again only for the best few, both said out
+  // loud: right after a big import Postgres hasn't counted the new rows, and plans for a few.
   const matching = SqlSchema.findAll({
     Request: Schema.Struct({ ...PersonRequest, query: Schema.String }),
     Result: NoteRow,
@@ -143,24 +148,22 @@ export const make = Effect.gen(function* () {
         SELECT array_agg(lexeme) AS words,
           string_agg('''' || replace(replace(lexeme, '\\', '\\\\'), '''', '''''') || '''', ' | ')::tsquery AS any_word
         FROM unnest(to_tsvector('english', ${query}))
-      ), corpus AS (
+      ), corpus AS MATERIALIZED (
         SELECT count(*)::float8 AS notes, COALESCE(NULLIF(avg(n.len), 0), 1) AS len
         FROM brain.notes n WHERE ${readable(person)}
-      ), hits AS MATERIALIZED (
-        SELECT n.id, n.len, w.lexeme, brain.word_weight(w.weights) AS weight
+      ), hits AS (
+        SELECT n.id, n.changed_at, n.len, brain.word_weight(w.weights) AS weight,
+          count(*) OVER (PARTITION BY w.lexeme)::float8 AS holding
         FROM q, brain.notes n, unnest(n.doc) AS w
         WHERE ${readable(person)} AND n.doc @@ q.any_word AND w.lexeme = ANY(q.words)
-      ), holding AS (
-        SELECT lexeme, count(*)::float8 AS notes FROM hits GROUP BY lexeme
-      ), ranked AS (
-        SELECT h.id, sum(ln(1 + (corpus.notes - holding.notes + 0.5) / (holding.notes + 0.5))
-          * h.weight * 2.2 / (h.weight + 1.2 * (0.25 + 0.75 * h.len / corpus.len))) AS score
-        FROM hits h JOIN holding USING (lexeme) CROSS JOIN corpus
-        GROUP BY h.id
+      ), best AS MATERIALIZED (
+        SELECT hits.id, sum(ln(1 + (corpus.notes - holding + 0.5) / (holding + 0.5))
+          * weight * 2.2 / (weight + 1.2 * (0.25 + 0.75 * hits.len / corpus.len))) AS score
+        FROM hits CROSS JOIN corpus GROUP BY hits.id, hits.changed_at
+        ORDER BY score DESC, hits.changed_at DESC, hits.id LIMIT ${FOUND_MAX}
       )
-      SELECT ${noteColumns} FROM ranked JOIN brain.notes n USING (id) ${noteJoins}
-      ORDER BY ranked.score DESC, n.changed_at DESC, n.id
-      LIMIT ${FOUND_MAX}`
+      SELECT ${noteColumns} FROM best JOIN brain.notes n USING (id) ${noteJoins}
+      ORDER BY best.score DESC, n.changed_at DESC, n.id`
   });
 
   const ownNotes = SqlSchema.findAll({
@@ -209,8 +212,12 @@ export const make = Effect.gen(function* () {
     return yield* bounded(
       Effect.gen(function* () {
         const teams = (yield* teamNames(person)).map((team) => team.name);
-        const [exact] = yield* noteById({ ...person, id: words });
-        if (exact !== undefined) return { notes: [noteOf(exact)], yours: [], teams };
+        if (isNoteId(words))
+          return {
+            notes: (yield* noteById({ ...person, id: words })).map(noteOf),
+            yours: [],
+            teams
+          };
         const notes = yield* matching({ ...person, query: words });
         const yours = yield* ownNotes({ ...person, except: notes.map((note) => note.id) });
         return { notes: notes.map(noteOf), yours: yours.map(noteOf), teams };

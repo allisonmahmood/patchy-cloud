@@ -192,6 +192,13 @@ it.layer(layer)("searching company knowledge", (it) => {
         Array.from({ length: Brain.YOURS_MAX }, (_, index) => `Habit ${11 - index}`)
       );
       assert.deepStrictEqual((yield* search(acme("ada"), tone)).yours, []);
+      // An id is only ever that note, never words that others share.
+      const missing = `note_${"tone".repeat(6)}`;
+      assert.deepStrictEqual(yield* search(acme("ada"), missing), {
+        notes: [],
+        yours: [],
+        teams: []
+      });
     })
   );
 
@@ -212,6 +219,19 @@ it.layer(layer)("searching company knowledge", (it) => {
         "Path"
       ]);
       assert.deepStrictEqual(titles(yield* search(acme("ada"), "/srv/a\\b")), ["Path"]);
+    })
+  );
+
+  it.effect("answers right after a big import, before Postgres has counted the new notes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const ada = (yield* company("import", { ada: [] }))("ada");
+      yield* sql`ALTER TABLE brain.notes SET (autovacuum_enabled = false)`;
+      yield* sql`INSERT INTO brain.notes (id, company_id, audience, title, body, created_by, changed_by)
+        SELECT 'note_' || lpad('i' || i, 24, '0'), ${ada.companyId}, 'company', 'Visit ' || i,
+          'What we saw at the visit.', ${ada.userId}, ${ada.userId}
+        FROM generate_series(1, 3000) i`;
+      assert.lengthOf((yield* search(ada, "visit")).notes, Brain.FOUND_MAX);
     })
   );
 
