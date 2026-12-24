@@ -32,13 +32,8 @@ export type Name = (typeof NAMES)[number];
 
 export const isName = (name: string): name is Name => NAMES.some((known) => known === name);
 
-/** The two company knowledge tools, in the order `tools/list` shows them after the five. */
-export const KNOWLEDGE_NAMES = ["search_company_knowledge", "save_company_knowledge"] as const;
-export type KnowledgeName = (typeof KNOWLEDGE_NAMES)[number];
-
-/** The tool a call names, of all the door has anywhere, or none. */
-export const named = (name: string): Name | KnowledgeName | undefined =>
-  [...NAMES, ...KNOWLEDGE_NAMES].find((known) => known === name);
+/** The two tools for company knowledge, which only a company with its Brain on has. */
+export type KnowledgeName = "search_company_knowledge" | "save_company_knowledge";
 
 /** The longest strings the catalogue's arguments take, as `tools/list` advertises them. */
 export const SEARCH_CHARS = 200;

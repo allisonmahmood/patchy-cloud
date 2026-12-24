@@ -64,7 +64,10 @@ import type { Brain } from "@patchy/brain";
 /** Who answers, on every revision. */
 const serverInfo = { name: "patchy", title: "Patchy", version: CURRENT_RELEASE };
 
-/** The door's capabilities: tools only, and the list never changes under a client. */
+/**
+ * The door's capabilities: tools only. It holds no stream to say the list changed, which it does
+ * when an admin turns the Brain on or off; clients find out within the list's hour.
+ */
 const capabilities = { tools: { listChanged: false } };
 
 /**
@@ -457,8 +460,8 @@ export const layer: Layer.Layer<
         const message = `You sent Patchy's MCP more than ${limited.value} requests in a minute; try again in ${limited.retryAfterSeconds} seconds.`;
         if (classified?.kind === "request" && classified.method === "tools/call") {
           const name = classified.params["name"];
-          const known = typeof name === "string" ? Tools.named(name) : undefined;
-          if (known !== undefined) yield* WideEvents.enrich({ mcpTool: known });
+          const known = Tools.toolsFor(true).find((tool) => tool.name === name);
+          if (known !== undefined) yield* WideEvents.enrich({ mcpTool: known.name });
           return yield* toolAnswer(
             classified.era,
             classified.id,

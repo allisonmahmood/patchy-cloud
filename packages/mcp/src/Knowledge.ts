@@ -20,8 +20,13 @@ import * as Tools from "./Tools.js";
 const WHOLE_CHARS = 3_000;
 const STARTS_CHARS = 120;
 const YOURS_CHARS = 160;
-/** The words of a change `mine` carries, and all of them when asked for one note by its id. */
-const CHANGED_CHARS = 600;
+/**
+ * How much `mine` carries, over many notes and when asked for one by its id: the newest changes of
+ * a note, the words of each, and all their words together, past which a change comes with a few.
+ */
+const MANY = { changes: 5, each: 600, words: 8_000 };
+const ONE = { changes: 10, each: Brain.TEXT_MAX, words: 40_000 };
+const SPENT_CHARS = 80;
 /** The longest changed note a save answers whole, so the agent sees what it made. */
 const ECHO_CHARS = 1_200;
 
@@ -102,15 +107,39 @@ const refusals = {
   ...busy
 };
 
-/** Everything one of `mine`'s changes says, its words cut to `limit`. */
-const changeOf = (change: Brain.Change, limit: number) => ({
-  did: `${change.did} by ${change.by}${change.agent === null ? "" : ` via ${change.agent}`}`,
-  when: day(change.at),
-  ...(change.was === undefined ? {} : { was: cut(change.was, limit) }),
-  ...(change.now === undefined ? {} : { now: cut(change.now, limit) }),
-  ...(change.titleWas === undefined ? {} : { titleWas: change.titleWas }),
-  ...(change.audienceWas === undefined ? {} : { audienceWas: audienceName(change.audienceWas) })
-});
+/** `mine`'s notes as the agent reads them, newest first, within what one answer carries. */
+const latelyOf = (touched: ReadonlyArray<Brain.Touched>, bounds: typeof MANY) => {
+  let left = bounds.words;
+  const words = (text: string) => {
+    const shown = cut(text, left > 0 ? bounds.each : SPENT_CHARS);
+    left -= shown.length;
+    return shown;
+  };
+  return touched.map((note) => {
+    const older = note.changes.length - bounds.changes;
+    return {
+      id: note.id,
+      version: note.version,
+      ...(note.title === null ? {} : { title: note.title }),
+      audience: audienceName(note.audience),
+      ...(note.removed ? { removed: true } : {}),
+      changes:
+        note.changes.length === 0
+          ? [{ did: `saved by ${note.changed.by}`, when: day(note.changed.at) }]
+          : note.changes.slice(0, bounds.changes).map((change) => ({
+              did: `${change.did} by ${change.by}${change.agent === null ? "" : ` via ${change.agent}`}`,
+              when: day(change.at),
+              ...(change.was === undefined ? {} : { was: words(change.was) }),
+              ...(change.now === undefined ? {} : { now: words(change.now) }),
+              ...(change.titleWas === undefined ? {} : { titleWas: change.titleWas }),
+              ...(change.audienceWas === undefined
+                ? {}
+                : { audienceWas: audienceName(change.audienceWas) })
+            })),
+      ...(older > 0 ? { olderChanges: older } : {})
+    };
+  });
+};
 
 /**
  * `search_company_knowledge { query?, mine? }`: up to eight notes, best first, as `{ youCanSave,
@@ -133,25 +162,12 @@ export const search = Effect.fn("Knowledge.search")(function* (
   const person: Brain.Person = { userId: identity.user.id, companyId: identity.company.id };
   if (decoded.success.mine === true)
     return yield* brain.mine({ person, ...(query === "" ? {} : { query }) }).pipe(
-      Effect.map((touched) => {
-        const whole = touched.length === 1 && touched[0]?.id === query;
-        return toolAnswer({
-          lately: touched.map((note) => ({
-            id: note.id,
-            version: note.version,
-            title: note.title,
-            audience: audienceName(note.audience),
-            ...(note.removed ? { removed: true } : {}),
-            changes:
-              note.changes.length === 0
-                ? [{ did: `saved by ${note.changed.by}`, when: day(note.changed.at) }]
-                : note.changes.map((change) =>
-                    changeOf(change, whole ? Brain.TEXT_MAX : CHANGED_CHARS)
-                  )
-          })),
+      Effect.map((touched) =>
+        toolAnswer({
+          lately: latelyOf(touched, touched.length === 1 && touched[0]?.id === query ? ONE : MANY),
           next: "To put words back, change the note as it is now. To bring back a removed note, send its id and remove: false. Words that end in … come whole with the note's id as query."
-        });
-      }),
+        })
+      ),
       Effect.catchTags(busy)
     );
   if (query === "")

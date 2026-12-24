@@ -259,12 +259,12 @@ export const writeHistory = Effect.fn("writeHistory")(
       const team = scenario.teams?.find((each) => each.key === note.audience);
       yield* sql`
       INSERT INTO brain.notes (id, company_id, audience, team_id, title, body, figures, created_by,
-        changed_by, changed_at, agent)
+        changed_by, changed_at)
       VALUES (${storedId("note", scenario.company.handle, index)}, ${theirs},
         ${team === undefined ? note.audience : "team"},
         ${team === undefined ? null : `team_env_${scenario.company.handle}_${team.key}`},
         ${note.title}, ${note.text}, ${keptFigures(`${note.title}\n${note.text}`)}::text[],
-        ${creator}, ${creator}, ${at(note.ago)}, ${note.agent ?? "Claude"})
+        ${creator}, ${creator}, ${at(note.ago)})
       ON CONFLICT (id) DO NOTHING`;
     }
 

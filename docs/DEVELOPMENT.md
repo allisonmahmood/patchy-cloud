@@ -458,7 +458,9 @@ holding the scenario's supplier mail; `models` is Juniper Works with an OpenAI
 and an Anthropic provider, a decision role on the first and a text role on the
 second, seeded offline, and a tier 2 Request triage whose one action calls both,
 against the dev runner's fake provider; `model-roles` is the same two roles with
-no patches and agent access on, for eval tasks that call a role;
+no patches and agent access on, for eval tasks that call a role; `knowledge` is
+Tarnwick with its Company Brain on, notes for the company, three teams and one
+person, and no patches, for trying what each person's agent finds and may save;
 `guests` is Harbor Works
 with a tier 1 and a tier 2 patch, both shared with Jo at a second company, Pine
 Studio, and brightline shares Kudos with Taylor at Cedar Works. `up` shares a

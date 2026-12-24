@@ -314,8 +314,6 @@ export const Scenario = Schema.Struct({
         audience: Slug,
         title: Schema.NonEmptyString,
         text: Schema.NonEmptyString,
-        /** The agent it was saved through; Claude when absent. */
-        agent: Schema.optionalKey(Schema.NonEmptyString),
         ago: Ago
       })
     )

@@ -257,6 +257,34 @@ it.layer(harness)("company knowledge", (it) => {
         String(at(sent.answer, "lately.0.changes.0.was"));
       assert.strictEqual(changes(yield* ada(SEARCH, { mine: true })), `${page.slice(0, 600)} …`);
       assert.strictEqual(changes(yield* ada(SEARCH, { mine: true, query: id })), page);
+
+      // However often notes change, one answer stays what an agent can read.
+      for (const { id, version } of [
+        { id: notes[1]!["id"]!, version: 1 },
+        { id: notes[2]!["id"]!, version: 1 }
+      ])
+        yield* Effect.forEach(
+          Array.from({ length: 12 }),
+          (_, index) =>
+            ada(SAVE, {
+              id,
+              version: version + index,
+              edits:
+                index % 2 === 0
+                  ? [{ old: page, new: "Whenever it's ready." }]
+                  : [{ old: "Whenever it's ready.", new: page }]
+            }),
+          { discard: true }
+        );
+      const many = yield* ada(SEARCH, { mine: true });
+      assert.isBelow(many.text.length, 15_000);
+      const lately = many.answer["lately"] as ReadonlyArray<Readonly<Record<string, unknown>>>;
+      const last = lately.find((note) => note["id"] === notes[2]!["id"]);
+      assert.lengthOf(last!["changes"] as ReadonlyArray<unknown>, 5);
+      assert.strictEqual(last!["olderChanges"], 7);
+      const one = yield* ada(SEARCH, { mine: true, query: String(last!["id"]) });
+      assert.isBelow(one.text.length, 60_000);
+      assert.strictEqual(at(one.answer, "lately.0.olderChanges"), 2);
     })
   );
 
