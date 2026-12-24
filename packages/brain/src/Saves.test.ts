@@ -340,6 +340,11 @@ it.layer(database)("keeping company knowledge", (it) => {
         (title) =>
           Effect.andThen(TestClock.adjust("1 minute"), ada.add(title, "For all.", "company"))
       );
+      // As much as one answer holds, so anything more would push something out.
+      yield* sql`INSERT INTO brain.past (note_id, version, audience, title, body, written_by, did,
+          by_user, agent, at)
+        SELECT id, -i, 'company', title, body, created_by, 'changed', created_by, 'Claude', changed_at
+        FROM brain.notes, generate_series(1, ${Brain.CHANGES_MAX}) i WHERE id = ${guide.id}`;
       const before = [yield* ada.mine(), yield* ada.mine("guide"), yield* ada.mine(guide.id)];
       yield* ben.change(at(away), { title: "Handbook", edits: [{ new: "More." }] });
       assert.deepStrictEqual(
@@ -347,6 +352,7 @@ it.layer(database)("keeping company knowledge", (it) => {
         before
       );
       assert.deepStrictEqual([before[2]![0]?.title, before[2]![0]?.version], ["Guide", 2]);
+      assert.lengthOf(before[2]![0]!.changes, Brain.CHANGES_MAX);
 
       // Moved out of her sight, she hears of no edit there, however long ago, but of its removal.
       const lunch = yield* ada.add("Lunch", "At noon.", "company");

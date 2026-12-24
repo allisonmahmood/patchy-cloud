@@ -40,7 +40,7 @@ export const TEXT_MAX = 4_000;
 export const KEPT_DAYS = 30;
 const KEPT_MS = KEPT_DAYS * 24 * 60 * 60 * 1_000;
 /** The most changes of one note `mine` answers, the newest. */
-const CHANGES_MAX = 100;
+export const CHANGES_MAX = 100;
 const STATEMENT_SECONDS = 2;
 
 const count = (value: number) => value.toLocaleString("en-US");
@@ -620,12 +620,13 @@ export const make = Effect.gen(function* () {
       FROM brain.notes n CROSS JOIN LATERAL (
         SELECT * FROM (
           SELECT p.*, ${seen("p", person)} AS seen, ${heard(person)} AS heard,
-            lag(${heard(person)}) OVER (ORDER BY p.version) AS follows
+            lag(${heard(person)}) OVER (ORDER BY p.version) AS follows,
+            count(*) FILTER (WHERE ${heard(person)}) OVER (ORDER BY p.version DESC) AS newer
           FROM brain.past p WHERE p.note_id = n.id AND p.at > to_timestamp(${since})
         ) p
-        -- What they hear of, the version each change made, and the words they may see.
-        WHERE p.heard OR p.follows OR p.seen
-        ORDER BY p.version DESC LIMIT ${CHANGES_MAX}
+        -- The newest they hear of, the version each made, and, to name it by, what they wrote.
+        WHERE p.newer <= ${CHANGES_MAX}
+          AND (p.heard OR p.follows OR (p.seen AND n.created_by = ${person.userId}))
       ) p JOIN users b ON b.id = p.by_user
       WHERE n.id = ANY(${ids}::text[])
       ORDER BY p.note_id, p.version`
