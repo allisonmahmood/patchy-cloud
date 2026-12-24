@@ -327,11 +327,26 @@ it.layer(database)("keeping company knowledge", (it) => {
           removed: false,
           did: [
             ["brought back", "ada", undefined, undefined],
-            ["removed", "cat", undefined, undefined],
-            ["changed", "ben", "Ours for now.", undefined]
+            ["removed", "cat", undefined, undefined]
           ]
         }
       ]);
+
+      // Nor does what is done there show in any way, wherever it was moved and whoever moved it.
+      const guide = yield* ada.add("Guide", "Start here.", "company");
+      const away = yield* ben.change(at(guide), { audience: "team:Blue" });
+      yield* Effect.forEach(
+        Array.from({ length: Brain.MINE_MAX }, (_, index) => `Public ${index}`),
+        (title) =>
+          Effect.andThen(TestClock.adjust("1 minute"), ada.add(title, "For all.", "company"))
+      );
+      const before = [yield* ada.mine(), yield* ada.mine("guide"), yield* ada.mine(guide.id)];
+      yield* ben.change(at(away), { title: "Handbook", edits: [{ new: "More." }] });
+      assert.deepStrictEqual(
+        [yield* ada.mine(), yield* ada.mine("guide"), yield* ada.mine(guide.id)],
+        before
+      );
+      assert.deepStrictEqual([before[2]![0]?.title, before[2]![0]?.version], ["Guide", 2]);
 
       // Moved out of her sight, she hears of no edit there, however long ago, but of its removal.
       const lunch = yield* ada.add("Lunch", "At noon.", "company");

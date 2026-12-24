@@ -276,7 +276,8 @@ export class Brain extends Context.Service<
      * by latest first; `query` keeps those holding any of its words, or the note with that id.
      * Words show only as far as the person could see them: in a version they can read now, or
      * one they made. Of a note its creator can't read any more they hear only that it was removed,
-     * brought back or moved with its team, which they can still act on.
+     * brought back or moved with its team, which they can still act on, and nothing else done to it
+     * changes their answer.
      */
     readonly mine: (input: {
       readonly person: Person;
@@ -390,41 +391,38 @@ const noteOf = (row: typeof NoteRow.Type): Note => ({
 const sameAudience = (a: Audience, b: Audience) =>
   a.kind === b.kind && (a.kind !== "team" || b.kind !== "team" || a.id === b.id);
 
-/** `seen`: whether the person may see the words of that version. */
+/**
+ * `seen`: whether the person may see the words of that version. `known`: whether they may know the
+ * note as it is now. `heard`: whether what was done to that version is theirs to hear of.
+ */
 const TouchedRow = Schema.Struct({
   ...NoteRow.fields,
   seen: Schema.Boolean,
-  created: Schema.Boolean,
+  known: Schema.Boolean,
   removed: Schema.Boolean
 });
 const PastRow = Schema.Struct({
   noteId: Schema.String,
   ...State,
   seen: Schema.Boolean,
+  heard: Schema.Boolean,
   did: Schema.Literals(["changed", "removed", "brought back", "moved"]),
-  byId: Schema.String,
   by: Schema.String,
   agent: Schema.NullOr(Schema.String),
   at: Schema.Date
 });
 
 /**
- * A note's changes as one person may see them: their own, and on a note they created everyone's.
- * Once its creator can't read it, they hear only that it was removed, brought back or moved with
- * its team, which is what they can still do something about, and the note shows as the last of
- * those left it. None when nothing of it is theirs to see.
+ * A note's changes as one person may see them. When the note as it is now isn't theirs to know, it
+ * shows as the last change they hear of left it. None when there is none.
  */
 const touchedOf = (
-  person: Person,
   row: typeof TouchedRow.Type,
   past: ReadonlyArray<typeof PastRow.Type>
 ): Touched | undefined => {
   const states = [...past, row];
   const heard = past.flatMap((before, index) => {
-    const theirs = row.created
-      ? before.seen || before.did !== "changed"
-      : before.byId === person.userId;
-    if (!theirs) return [];
+    if (!before.heard) return [];
     const after = states[index + 1]!;
     const words = Words.difference(before.body, after.body);
     const differ = before.body !== after.body;
@@ -444,11 +442,11 @@ const touchedOf = (
     return [{ change, after }];
   });
   const last = heard.at(-1);
-  if (last === undefined && !row.seen) return undefined;
+  if (last === undefined && !row.known) return undefined;
   const now = noteOf(row);
   return {
     id: row.id,
-    ...(row.seen || last === undefined
+    ...(row.known || last === undefined
       ? { version: now.version, audience: now.audience, changed: now.changed }
       : {
           version: last.after.version,
@@ -578,14 +576,19 @@ export const make = Effect.gen(function* () {
     row === "n"
       ? sql`(n.changed_by = ${person.userId} OR (${admits("n", person)}))`
       : sql`(p.written_by = ${person.userId} OR (${admits("p", person)}))`;
+  // They hear of what they did themselves, and on a note they created of what others did: that it
+  // was removed, brought back or moved with its team always, which they can still act on, and of
+  // other changes to what they can read now.
+  const heard = (person: Person) => sql`(p.by_user = ${person.userId}
+    OR (n.created_by = ${person.userId} AND (p.did <> 'changed' OR (${admits("p", person)}))))`;
   const Since = { ...PersonRequest, since: Schema.Number };
   const touched = SqlSchema.findAll({
     Request: Schema.Struct({ ...Since, query: Schema.String, id: Schema.NullOr(Schema.String) }),
     Result: TouchedRow,
     execute: ({ query, id, since, ...person }) => sql`
       WITH q AS MATERIALIZED (${wordsOf(query)}), latest AS (
-        SELECT n.id, greatest(n.changed_at,
-          (SELECT max(p.at) FROM brain.past p WHERE p.note_id = n.id)) AS at
+        SELECT n.id, greatest(CASE WHEN ${admits("n", person)} THEN n.changed_at END,
+          (SELECT max(p.at) FROM brain.past p WHERE p.note_id = n.id AND ${heard(person)})) AS at
         FROM brain.notes n
         WHERE ${theirs(person)} AND (${id}::text IS NULL OR n.id = ${id})
           AND (n.removed_at IS NULL OR n.removed_at > to_timestamp(${since}))
@@ -596,7 +599,8 @@ export const make = Effect.gen(function* () {
               WHERE p.note_id = n.id AND p.by_user = ${person.userId} AND p.did <> 'moved'
                 AND p.at > to_timestamp(${since}))))
       )
-      SELECT ${noteColumns}, ${seen("n", person)} AS seen, n.created_by = ${person.userId} AS created,
+      SELECT ${noteColumns}, ${seen("n", person)} AS seen,
+        (n.removed_at IS NOT NULL OR (${admits("n", person)})) AS known,
         n.removed_at IS NOT NULL AS removed
       FROM latest JOIN brain.notes n USING (id) ${noteJoins} CROSS JOIN q
       WHERE latest.at > to_timestamp(${since})
@@ -612,11 +616,16 @@ export const make = Effect.gen(function* () {
     Result: PastRow,
     execute: ({ ids, since, ...person }) => sql`
       SELECT p.note_id AS "noteId", p.version, p.title, p.body, p.audience, p.team_id AS "teamId",
-        p.team_name AS "teamName", ${seen("p", person)} AS seen, p.did, b.id AS "byId",
-        b.name AS by, p.agent, p.at
+        p.team_name AS "teamName", p.seen, p.heard, p.did, b.name AS by, p.agent, p.at
       FROM brain.notes n CROSS JOIN LATERAL (
-        SELECT * FROM brain.past WHERE note_id = n.id AND at > to_timestamp(${since})
-        ORDER BY version DESC LIMIT ${CHANGES_MAX}
+        SELECT * FROM (
+          SELECT p.*, ${seen("p", person)} AS seen, ${heard(person)} AS heard,
+            lag(${heard(person)}) OVER (ORDER BY p.version) AS follows
+          FROM brain.past p WHERE p.note_id = n.id AND p.at > to_timestamp(${since})
+        ) p
+        -- What they hear of, the version each change made, and the words they may see.
+        WHERE p.heard OR p.follows OR p.seen
+        ORDER BY p.version DESC LIMIT ${CHANGES_MAX}
       ) p JOIN users b ON b.id = p.by_user
       WHERE n.id = ANY(${ids}::text[])
       ORDER BY p.note_id, p.version`
@@ -971,19 +980,13 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const rows = yield* touched({ ...person, query: id === null ? words : "", id, since });
         const past = yield* pastOf({ ...person, ids: rows.map((row) => row.id), since });
-        // By the latest they hear of, or the order would tell of what they don't.
-        const latest = ({ changes: [last], changed }: Touched) =>
-          Math.max(changed.at.getTime(), last?.at.getTime() ?? 0);
-        return rows
-          .flatMap(
-            (row) =>
-              touchedOf(
-                person,
-                row,
-                past.filter((each) => each.noteId === row.id)
-              ) ?? []
-          )
-          .sort((a, b) => latest(b) - latest(a));
+        return rows.flatMap(
+          (row) =>
+            touchedOf(
+              row,
+              past.filter((each) => each.noteId === row.id)
+            ) ?? []
+        );
       }).pipe(Effect.catchTags(dieOnSchemaError))
     );
   });
