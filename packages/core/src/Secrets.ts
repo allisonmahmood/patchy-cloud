@@ -1,7 +1,7 @@
 /**
  * The secret check: a short list of credential shapes, matched by prefix and form, never by
- * entropy, which would flag Patchy's own ids and commit SHAs. Emails pass. A hit refuses the
- * whole submission; the refusal names each field and the kind of credential, never the value.
+ * entropy, which would flag Patchy's own ids and commit SHAs. Emails pass. A caller refuses the
+ * whole text on a hit, naming each field and the kind of credential, never the value.
  */
 
 /** A credential shape: its stable kind, the words a refusal names it with, and its form. */
