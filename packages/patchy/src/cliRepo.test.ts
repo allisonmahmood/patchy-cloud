@@ -555,7 +555,7 @@ describe("patch-repo commands", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({
       ok: true,
       alias: "mail",
-      declaration: { kind: "email", handle: "invoices" },
+      declaration: { kind: "imap", handle: "invoices" },
       generated: expect.arrayContaining([
         "patchy/_generated/uses/mail.ts",
         "patchy/_generated/context/mail.md"

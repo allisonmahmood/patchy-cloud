@@ -1234,7 +1234,7 @@ const act = Effect.fn("ConnectionPage.act")(function* (
     } else {
       yield* store[kind](input);
     }
-    const done = `?result=${kind}${kind === "delete" && integration !== undefined ? `&integration=${integration}` : ""}`;
+    const done = `?result=${kind}${kind === "delete" && integration !== undefined ? `&integration=${integrationCalled(integration)}` : ""}`;
     // A change made in Settings lands back on Settings; Test, Refresh and Resume on Overview.
     const settled =
       kind === "delete"

@@ -949,7 +949,8 @@ export const refresh = Effect.fn("Project.refresh")(function* (
       {
         ok: true,
         alias: change.alias,
-        declaration: calledInConfig(change.declaration),
+        // JSON keeps the stored name, whichever name the pinned release wrote in the config.
+        declaration: change.declaration,
         generated: changed.generated,
         skills: changed.skills,
         addedCapabilities,

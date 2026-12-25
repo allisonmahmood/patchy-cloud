@@ -465,9 +465,11 @@ publish the instance accepted are reported even when a later local write fails.
 These checks are advisory: a failed look or identity read becomes a warning or a
 nameless notice, never a failure.
 
-`patchy add postgres`, `patchy add posthog`, `patchy add pidgeon`, `patchy add attio`, `patchy add imap`, `patchy add github`, `patchy add notion` or `patchy add models` chooses that integration's sole
+`patchy add postgres`, `patchy add posthog`, `patchy add pidgeon`, `patchy add attio`, `patchy add email`, `patchy add github`, `patchy add notion` or `patchy add models` chooses that integration's sole
 connected connection; with several it lists copy-ready choices from
 `list connections` and stops, and with none it names `/settings/integrations`.
+`--json` names a mailbox by its stored name, `imap`, in `integration` and
+`declaration.kind`, whether `email` or `imap` was typed and whichever a config says.
 `patchy add models/<handle> [--as <alias>]` declares a model role the instance
 lists while its Models switch is on, `{ kind: "models", handle }`, and generates
 the client its kind gives, `decide` or `generate`, and the `patchy-models` skill, with no fixture; its
