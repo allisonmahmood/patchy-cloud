@@ -6,8 +6,7 @@ import * as Compose from "./Compose.js";
 /** What a stranger's message can and can't do to the reply Patchy writes. */
 
 const original = {
-  from: [{ name: "Ada", address: "ada@supplier.example" }],
-  replyTo: [],
+  asked: ["ada@supplier.example"],
   subject: "Invoice",
   messageId: "<1@supplier.example>",
   references: []
@@ -15,26 +14,27 @@ const original = {
 const isEmail = (value: string) => /^[\w.]+@[\w.]+$/.test(value);
 const answer = (over: Partial<Parameters<typeof Compose.answering>[0]>) =>
   Compose.answering({ ...original, ...over }, "invoices@example.test", isEmail);
-const to = (address: string) => ({ name: null, address });
 
-it("answers Reply-To before From, and only one address either names", () => {
+it("answers the one address a message asks for answers at, exactly as it came", () => {
   const recipient = (over: Parameters<typeof answer>[0]) => Result.getOrThrow(answer(over)).to;
   assert.strictEqual(recipient({}), "ada@supplier.example");
   assert.strictEqual(
-    recipient({ replyTo: [to("billing@supplier.example"), to("Billing@supplier.example")] }),
+    recipient({ asked: ["billing@supplier.example", "Billing@supplier.example"] }),
     "billing@supplier.example"
   );
   const why = (over: Parameters<typeof answer>[0]) => {
     const refused = answer(over);
     return Result.isFailure(refused) ? refused.failure.why : undefined;
   };
-  assert.strictEqual(why({ from: [] }), "no_sender");
-  assert.strictEqual(why({ replyTo: [to("Invoices@example.test")] }), "own_message");
+  assert.strictEqual(why({ asked: [] }), "no_sender");
+  assert.strictEqual(why({ asked: ["Invoices@example.test"] }), "own_message");
   assert.strictEqual(
-    why({ replyTo: [to("a@supplier.example"), to("everyone@elsewhere.example")] }),
+    why({ asked: ["a@supplier.example", "everyone@elsewhere.example"] }),
     "several_senders"
   );
-  assert.strictEqual(why({ from: [to("ada@supplier.example>\r\nBcc: x")] }), "unusable_address");
+  assert.strictEqual(why({ asked: ["ada@supplier.example>\r\nBcc: x"] }), "unusable_address");
+  // Cleaned for display it would read as another address.
+  assert.strictEqual(why({ asked: ["ada\u200b@supplier.example"] }), "unusable_address");
 });
 
 it("keeps a subject to one line and Re: to one", () => {

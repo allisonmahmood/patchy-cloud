@@ -9,7 +9,9 @@ import { FileStaging, RuntimeLog } from "@patchy/runtime";
 import { Binding } from "@patchy/runtime/core";
 import * as Testing from "@patchy/sql/testing";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -387,6 +389,35 @@ it.layer(fixture, { excludeTestServices: true })("IMAP sends", (it) => {
     })
   );
 
+  it.effect("gives back the key of a call cut off as it claimed it", () =>
+    Effect.gen(function* () {
+      const { smtp, store, connection, send } = yield* setup("cut-off");
+      const sql = yield* SqlClient.SqlClient;
+      const locked = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* sql
+        .withTransaction(
+          sql`SELECT 1 FROM imap_senders WHERE connection_id = ${connection.id} FOR UPDATE`.pipe(
+            Effect.andThen(Deferred.succeed(locked, undefined)),
+            Effect.andThen(Deferred.await(release))
+          )
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(locked);
+      const sending = yield* Effect.forkChild(send());
+      // Logged in to send, and waiting for the row an admin's change holds.
+      while (!smtp.commands.some((line) => line.startsWith("AUTH"))) yield* Effect.sleep(10);
+      yield* Effect.sleep(200);
+      yield* Fiber.interrupt(sending);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(holder);
+      assert.lengthOf(smtp.received, 0);
+      assert.isFalse((yield* send()).replayed);
+      assert.lengthOf(smtp.received, 1);
+      assert.isAtLeast(yield* store.mail.today(who.companyId, connection.id), 1);
+    })
+  );
+
   it.effect("stops with the mailbox's own login pause, though it has a login of its own", () =>
     Effect.gen(function* () {
       const { smtp, store, connection, send, refused } = yield* setup("mailbox-paused");
@@ -399,6 +430,18 @@ it.layer(fixture, { excludeTestServices: true })("IMAP sends", (it) => {
       });
       assert.propertyVal(yield* refused(send()), "code", "auth_failed");
       assert.lengthOf(smtp.commands, 0);
+      // Paused between a call's last look and its claim: the claim sees it too.
+      if (connection.integration !== "imap") return assert.fail();
+      const claim = yield* store.mail.claim({
+        companyId: who.companyId,
+        connectionId: connection.id,
+        key: "k",
+        digest: "d",
+        messageId: "<one@x>",
+        revision: connection.sending!.revision,
+        budget: 200
+      });
+      assert.propertyVal(claim, "_tag", "Changed");
     })
   );
 

@@ -1,5 +1,5 @@
 import { ImapEmail, type ImapSnapshot } from "@patchy/api";
-import { ago, checkbox, checkboxFields, escapeAttribute, type ProductMark } from "@patchy/core";
+import { ago, checkbox, checkboxFields, type ProductMark } from "@patchy/core";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as ConnectionStore from "../ConnectionStore.js";
@@ -315,7 +315,7 @@ const saveCopy = (submitted: Submitted) =>
   checkbox({
     name: "saveCopy",
     value: "1",
-    label: "Save a copy in Sent",
+    label: "Save a copy in Sent (Gmail saves its own)",
     checked: submitted.smtpHost === undefined || submitted.saveCopy === "1"
   });
 const sendingForm = (
@@ -407,24 +407,36 @@ const newPassword: Fields.Spec = {
   maxlength: 1024
 };
 
+/**
+ * Sending that logs in under the mailbox's own username, which Replace password asks about, naming
+ * where the new password would go. The answer names the very sending it was asked about, so one
+ * changed since the dialog was drawn never gets the password.
+ */
+const sharesLogin = (connection: ConnectionStore.Connection) => {
+  const sending = sendingOf(connection);
+  return connection.integration === "imap" && sending?.username === connection.display.username
+    ? sending
+    : undefined;
+};
+
 export const rotate = {
   title: (name: string) => `Replace the password for ${name}`,
   consequence: (connection: ConnectionStore.Connection) =>
     `Patchy logs in${connection.integration === "imap" ? ` to ${connection.display.host} as ${connection.display.username}` : ""} with the new password before saving it. If it works, Patchy logs in with it again.`,
-  fields: (submitted: Submitted, refusal?: View.Notice) => {
-    const through = submitted.sendsThrough;
+  fields: (
+    submitted: Submitted,
+    refusal: View.Notice | undefined,
+    connection: ConnectionStore.Connection
+  ) => {
     const field = Fields.render(newPassword, submitted, refusal, true);
-    return through === undefined
+    const sending = sharesLogin(connection);
+    return sending === undefined
       ? field
-      : `${field}<input type="hidden" name="sendsThrough" value="${escapeAttribute(through)}">${checkbox({ name: "sendWithIt", value: "1", label: `Send with it too, through ${through}`, checked: submitted.sendWithIt === "1" })}`;
+      : `${field}${checkbox({ name: "sendWithIt", value: sending.revision, label: `Send with it too, through ${sending.host}`, checked: submitted.sendWithIt !== undefined })}`;
   },
   shows: ["password"],
-  /** Asked only where sending logs in under the mailbox's own username, naming where it goes. */
   initial: (connection: ConnectionStore.Connection): Submitted =>
-    connection.integration === "imap" &&
-    connection.sending?.username === connection.display.username
-      ? { sendsThrough: connection.sending.host, sendWithIt: "1" }
-      : {}
+    sharesLogin(connection) === undefined ? {} : { sendWithIt: "1" }
 } as const;
 
 /**
@@ -463,7 +475,8 @@ export const access = {
       smtpUsername: sending.username,
       from: sending.address,
       fromName: sending.name ?? "",
-      ...(sending.saveCopy ? { saveCopy: "1" } : {})
+      // Gmail's is Gmail's doing: moved to another server, copies go on.
+      ...(sending.saveCopy || filesItsOwn(sending.host) ? { saveCopy: "1" } : {})
     };
   }
 } as const;
@@ -570,7 +583,7 @@ export const credentials = (
   if (current !== undefined)
     return Senders.submit({
       ...typed,
-      ...(form.sendWithIt === "1" ? { sendWithIt: true as const } : {})
+      ...(form.sendWithIt === undefined ? {} : { sendWithIt: form.sendWithIt })
     });
   if (form.send !== "1") return Senders.submit(typed);
   const sending = submittedSending(form, typed);

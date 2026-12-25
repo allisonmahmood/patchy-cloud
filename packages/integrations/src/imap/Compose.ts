@@ -1,4 +1,3 @@
-import type { ImapMessage } from "@patchy/api";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -62,13 +61,7 @@ export const distinct = (
 
 /** The original can't be answered safely; `why` finishes "This message can't be replied to". */
 export class CannotReply extends Schema.TaggedError<CannotReply>()("ImapCannotReply", {
-  why: Schema.Literals([
-    "no_sender",
-    "several_senders",
-    "own_message",
-    "unusable_address",
-    "unreadable"
-  ])
+  why: Schema.Literals(["no_sender", "several_senders", "own_message", "unusable_address"])
 }) {
   readonly code = "invalid_request" as const;
   readonly status = 400;
@@ -80,8 +73,7 @@ export class CannotReply extends Schema.TaggedError<CannotReply>()("ImapCannotRe
       no_sender: "it names no address to answer",
       own_message: "it asks for answers at this mailbox itself",
       several_senders: "it asks for answers at more than one address",
-      unusable_address: "the address it asks for answers at isn't one Patchy can send to",
-      unreadable: "Patchy can't read it"
+      unusable_address: "the address it asks for answers at isn't one Patchy can send to"
     }[this.why];
     return `This message can't be replied to: ${why}. Use send with the address you mean.`;
   }
@@ -91,19 +83,30 @@ const isMessageId = (value: string) => /^<[^<>\s\x00-\x1f\x7f-\uffff]{1,300}>$/.
 /** References kept on a reply: the thread's start and its latest, as mail apps trim them. */
 const MAX_REFERENCES = 20;
 
+/** What a reply takes from the message it answers. */
+export interface Original {
+  /**
+   * The addresses it asks for answers at, its Reply-To or else its From, exactly as the mail server
+   * gave them: cleaned as a summary's are, one could come out as somebody else's.
+   */
+  readonly asked: ReadonlyArray<string>;
+  readonly subject: string | null;
+  readonly messageId: string | null;
+  readonly references: ReadonlyArray<string>;
+}
+
 /**
- * Who a reply goes to and how it threads: Reply-To where the message has one, else From, which
- * must name exactly one address; `Re:` once; and the original's Message-ID after its references.
- * One that asks for answers at the mailbox itself, `own`, is refused: a stranger can write that
- * too, so it never says who the message went to should get one.
+ * Who a reply goes to and how it threads: the one address the original asks for answers at; `Re:`
+ * once; and the original's Message-ID after its references. One that asks for them at the mailbox
+ * itself, `own`, is refused: a stranger can write that too, so it never says who the message went
+ * to should get one.
  */
 export const answering = (
-  original: Pick<ImapMessage, "from" | "replyTo" | "subject" | "messageId" | "references">,
+  original: Original,
   own: string,
   isEmail: (value: string) => boolean
 ): Result.Result<Pick<Email, "subject" | "thread"> & { readonly to: string }, CannotReply> => {
-  const asked = original.replyTo.length > 0 ? original.replyTo : original.from;
-  const addresses = distinct(asked.map(({ address }) => address));
+  const addresses = distinct(original.asked);
   const to = addresses[0];
   if (to === undefined) return Result.fail(new CannotReply({ why: "no_sender" }));
   if (addresses.length > 1) return Result.fail(new CannotReply({ why: "several_senders" }));

@@ -94,7 +94,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           '<option value="465" selected>465 (TLS)</option><option value="587">587 (STARTTLS)</option>',
           'name="smtpUsername" value="" placeholder="Same as above"',
           'id="connection-from" name="from"',
-          'name="saveCopy" value="1" checked>Save a copy in Sent',
+          'name="saveCopy" value="1" checked>Save a copy in Sent (Gmail saves its own)',
           '<span class="flow-number">3</span>Name it',
           '<label class="field-prefix" for="connection-handle">imap/</label>',
           'id="connection-description"',
@@ -286,19 +286,14 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
         // Replace password says where else the new one would go, and asks.
         const path = connected.headers.get("location")!.split("?")[0]!;
         const replace = yield* read(`${path}/rotate`, owner.user);
-        assert.include(
-          replace.html,
-          `name="sendWithIt" value="1" checked>Send with it too, through ${smtpHost}`
-        );
-        const refused = yield* send(
-          `${path}/rotate`,
-          post(owner.user, { password: "", sendsThrough: smtpHost })
-        );
+        const asked = /name="sendWithIt" value="snd_[a-z0-9]+"/;
+        assert.match(replace.html, asked);
+        assert.include(replace.html, ` checked>Send with it too, through ${smtpHost}`);
+        const refused = yield* send(`${path}/rotate`, post(owner.user, { password: "" }));
         // A refusal keeps the answer: here, not to.
-        assert.include(
-          yield* Effect.promise(() => refused.text()),
-          `name="sendWithIt" value="1">Send with it too, through ${smtpHost}`
-        );
+        const again = yield* Effect.promise(() => refused.text());
+        assert.match(again, asked);
+        assert.notInclude(again, " checked>Send with it too");
         // Unticked, whatever was typed under it is left alone: the mailbox only reads.
         const reads = yield* follow(
           yield* send(connectPath, post(owner.user, fields("reads-only", unticked))),

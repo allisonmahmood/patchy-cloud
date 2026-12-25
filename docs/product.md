@@ -1813,7 +1813,7 @@ through it.
 ledger records each `idempotencyKey` once the SMTP login worked and before the
 server hears the email. The same key answers what became of it; an email the
 server refused frees its key; and one whose answer never came is unconfirmed for
-good and never sent again. A mailbox sends at most `imap.sends.daily` (200)
+good and never sent again. A connection sends at most `imap.sends.daily` (200)
 emails per UTC day across every patch, refused ones included.
 
 **A copy in Sent.** After an email went, Patchy files a copy in the folder the

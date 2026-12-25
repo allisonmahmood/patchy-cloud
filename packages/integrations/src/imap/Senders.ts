@@ -62,13 +62,13 @@ export type Input = typeof Input.Type;
 /**
  * What the mailbox's forms submit as one secret: the mailbox's login, with sending beside it when
  * connecting turns it on, or `sendWithIt` when Replace password was told the SMTP login takes the
- * new password too; or sending alone, null to turn it off, from Change sending.
+ * new password too, by the revision of the sending it asked about; or sending alone, null to turn it off, from Change sending.
  */
 const Submission = Schema.Union([
   Schema.Struct({
     ...Credentials.fields,
     sending: Schema.optionalKey(Input),
-    sendWithIt: Schema.optionalKey(Schema.Literal(true))
+    sendWithIt: Schema.optionalKey(Schema.String)
   }),
   Schema.Struct({ sending: Schema.NullOr(Input) })
 ]);
@@ -133,7 +133,11 @@ export const remove = Effect.fn("ImapSenders.remove")(function* (connectionId: s
   yield* sql`DELETE FROM imap_senders WHERE connection_id = ${connectionId}`;
 });
 
-/** The sealed login and the revision it is of, or none while sending is off. */
+/**
+ * The sealed login and the revision it is of, or none while sending is off. Asked under the
+ * connection's lock, it's the login as it stands: a query that waited for that lock still answers
+ * other tables' rows as they were when it began.
+ */
 export const sealed = Effect.fn("ImapSenders.sealed")(function* (connectionId: string) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<Sealed & { readonly revision: string }>`SELECT credentials,
@@ -265,7 +269,7 @@ export const claim = Effect.fn("ImapSenders.claim")(function* (
     Effect.gen(function* (): Effect.fn.Return<Claim, SqlError, SqlClient.SqlClient> {
       const connected = yield* sql`SELECT 1 FROM connections
         WHERE id = ${input.connectionId} AND company_id = ${input.companyId}
-          AND status = 'connected' FOR SHARE`;
+          AND status = 'connected' AND display->'paused' IS NULL FOR SHARE`;
       const senders = yield* sql`SELECT 1 FROM imap_senders
         WHERE connection_id = ${input.connectionId} AND revision = ${input.revision}
           AND paused IS NULL FOR UPDATE`;

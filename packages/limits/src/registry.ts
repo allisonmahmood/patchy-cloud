@@ -690,7 +690,7 @@ export const registry = {
     unit: "emails",
     scope: "company",
     measure:
-      "Emails one mailbox sends per UTC day, each counted once as Patchy hands it to the mail server, refused ones included; replays count nothing",
+      "Emails one IMAP connection sends per UTC day, each counted once as Patchy hands it to the mail server, refused ones included; replays count nothing",
     refusal: "source_rate_limited",
     overridable: false
   },

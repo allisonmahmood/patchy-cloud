@@ -148,7 +148,8 @@ it.layer(Layer.effect(Certs, ImapTest.certificates([host])), { excludeTestServic
           [{ recipient: () => "550 5.1.1 Unknown user" }, true],
           [{ data: "451 4.3.0 Try later" }, false],
           [{ accepted: "554 5.7.1 Looks like spam" }, true],
-          [{ accepted: "452 4.2.2 Over quota" }, false]
+          [{ accepted: "452 4.2.2 Over quota" }, false],
+          [{ accepted: "550-5.7.1 Not\r\n550 5.7.1 today" }, true]
         ];
         // One command at a time, and the whole envelope at once, as most servers take it.
         const steps = replies.flatMap(([script, permanent]) => [
@@ -185,6 +186,9 @@ it.layer(Layer.effect(Certs, ImapTest.certificates([host])), { excludeTestServic
         for (const script of [
           { accepted: "354 Go on" },
           { accepted: "OK, thanks" },
+          { accepted: "550oops" },
+          { accepted: "550-No\r\n250 Yes" },
+          { accepted: "2 Sure" },
           {
             pipelining: true,
             accepted: "drop",

@@ -193,6 +193,21 @@ const line = (reply: string | undefined) =>
     .trim()
     .slice(0, 200) || "no reason given";
 
+/**
+ * What a whole reply plainly says, or nothing: every line of it one code, `250-` before the last
+ * and `250 ` on it. Nodemailer reads only the first digits, so `550oops`, or a no whose last line is
+ * a yes, comes out of it as an answer.
+ */
+const verdict = (reply: string | undefined): "yes" | "no" | undefined => {
+  const lines = (reply ?? "").split(/\r?\n/);
+  const code = lines[0]!.slice(0, 3);
+  const plain = lines.every(
+    (each, index) =>
+      each.startsWith(code) && (index === lines.length - 1 ? /^\d{3}( |$)/ : /^\d{3}-/).test(each)
+  );
+  return !plain ? undefined : code.startsWith("2") ? "yes" : /^[45]/.test(code) ? "no" : undefined;
+};
+
 /** Codes at AUTH that say the login is wrong or not allowed; others say the server can't take one. */
 const loginRefusals: ReadonlySet<number> = new Set([530, 534, 535, 538]);
 
@@ -353,6 +368,8 @@ export const make = Effect.gen(function* () {
             stream,
             (error, info) => {
               clearTimeout(timer);
+              if (!error && verdict(info.response) !== "yes")
+                return resume(Effect.fail(new Unconfirmed({ host })));
               if (!error) {
                 // Read with the host typed: nodemailer only knows the address it dialled.
                 const messageId = parseServerMessageId(info.response, host);
@@ -364,10 +381,9 @@ export const make = Effect.gen(function* () {
                 );
               }
               const { code, command, response, responseCode } = failureOf(error);
-              // Once it started, only the server's plain no to the whole message says it didn't go:
-              // nodemailer names any other answer the same way, and it says nothing.
-              const no = responseCode !== undefined && responseCode >= 400 && responseCode < 600;
-              if (started && !(no && code === "EMESSAGE" && command === "DATA"))
+              // Once it started, only the server's plain no to the whole message says it didn't go.
+              const no = code === "EMESSAGE" && command === "DATA" && verdict(response) === "no";
+              if (started && !no)
                 return resume(Effect.fail(new Unconfirmed({ host, cause: Redacted.make(error) })));
               resume(
                 Effect.fail(

@@ -222,7 +222,7 @@ it.layer(fixture, { excludeTestServices: true })("Sending from a mailbox", (it) 
       const both = yield* change(id, {
         ...login,
         password: "a-newer-password",
-        sendWithIt: true
+        sendWithIt: before!.revision
       });
       assert.deepInclude(yield* stored(both), { host: smtpHost, password: "a-newer-password" });
       assert.isNull(both.sending?.paused);
@@ -231,11 +231,23 @@ it.layer(fixture, { excludeTestServices: true })("Sending from a mailbox", (it) 
       const halted = yield* change(id, {
         ...login,
         password: "the-newest-password",
-        sendWithIt: true
+        sendWithIt: both.sending!.revision
       });
       assert.strictEqual(halted.credentialRevision, both.credentialRevision + 1);
       assert.include(halted.sending?.paused?.reply, "Bad credentials");
-      assert.lengthOf(other.passwords, 0);
+      delete smtp.script.login;
+      // Moved to another server since the dialog named this one: the new password goes to neither,
+      // and the mailbox keeps the one it has.
+      yield* change(id, { sending: { ...sending, host: elsewhere, password: "relay" } });
+      const [here, there, read] = [smtp, other].map((server) => server.passwords.length);
+      const stale = yield* change(id, {
+        ...login,
+        password: "typed-into-a-stale-dialog",
+        sendWithIt: halted.sending!.revision
+      }).pipe(Effect.flip);
+      assert.instanceOf(stale, ConnectionStore.ConnectionChanged);
+      assert.isUndefined(read);
+      assert.deepStrictEqual([smtp.passwords.length, other.passwords.length], [here, there]);
     })
   );
 
@@ -257,6 +269,35 @@ it.layer(fixture, { excludeTestServices: true })("Sending from a mailbox", (it) 
       const now = imap(yield* store.get(who.companyId, id));
       assert.strictEqual((yield* stored(now)).password, "the-other-admins");
       assert.isTrue(now.sending?.saveCopy);
+    })
+  );
+
+  it.effect("keeps the first of two changes saved at the same moment", () =>
+    Effect.gen(function* () {
+      const { connect, change, store, stored, smtp } = yield* setup;
+      const { id } = yield* connect("same-moment", { ...login, sending });
+      // Both have tried their logins before either saves: neither changes what builders are told,
+      // so only the sender's own revision tells the second it lost.
+      let waiting = 0;
+      let release = () => {};
+      const both = new Promise<void>((resolve) => (release = resolve));
+      smtp.script.onLogin = () => {
+        if (++waiting === 2) release();
+        return both;
+      };
+      const results = yield* Effect.all(
+        ["first-password", "second-password"].map((password) =>
+          Effect.result(change(id, { sending: { ...sending, password } }))
+        ),
+        { concurrency: "unbounded" }
+      );
+      const won = results.findIndex((result) => result._tag === "Success");
+      assert.lengthOf(
+        results.filter((result) => result._tag === "Success"),
+        1
+      );
+      const now = imap(yield* store.get(who.companyId, id));
+      assert.strictEqual((yield* stored(now)).password, ["first-password", "second-password"][won]);
     })
   );
 

@@ -60,7 +60,11 @@ interface CredentialsPage {
   /** The submit button's label, where testing first isn't what it does. */
   readonly submit?: string;
   /** The fields; a refused submit keeps what the integration echoes, never secrets. */
-  readonly fields: (submitted: Submitted, refusal?: View.Notice) => string;
+  readonly fields: (
+    submitted: Submitted,
+    refusal: View.Notice | undefined,
+    connection: ConnectionStore.Connection
+  ) => string;
   /** The fields it shows, where a refusal can sit; one about any other reads above its actions. */
   readonly shows: ReadonlyArray<View.Field>;
   /** What the form starts with, such as a Change access dialog's current access. */
@@ -850,7 +854,8 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
                   : credentials.consequence(connection),
               fields: credentials.fields(
                 form.submitted ?? credentials.initial?.(connection) ?? {},
-                notice
+                notice,
+                connection
               ),
               ...(credentials.submit === undefined ? {} : { submit: credentials.submit }),
               ...(credentials.outside === undefined ? {} : { outside: credentials.outside })

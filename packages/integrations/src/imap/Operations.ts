@@ -54,7 +54,7 @@ import * as Results from "./read/Results.js";
 import { readStructure } from "./read/Structure.js";
 import * as Summary from "./read/Summary.js";
 import * as Attachments from "./Attachments.js";
-import { CannotReply } from "./Compose.js";
+import type { Original } from "./Compose.js";
 import * as Sends from "./Sends.js";
 import * as Smtp from "./Smtp.js";
 import * as Sessions from "./Sessions.js";
@@ -795,19 +795,28 @@ export const callDefinition: Call.Integration<
 
 // ---------- sending ----------
 
-const decodeMessages = Schema.decodeUnknownEffect(imapReads.getMessages.output);
-/** The message a reply answers, as `getMessages` reads it. */
-const originalOn = (session: Sessions.Session, connectionId: string, ref: StageInput["ref"]) =>
+/** What a reply takes from the message it answers, read from its envelope as it is now. */
+const originalOn = (session: Sessions.Session, ref: StageInput["ref"]) =>
   Effect.gen(function* () {
-    const read = yield* runners.getMessages(session, connectionId, { refs: [ref] });
-    const { messages } = yield* decodeMessages(read).pipe(
-      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    const mailbox = yield* examine(session, ref.folder);
+    if (mailbox.uidValidity !== ref.uidValidity)
+      return yield* new MailboxReset({ folder: ref.folder });
+    const found = yield* command(session, (client) =>
+      client.fetchOne(
+        String(ref.uid),
+        { uid: true, envelope: true, headers: ["references"] },
+        { uid: true }
+      )
     );
-    const message = messages[0];
-    if (message === undefined || ("error" in message && message.error === "not_found"))
+    if (found === false || found.envelope === undefined)
       return yield* new Attachments.MessageNotFound({});
-    if ("error" in message) return yield* new CannotReply({ why: "unreadable" });
-    return message;
+    const { replyTo = [], from = [], subject, messageId } = found.envelope;
+    return {
+      asked: (replyTo.length > 0 ? replyTo : from).map(({ address }) => address ?? ""),
+      subject: subject ?? null,
+      messageId: Summary.messageId(messageId),
+      references: Summary.references(found.headers)
+    } satisfies Original;
   });
 
 /**
@@ -867,7 +876,7 @@ const sendDefinition: Call.Integration<
         session: {
           again: Effect.asVoid(again),
           original: (ref) =>
-            hold(first, deadline, again, ({ session }) => originalOn(session, first.id, ref)),
+            hold(first, deadline, again, ({ session }) => originalOn(session, ref)),
           file: (message) => hold(first, deadline, again, ({ session }) => fileOn(session, message))
         }
       })

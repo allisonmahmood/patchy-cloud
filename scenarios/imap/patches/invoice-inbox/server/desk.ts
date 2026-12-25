@@ -78,7 +78,12 @@ export const search = action({
   result: t.object({
     matches: t.array(summary),
     first: t.nullable(
-      t.object({ subject: t.nullable(t.text()), text: t.text(), parts: t.array(t.text()) })
+      t.object({
+        subject: t.nullable(t.text()),
+        answersGoTo: t.array(t.text()),
+        text: t.text(),
+        parts: t.array(t.text())
+      })
     )
   }),
   handler: async (ctx, { text }) => {
@@ -93,6 +98,9 @@ export const search = action({
           ? null
           : {
               subject: first.subject,
+              answersGoTo: (first.replyTo.length > 0 ? first.replyTo : first.from).map(
+                (each) => each.address
+              ),
               text: first.text,
               parts: first.parts.map((part) => part.filename ?? part.contentType)
             }
@@ -103,8 +111,9 @@ export const search = action({
 /** Answers one message as the mailbox, once per key: whoever writes the reply makes its key. */
 export const reply = action({
   description:
-    "Emails a plain-text reply to whoever sent one INBOX message, from the invoices address, in its " +
-    "thread. A real person gets it, so only send a reply the person you act for asked for. Give each " +
+    "Emails a plain-text reply to one INBOX message, from the invoices address, in its thread. It goes " +
+    "to the message's Reply-To, or else its sender: searchInbox's first match names it in answersGoTo. " +
+    "A real person gets it, so only send a reply the person you act for asked for. Give each " +
     "reply a new key; to ask again after an error, use the same key, which never sends twice.",
   args: {
     ref: ref.describe("The message's ref, as readInbox or searchInbox answered it."),

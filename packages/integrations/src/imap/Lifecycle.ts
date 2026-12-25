@@ -288,8 +288,10 @@ export const make = Effect.gen(function* () {
    */
   const lockSending = Effect.fnUntraced(function* (input: Identity, current: StoredImap) {
     const locked = yield* lock(input, current);
-    if (locked.integration !== "imap" || locked.sending?.revision !== current.sending?.revision)
-      return yield* new ConnectionChanged({});
+    const now = yield* Senders.sealed(input.id).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql)
+    );
+    if (now?.revision !== current.sending?.revision) return yield* new ConnectionChanged({});
     return locked;
   });
 
@@ -376,6 +378,10 @@ export const make = Effect.gen(function* () {
     const login = { host, port, security, username, password };
     if (target(login) !== target(current.display))
       return yield* new ConnectionRetargetUnavailable({});
+    // Changed since the form named its server: the new password goes nowhere.
+    const told = submitted.sendWithIt === undefined ? undefined : current.sending;
+    if (told === null || (told !== undefined && told.revision !== submitted.sendWithIt))
+      return yield* new ConnectionChanged({});
     yield* audited(
       { ...input, integration: "imap" },
       "imap.replace",
@@ -383,9 +389,9 @@ export const make = Effect.gen(function* () {
     );
     const encrypted = yield* keys.encrypt(current, ImapSource.credentials(login));
     const resend =
-      submitted.sendWithIt === true && current.sending !== null
-        ? yield* sendWith({ ...input, integration: "imap" }, current.sending, password)
-        : undefined;
+      told === undefined
+        ? undefined
+        : yield* sendWith({ ...input, integration: "imap" }, told, password);
     const now = yield* Clock.currentTimeMillis;
     return yield* sql.withTransaction(
       Effect.gen(function* () {

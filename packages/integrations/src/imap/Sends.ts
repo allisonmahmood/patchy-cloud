@@ -7,7 +7,6 @@
  */
 import {
   ImapEmail,
-  type ImapMessage,
   type ImapMessageRef,
   type ImapSend,
   type ImapSent,
@@ -21,6 +20,7 @@ import { Binding, Runtime, WriteDispatch } from "@patchy/runtime/core";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -96,7 +96,7 @@ export class SendingChanged extends Schema.TaggedError<SendingChanged>()("ImapSe
   }
 }
 
-/** The mailbox's emails for the day are used up. */
+/** The connection's emails for the day are used up. */
 export class BudgetSpent extends Schema.TaggedError<BudgetSpent>()("ImapBudgetSpent", {
   budget: Schema.Int,
   retryAfterSeconds: Schema.Int
@@ -105,7 +105,7 @@ export class BudgetSpent extends Schema.TaggedError<BudgetSpent>()("ImapBudgetSp
   readonly status = 429;
   readonly details = { limit: "budget" } as const;
   override get message() {
-    return `This mailbox already sent its ${this.budget} emails for today, so nothing was sent. The count starts again at 00:00 UTC.`;
+    return `This connection already sent its ${this.budget} emails for today, so nothing was sent. The count starts again at 00:00 UTC.`;
   }
 }
 
@@ -136,6 +136,8 @@ export const Errors = Schema.Union([
 const MAX_RECIPIENTS = registry["imap.send.recipients"].default;
 /** Kept back from the call's deadline, so an answer is recorded and returned before it's cut off. */
 const RESERVE_MS = 1_000;
+/** The longest an answer waits for its record, within that reserve. */
+const RECORD_MS = 700;
 /** The longest a sent email's answer waits for its copy in the Sent folder. */
 const COPY_MS = 5_000;
 
@@ -151,7 +153,7 @@ export interface Mailbox<R> {
   readonly again: Effect.Effect<void, Refusal>;
   readonly original: (
     ref: typeof ImapMessageRef.Type
-  ) => Effect.Effect<typeof ImapMessage.Type, Refusal, R>;
+  ) => Effect.Effect<Compose.Original, Refusal, R>;
   /** Files a copy in the Sent folder, tried once: whether it's there. */
   readonly file: (message: Uint8Array) => Effect.Effect<boolean, Refusal, R>;
 }
@@ -220,11 +222,18 @@ const repeated = (found: Senders.Earlier): Effect.Effect<typeof ImapSent.Type, S
 /** Seconds until the day's budget starts again, at 00:00 UTC. */
 const untilTomorrow = (now: number) => Math.ceil((86_400_000 - (now % 86_400_000)) / 1_000);
 
-/** A record that can't be saved after the server answered never changes what the answer was. */
+/**
+ * Records what became of an email. One that can't be saved never changes what the server answered,
+ * and one that takes too long goes on by itself, so a slow database never holds the answer past
+ * the call's deadline.
+ */
 const recorded = <E, R>(what: string, effect: Effect.Effect<void, E, R>) =>
   effect.pipe(
     Effect.retry({ times: 1 }),
-    Effect.catch((error) => Effect.logError(`An email ${what}, and recording it failed.`, error))
+    Effect.catch((error) => Effect.logError(`An email ${what}, and recording it failed.`, error)),
+    Effect.forkDetach,
+    Effect.flatMap((fiber) => Effect.timeoutOption(Fiber.await(fiber), RECORD_MS)),
+    Effect.asVoid
   );
 
 /** Marks the call's dispatch; a call with no binding has none to mark. */
@@ -261,12 +270,29 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
   prepare: Effect.Effect<Prepared, Refusal, R>
 ) {
   const { mail } = yield* ConnectionStore.ConnectionStore;
-  const smtp = yield* Smtp.Smtp;
   const sending = held.connection.sending;
   // `writable` admitted the call, so this is a connection changed since.
   if (sending === null) return yield* new SendingChanged({});
   const before = yield* asking(mail.look(key)).pipe(Effect.mapError(unavailable));
   if (before !== undefined) return yield* repeated(before);
+  // Another call may send this very email while this one is still getting ready: a refusal asks the
+  // ledger again before it says nothing was sent.
+  return yield* attemptOnce(held, sending, key, text, deadline, prepare).pipe(
+    Effect.tapError(() => asking(mail.look(key)).pipe(Effect.ignore))
+  );
+});
+
+/** Sends an email whose key the ledger holds nothing for, unless it does by the time it's ready. */
+const attemptOnce = Effect.fn("Imap.attemptOnce")(function* <R>(
+  held: Held<R>,
+  sending: Senders.Sending,
+  key: Senders.Key,
+  text: string,
+  deadline: number,
+  prepare: Effect.Effect<Prepared, Refusal, R>
+) {
+  const { mail } = yield* ConnectionStore.ConnectionStore;
+  const smtp = yield* Smtp.Smtp;
   if (sending.paused !== null) return yield* new SendingPaused({});
   const prepared = yield* prepare;
   const { randomUUID } = yield* Cryptography.Cryptography;
@@ -301,12 +327,16 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
         })
       );
       yield* held.session.again;
-      // Waiting for the claim can be cut off; from the claim to the recorded answer, nothing can.
+      // Waiting for the claim can be cut off; from the claim to the recorded answer, nothing can. A
+      // claim cut off as it was saved sent nothing, so its key is given back.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const claim = yield* restore(
             asking(mail.claim({ ...key, ...attempt, revision: sending.revision, budget }))
-          ).pipe(Effect.mapError(unavailable));
+          ).pipe(
+            Effect.onError(() => recorded("was never sent", mail.settle(attempt, "refused"))),
+            Effect.mapError(unavailable)
+          );
           switch (claim._tag) {
             case "Claimed":
               break;

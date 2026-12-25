@@ -24,6 +24,8 @@ export type Details<C extends ErrorCode> = C extends "mailbox_reset"
       ? {
           /** The part a stage named: past the staged-file bound, or a forwarded message. */
           readonly part?: string;
+          /** Why a message can't be replied to: use `send` with the address the person means. */
+          readonly reason?: "no_sender" | "several_senders" | "own_message" | "unusable_address";
         }
       : C extends "source_unavailable"
         ? {
@@ -49,7 +51,7 @@ export type Details<C extends ErrorCode> = C extends "mailbox_reset"
             }
           : C extends "source_rate_limited"
             ? {
-                /** The mailbox's emails for the day are used up. Absent when reading is limited. */
+                /** The connection's emails for the day are used up. Absent when reading is limited. */
                 readonly limit?: "budget";
               }
             : Readonly<Record<string, unknown>>;

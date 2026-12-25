@@ -55,7 +55,7 @@ Use the declared alias: \`ctx.connections.<alias>\` in an action; the page calls
 - A ref is \`{ connection, folder, uidValidity, uid }\`. A ref, cursor or checkpoint from before the folder's UIDVALIDITY changed fails \`mailbox_reset\`: scan the folder again from the start.
 ${
   sends
-    ? `- \`send({ to, cc?, subject, text, idempotencyKey })\` and \`reply({ ref, text, cc?, idempotencyKey })\`: plain text, up to ${bound("imap.send.text")} characters, to at most ${bound("imap.send.recipients")} addresses, ${bound("imap.sends.daily")} emails a day for the mailbox. Both answer \`{ messageId, refused, savedToSent, replayed }\`. One \`idempotencyKey\` is one email: make it when a person starts writing and keep it with the draft, so asking again never sends twice.
+    ? `- \`send({ to, cc?, subject, text, idempotencyKey })\` and \`reply({ ref, text, cc?, idempotencyKey })\`: plain text, up to ${bound("imap.send.text")} characters, to at most ${bound("imap.send.recipients")} addresses, ${bound("imap.sends.daily")} emails a day for the connection. Both answer \`{ messageId, refused, savedToSent, replayed }\`. One \`idempotencyKey\` is one email: make it when a person starts writing and keep it with the draft, so asking again never sends twice.
 `
     : ""
 }
