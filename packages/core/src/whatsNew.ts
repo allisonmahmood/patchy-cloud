@@ -60,6 +60,38 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 55,
+    date: "2026-12-25",
+    through: "0fd43d2e616d2254b1e6040e76394f7a442c63f4",
+    changes: [
+      {
+        kind: "New",
+        title: "Your company's agents can share what they know",
+        detail:
+          "With the Company Brain on, agents look things up in your company's notes and save what people tell them, so nobody has to explain it twice. An admin turns it on in Settings › Agent access.",
+        prs: [1832, 1834, 1836, 1837]
+      },
+      {
+        kind: "New",
+        title: "Notes for everyone, a team or just you",
+        detail:
+          "Each note in the Company Brain is for the whole company, one team or one person, and an agent finds only what its person can read. Patchy usually stops an amount or a code from reaching more people than the note it came from.",
+        prs: [1832, 1835]
+      },
+      {
+        kind: "New",
+        title: "Bring your wiki in, and take your notes out",
+        detail:
+          "Once the Company Brain is on, Agent access gives you what to say to your agent to bring in the notes you already have, and a download of every note you can read.",
+        prs: [1837]
+      }
+    ],
+    behindTheScenes: [
+      "The check that keeps passwords and keys out of feedback now covers the Company Brain's notes too."
+    ],
+    patchChanges: []
+  },
+  {
     id: 54,
     date: "2026-12-17",
     through: "c8202eaccda7fdba6dce154bb9f97048f58a08cb",
