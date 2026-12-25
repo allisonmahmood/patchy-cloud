@@ -337,7 +337,7 @@ it.live.skipIf(process.platform !== "linux")(
     Effect.gen(function* () {
       const { supervisor, pid } = yield* withStandby();
       process.kill(pid, "SIGSTOP");
-      // Past two missed probes, well before the six-second stall kill.
+      // Two probes' time without an answer, well before the six-second stall kill.
       yield* Effect.sleep(2_500);
       const started = Date.now();
       const loaded = yield* bind(supervisor, "ver_after_stall");
@@ -1757,10 +1757,10 @@ it.live(
 );
 
 /**
- * The workers' client, with each health check's answer handed over `late` ms after it arrives, or
- * never. `out` counts the checks sent and not yet settled.
+ * The workers' client, with each health check's answer handed over `answer` ms after it arrives,
+ * never, or as a failure. `out` counts the checks sent and not yet settled.
  */
-const lateHealthAnswers = Effect.fnUntraced(function* (late: number | "never") {
+const healthAnswers = Effect.fnUntraced(function* (answer: number | "never" | "failed") {
   let out = 0;
   const workers = (yield* WorkerHttp.WorkerHttp).pipe(
     HttpClient.transform((response, request) =>
@@ -1768,7 +1768,14 @@ const lateHealthAnswers = Effect.fnUntraced(function* (late: number | "never") {
         ? Effect.suspend(() => {
             out++;
             return response.pipe(
-              Effect.tap(() => (late === "never" ? Effect.never : Effect.sleep(late))),
+              Effect.tap(() =>
+                answer === "never" ? Effect.never : Effect.sleep(answer === "failed" ? 0 : answer)
+              ),
+              Effect.map((received) =>
+                answer === "failed"
+                  ? HttpClientResponse.fromWeb(request, new Response(null, { status: 500 }))
+                  : received
+              ),
               Effect.ensuring(Effect.sync(() => out--))
             );
           })
@@ -1778,13 +1785,13 @@ const lateHealthAnswers = Effect.fnUntraced(function* (late: number | "never") {
   return { workers, out: () => out };
 });
 /** Starts a call that works for `ms`, and returns it once the guest is running it. */
-const working = Effect.fnUntraced(function* (ms: number, late: number | "never") {
+const working = Effect.fnUntraced(function* (ms: number, answer: number | "never" | "failed") {
   const started = Promise.withResolvers<void>();
   const host = yield* listener((request, response) => {
     started.resolve();
     idleHost(request, response);
   });
-  const health = yield* lateHealthAnswers(late);
+  const health = yield* healthAnswers(answer);
   const supervisor = yield* Supervisor.make({
     callbackUrls: [host.url],
     operatingLimits: largeAggregate
@@ -1837,13 +1844,18 @@ it.live.each([
   20_000
 );
 
-it.live(
-  "ends a process whose health check never settles, and the check with it",
-  () =>
+it.live.each([
+  ["whose health check never settles, and the check with it", "never"],
+  ["that fails every health check", "failed"]
+] as const)(
+  "ends a process %s",
+  ([, answer]) =>
     Effect.gen(function* () {
-      const { supervisor, loaded, call, health } = yield* working(15_000, "never");
+      const { supervisor, loaded, call, health } = yield* working(15_000, answer);
+      const started = Date.now();
       const report = yield* reportFor(supervisor, loaded.processGeneration!);
       expect(report.cause).toBe("stall");
+      expect(report.endedAt - started).toBeLessThan(registry["execution.stall"].default + 1_500);
       expect(yield* Fiber.join(call)).toMatchObject({
         _tag: "Failure",
         failure: { reason: "process_killed" }
