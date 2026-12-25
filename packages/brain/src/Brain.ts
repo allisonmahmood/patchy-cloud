@@ -11,6 +11,9 @@
  * stays for 30 days, where `mine` shows it and `bringBack` returns a removed note; and removals
  * and moves are few an hour. Reads enforce the 30 days themselves; `sweep` then deletes the rows.
  *
+ * A save for more people than one must not carry what fewer may know, so it is refused when it
+ * has a figure (`Figures`) that, of the notes the person can read, only narrower ones hold.
+ *
  * Every refusal's message is written for the agent that reads it: whether anything was saved, and
  * what to send instead.
  */
@@ -25,6 +28,7 @@ import * as SqlSchema from "effect/sql/SqlSchema";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Cryptography, Secrets } from "@patchy/core";
 import { Limits, OperatingLimits } from "@patchy/limits";
+import * as Figures from "./Figures.js";
 import * as Words from "./Words.js";
 
 /** The most notes a search answers. */
@@ -42,6 +46,10 @@ const KEPT_MS = KEPT_DAYS * 24 * 60 * 60 * 1_000;
 /** The most changes of one note `mine` answers, the newest. */
 export const CHANGES_MAX = 100;
 const STATEMENT_SECONDS = 2;
+/** For how long a figure this person put in a note counts as one they just said. */
+const JUST_SAID_MS = 60 * 60 * 1_000;
+/** The most figures one refusal names. */
+const NAMED_MAX = 3;
 
 const count = (value: number) => value.toLocaleString("en-US");
 
@@ -145,6 +153,26 @@ export class WordsNotFound extends Schema.TaggedError<WordsNotFound>()("WordsNot
     return this.times === 0
       ? `Nothing changed: "${old}" isn't in the note word for word. Its text now:\n${this.text}`
       : `Nothing changed: "${old}" is in the note ${this.times} times. Send more of the words around the one you mean, one edit for each.`;
+  }
+}
+
+/**
+ * Figures the save would show to people who can't read the notes that hold them. Each names one
+ * such note, always one the person can read themselves.
+ */
+export class NarrowerFigures extends Schema.TaggedError<NarrowerFigures>()("NarrowerFigures", {
+  figures: Schema.Array(
+    Schema.Struct({ written: Schema.String, title: Schema.String, audience: Schema.String })
+  )
+}) {
+  override get message() {
+    const named = this.figures
+      .slice(0, NAMED_MAX)
+      .map(
+        ({ written, title, audience }) =>
+          `"${written}" is only in "${title}", which ${audience === "personal" ? "only they" : `only ${audience}`} can read`
+      );
+    return `Nothing was saved: ${named.join("; ")}. Leave out what comes from there, or save it for fewer people.`;
   }
 }
 
@@ -256,6 +284,7 @@ export type ChangeRefusal =
   | NoteNotFound
   | NoteMoved
   | WordsNotFound
+  | NarrowerFigures
   | NotCreator
   | SaveLimited
   | BrainBusy;
@@ -297,6 +326,7 @@ export class Brain extends Context.Service<
       | InvalidNote
       | ContainsSecret
       | AudienceRefused
+      | NarrowerFigures
       | BrainFull
       | SaveLimited
       | BrainBusy
@@ -632,6 +662,44 @@ export const make = Effect.gen(function* () {
       ORDER BY p.note_id, p.version`
   });
 
+  /**
+   * For each of these keys that a note the person can read holds: whether one holds it that
+   * everyone in `audience` can read, and the newest that doesn't reach them all. A narrower
+   * note the person changed in the last hour isn't counted: they just said what is in it.
+   */
+  const holding = SqlSchema.findAll({
+    Request: Schema.Struct({
+      ...PersonRequest,
+      keys: Schema.Array(Schema.String),
+      except: Schema.String,
+      kind: Schema.String,
+      teamId: Schema.NullOr(Schema.String),
+      justSaid: Schema.Number
+    }),
+    Result: Schema.Struct({
+      key: Schema.String,
+      covered: Schema.Boolean,
+      title: Schema.NullOr(Schema.String),
+      audience: Schema.NullOr(Schema.String)
+    }),
+    execute: ({ keys, except, kind, teamId, justSaid, ...person }) => sql`
+      WITH held AS (
+        SELECT k.key, n.title, n.changed_at, n.audience = 'company'
+            OR (${kind}::text = 'team' AND n.team_id = ${teamId}) IS TRUE AS covers,
+          CASE n.audience WHEN 'team' THEN 'team:' || t.name ELSE n.audience END AS audience,
+          n.changed_by = ${person.userId} AND n.changed_at > to_timestamp(${justSaid}) AS said
+        FROM brain.notes n LEFT JOIN company_teams t ON t.id = n.team_id,
+          unnest(n.figures || n.id) AS k(key)
+        WHERE ${readable(person)} AND n.id <> ${except}
+          AND (n.figures && ${keys}::text[] OR n.id = ANY(${keys}::text[]))
+          AND k.key = ANY(${keys}::text[])
+      )
+      SELECT key, bool_or(covers) AS covered,
+        (array_agg(title ORDER BY changed_at DESC) FILTER (WHERE NOT covers AND NOT said))[1] AS title,
+        (array_agg(audience ORDER BY changed_at DESC) FILTER (WHERE NOT covers AND NOT said))[1] AS audience
+      FROM held GROUP BY key`
+  });
+
   /** One transaction whose statements each stop after two seconds. */
   const bounded = <A, E>(work: Effect.Effect<A, E | SqlError>) =>
     sql
@@ -763,6 +831,45 @@ export const make = Effect.gen(function* () {
     if ((kept?.notes ?? 0) >= limit.value) return yield* new BrainFull({ limit: limit.value });
   });
 
+  /**
+   * Refuses a save for more than one person that carries a figure only narrower notes hold. Of a
+   * note that stays with the same people, only what the change adds is asked about.
+   */
+  const guard = Effect.fn("Brain.guard")(function* (
+    by: Saver,
+    save: {
+      readonly id: string;
+      readonly text: string;
+      readonly audience: { readonly kind: Audience["kind"]; readonly teamId: string | null };
+      readonly alreadyThere?: string;
+    }
+  ) {
+    if (save.audience.kind === "personal") return;
+    const there = Figures.keptFigures(save.alreadyThere ?? "");
+    const added = Figures.figuresOf(save.text).filter(
+      (figure) => !figure.same.some((key) => there.includes(key))
+    );
+    if (added.length === 0) return;
+    const held = yield* holding({
+      userId: by.userId,
+      companyId: by.companyId,
+      keys: [...new Set(added.flatMap((figure) => figure.same))],
+      except: save.id,
+      kind: save.audience.kind,
+      teamId: save.audience.teamId,
+      justSaid: ((yield* Clock.currentTimeMillis) - JUST_SAID_MS) / 1_000
+    });
+    const narrower = added.flatMap(({ written, same }) => {
+      const rows = held.filter((row) => same.includes(row.key));
+      if (rows.some((row) => row.covered)) return [];
+      const holder = rows.find((row) => row.title !== null);
+      return holder === undefined
+        ? []
+        : [{ written, title: holder.title ?? "", audience: holder.audience ?? "" }];
+    });
+    if (narrower.length > 0) return yield* new NarrowerFigures({ figures: narrower });
+  });
+
   /** The note as it is now, for an answer after a write in the same transaction. */
   const saved = Effect.fn("Brain.saved")(function* (id: string) {
     const [row] = yield* rowById(id);
@@ -812,14 +919,16 @@ export const make = Effect.gen(function* () {
     const note = yield* bounded(
       Effect.gen(function* () {
         const audience = yield* audienceFor(by, input.audience);
+        yield* guard(by, { id, text: `${title}\n${text}`, audience });
         yield* spendSave(by);
         yield* roomFor(by);
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          INSERT INTO brain.notes (id, company_id, audience, team_id, title, body, created_by,
-            changed_by, changed_at)
+          INSERT INTO brain.notes (id, company_id, audience, team_id, title, body, figures,
+            created_by, changed_by, changed_at)
           VALUES (${id}, ${by.companyId}, ${audience.kind}, ${audience.teamId}, ${title}, ${text},
-            ${by.userId}, ${by.userId}, to_timestamp(${now / 1_000}))`;
+            ${Figures.keptFigures(`${title}\n${text}`)}::text[], ${by.userId}, ${by.userId},
+            to_timestamp(${now / 1_000}))`;
         return yield* saved(id);
       }).pipe(Effect.catchTags(dieOnSchemaError))
     ).pipe(orTeamGone(by, input.audience));
@@ -868,12 +977,21 @@ export const make = Effect.gen(function* () {
           if (creator !== undefined && creator.id !== by.userId)
             return yield* new NotCreator({ id, creator: creator.name });
         }
+        // Sharing a note wider shows all of it to someone new; otherwise only what is added is.
+        const wider = moves && before.audience.kind !== "company";
+        yield* guard(by, {
+          id,
+          text: `${title}\n${text}`,
+          audience,
+          ...(wider ? {} : { alreadyThere: `${before.title}\n${before.body}` })
+        });
         yield* spendSave(by);
         if (moves) yield* spendRemoval(by);
         const now = yield* Clock.currentTimeMillis;
         yield* keepPast(id, "changed", by, now);
         yield* sql`
-          UPDATE brain.notes SET title = ${title}, body = ${text}, audience = ${audience.kind},
+          UPDATE brain.notes SET title = ${title}, body = ${text},
+            figures = ${Figures.keptFigures(`${title}\n${text}`)}::text[], audience = ${audience.kind},
             team_id = ${audience.teamId}, version = version + 1, changed_by = ${by.userId},
             changed_at = to_timestamp(${now / 1_000})
           WHERE id = ${id}`;
