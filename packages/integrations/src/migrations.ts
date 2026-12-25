@@ -296,6 +296,7 @@ export const migrations: Migrations = {
       key TEXT NOT NULL,
       digest TEXT NOT NULL,
       message_id TEXT NOT NULL,
+      sent_id TEXT,
       state TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'refused')),
       refused JSONB NOT NULL DEFAULT '[]',
       saved_to_sent BOOLEAN NOT NULL DEFAULT false,
@@ -303,6 +304,7 @@ export const migrations: Migrations = {
       created_at TIMESTAMPTZ NOT NULL,
       PRIMARY KEY (connection_id, key)
     )`,
+    `CREATE INDEX imap_sends_day ON imap_sends(connection_id, created_at)`,
     `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

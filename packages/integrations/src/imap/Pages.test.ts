@@ -283,6 +283,22 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           "<dt>Sent today</dt><dd>0 of 200 · resets at 00:00 UTC</dd>"
         ])
           assert.include(page.html, part);
+        // Replace password says where else the new one would go, and asks.
+        const path = connected.headers.get("location")!.split("?")[0]!;
+        const replace = yield* read(`${path}/rotate`, owner.user);
+        assert.include(
+          replace.html,
+          `name="sendWithIt" value="1" checked>Send with it too, through ${smtpHost}`
+        );
+        const refused = yield* send(
+          `${path}/rotate`,
+          post(owner.user, { password: "", sendsThrough: smtpHost })
+        );
+        // A refusal keeps the answer: here, not to.
+        assert.include(
+          yield* Effect.promise(() => refused.text()),
+          `name="sendWithIt" value="1">Send with it too, through ${smtpHost}`
+        );
         // Unticked, whatever was typed under it is left alone: the mailbox only reads.
         const reads = yield* follow(
           yield* send(connectPath, post(owner.user, fields("reads-only", unticked))),

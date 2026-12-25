@@ -7,7 +7,6 @@ import * as Compose from "./Compose.js";
 
 const original = {
   from: [{ name: "Ada", address: "ada@supplier.example" }],
-  to: [{ name: null, address: "invoices@example.test" }],
   replyTo: [],
   subject: "Invoice",
   messageId: "<1@supplier.example>",
@@ -19,25 +18,18 @@ const answer = (over: Partial<Parameters<typeof Compose.answering>[0]>) =>
 const to = (address: string) => ({ name: null, address });
 
 it("answers Reply-To before From, and only one address either names", () => {
-  const recipients = (over: Parameters<typeof answer>[0]) => Result.getOrThrow(answer(over)).to;
-  assert.deepStrictEqual(recipients({}), ["ada@supplier.example"]);
-  assert.deepStrictEqual(
-    recipients({ replyTo: [to("billing@supplier.example"), to("Billing@supplier.example")] }),
-    ["billing@supplier.example"]
-  );
-  // A message this mailbox sent is answered to everyone it went to.
-  assert.deepStrictEqual(
-    recipients({
-      from: [to("Invoices@example.test")],
-      to: [to("ada@supplier.example"), to("bo@supplier.example")]
-    }),
-    ["ada@supplier.example", "bo@supplier.example"]
+  const recipient = (over: Parameters<typeof answer>[0]) => Result.getOrThrow(answer(over)).to;
+  assert.strictEqual(recipient({}), "ada@supplier.example");
+  assert.strictEqual(
+    recipient({ replyTo: [to("billing@supplier.example"), to("Billing@supplier.example")] }),
+    "billing@supplier.example"
   );
   const why = (over: Parameters<typeof answer>[0]) => {
     const refused = answer(over);
     return Result.isFailure(refused) ? refused.failure.why : undefined;
   };
   assert.strictEqual(why({ from: [] }), "no_sender");
+  assert.strictEqual(why({ replyTo: [to("Invoices@example.test")] }), "own_message");
   assert.strictEqual(
     why({ replyTo: [to("a@supplier.example"), to("everyone@elsewhere.example")] }),
     "several_senders"

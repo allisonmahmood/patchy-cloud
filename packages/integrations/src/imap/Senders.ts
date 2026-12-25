@@ -37,7 +37,10 @@ export const Sending = Schema.Struct({
   name: Schema.NullOr(Name),
   /** Patchy files a copy of each email in the mailbox's Sent folder. */
   saveCopy: Schema.Boolean,
-  /** New with every change to the row, so a call never sends with a login changed under it. */
+  /**
+   * New with every change to the row and every login of an admin's that worked, so a call never
+   * sends with a login changed under it, nor pauses one that has worked since it began.
+   */
   revision: Schema.String,
   paused: Schema.NullOr(Paused)
 });
@@ -58,10 +61,15 @@ export const Input = Schema.Struct({
 export type Input = typeof Input.Type;
 /**
  * What the mailbox's forms submit as one secret: the mailbox's login, with sending beside it when
- * connecting turns it on; or sending alone, null to turn it off, from Change sending.
+ * connecting turns it on, or `sendWithIt` when Replace password was told the SMTP login takes the
+ * new password too; or sending alone, null to turn it off, from Change sending.
  */
 const Submission = Schema.Union([
-  Schema.Struct({ ...Credentials.fields, sending: Schema.optionalKey(Input) }),
+  Schema.Struct({
+    ...Credentials.fields,
+    sending: Schema.optionalKey(Input),
+    sendWithIt: Schema.optionalKey(Schema.Literal(true))
+  }),
   Schema.Struct({ sending: Schema.NullOr(Input) })
 ]);
 export type Submission = typeof Submission.Type;
@@ -133,15 +141,24 @@ export const sealed = Effect.fn("ImapSenders.sealed")(function* (connectionId: s
   return rows[0];
 });
 
-/** Pauses, or clears a pause, only while `revision` is still the row's: a later change stands. */
-export const setPaused = Effect.fn("ImapSenders.setPaused")(function* (
+/** Pauses, only while `revision` is still the row's: a later change, or login that worked, stands. */
+export const pause = Effect.fn("ImapSenders.pause")(function* (
   connectionId: string,
   revision: string,
-  paused: typeof Paused.Type | null
+  paused: typeof Paused.Type
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const value = paused === null ? null : encodePaused(paused);
-  yield* sql`UPDATE imap_senders SET paused = ${value}::jsonb
+  yield* sql`UPDATE imap_senders SET paused = ${encodePaused(paused)}::jsonb
+    WHERE connection_id = ${connectionId} AND revision = ${revision}`;
+});
+/** A login that worked, as `next`: any pause is over, and a refusal still on its way is stale. */
+export const worked = Effect.fn("ImapSenders.worked")(function* (
+  connectionId: string,
+  revision: string,
+  next: string
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`UPDATE imap_senders SET paused = NULL, revision = ${next}
     WHERE connection_id = ${connectionId} AND revision = ${revision}`;
 });
 
@@ -206,7 +223,8 @@ const earlier = (row: Row | undefined, digest: string): Earlier | undefined => {
 };
 const rowOf = Effect.fnUntraced(function* (key: Key, locked: boolean) {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<Row>`SELECT m.state, m.digest, m.message_id AS "messageId",
+  const rows =
+    yield* sql<Row>`SELECT m.state, m.digest, COALESCE(m.sent_id, m.message_id) AS "messageId",
       m.refused, m.saved_to_sent AS "savedToSent",
       floor(extract(epoch FROM (now() - m.created_at)))::int AS age
     FROM imap_sends m JOIN connections c ON c.id = m.connection_id
@@ -221,15 +239,23 @@ export const look = Effect.fn("ImapSenders.look")(function* (key: Key) {
   return earlier(yield* rowOf(key, false), key.digest);
 });
 
+/** One claim of a key: `messageId` is the one it claimed with, new for every attempt. */
+export interface Attempt extends Pick<Key, "connectionId" | "key"> {
+  readonly messageId: string;
+}
+const mine = (sql: SqlClient.SqlClient, { connectionId, key, messageId }: Attempt) =>
+  sql`connection_id = ${connectionId} AND key = ${key} AND message_id = ${messageId}`;
+
 const today = (sql: SqlClient.SqlClient) =>
   sql`date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
 
 /**
- * Records an email as about to go, in one transaction that holds the sender's row: so sends of one
- * mailbox are counted one at a time, and a change to its sending lands before this email or after
- * it. Every attempt counts toward the day's budget, refused ones included, as each reached the
- * mail server. Rows that can no longer matter go first: sent ones after two days, and refused ones
- * once their day is over. A `pending` one stays, since its key must never send again.
+ * Records an email as about to go, in one transaction that holds the connection's row, then the
+ * sender's, as an admin's changes take them: so sends of one mailbox are counted one at a time, and
+ * a pause or a change to its sending lands before this email or after it. Every attempt counts
+ * toward the day's budget, refused ones included, as each reached the mail server. Refused rows go
+ * once their day is over; every other stays as long as its connection, since its key must never
+ * send again.
  */
 export const claim = Effect.fn("ImapSenders.claim")(function* (
   input: Key & { readonly revision: string; readonly messageId: string; readonly budget: number }
@@ -237,15 +263,15 @@ export const claim = Effect.fn("ImapSenders.claim")(function* (
   const sql = yield* SqlClient.SqlClient;
   return yield* sql.withTransaction(
     Effect.gen(function* (): Effect.fn.Return<Claim, SqlError, SqlClient.SqlClient> {
-      const senders = yield* sql`SELECT 1 FROM imap_senders s
-        JOIN connections c ON c.id = s.connection_id
-        WHERE s.connection_id = ${input.connectionId} AND c.company_id = ${input.companyId}
-          AND c.status = 'connected' AND s.revision = ${input.revision} AND s.paused IS NULL
-        FOR UPDATE OF s`;
-      if (senders.length === 0) return { _tag: "Changed" };
-      yield* sql`DELETE FROM imap_sends WHERE connection_id = ${input.connectionId} AND (
-          (state = 'sent' AND created_at < now() - interval '48 hours')
-          OR (state = 'refused' AND created_at < ${today(sql)}))`;
+      const connected = yield* sql`SELECT 1 FROM connections
+        WHERE id = ${input.connectionId} AND company_id = ${input.companyId}
+          AND status = 'connected' FOR SHARE`;
+      const senders = yield* sql`SELECT 1 FROM imap_senders
+        WHERE connection_id = ${input.connectionId} AND revision = ${input.revision}
+          AND paused IS NULL FOR UPDATE`;
+      if (connected.length === 0 || senders.length === 0) return { _tag: "Changed" };
+      yield* sql`DELETE FROM imap_sends WHERE connection_id = ${input.connectionId}
+        AND state = 'refused' AND created_at < ${today(sql)}`;
       const before = earlier(yield* rowOf(input, true), input.digest);
       if (before !== undefined) return before;
       const counted = yield* sql<{ readonly attempts: number }>`SELECT
@@ -262,27 +288,29 @@ export const claim = Effect.fn("ImapSenders.claim")(function* (
   );
 });
 
-/** What the server answered: it took the email, or nothing left and the key is free again. */
+/**
+ * What the server answered: it took the email, or nothing left and the key is free again. Only the
+ * attempt that claimed the row settles it, by the Message-ID it claimed with: one settled already,
+ * whose answer was lost, never touches the attempt that has the key now.
+ */
 export const settle = Effect.fn("ImapSenders.settle")(function* (
-  key: Pick<Key, "connectionId" | "key">,
+  attempt: Attempt,
   outcome: { readonly messageId: string; readonly refused: ReadonlyArray<string> } | "refused"
 ) {
   const sql = yield* SqlClient.SqlClient;
   yield* outcome === "refused"
     ? sql`UPDATE imap_sends SET state = 'refused'
-        WHERE connection_id = ${key.connectionId} AND key = ${key.key} AND state = 'pending'`
-    : sql`UPDATE imap_sends SET state = 'sent', message_id = ${outcome.messageId},
+        WHERE ${mine(sql, attempt)} AND state = 'pending'`
+    : sql`UPDATE imap_sends SET state = 'sent', sent_id = ${outcome.messageId},
           refused = ${encodeAddresses(outcome.refused)}::jsonb
-        WHERE connection_id = ${key.connectionId} AND key = ${key.key} AND state = 'pending'`;
+        WHERE ${mine(sql, attempt)} AND state = 'pending'`;
 });
 
 /** A copy is in the Sent folder, which later answers to the key say too. */
-export const saved = Effect.fn("ImapSenders.saved")(function* (
-  key: Pick<Key, "connectionId" | "key">
-) {
+export const saved = Effect.fn("ImapSenders.saved")(function* (attempt: Attempt) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`UPDATE imap_sends SET saved_to_sent = true
-    WHERE connection_id = ${key.connectionId} AND key = ${key.key} AND state = 'sent'`;
+    WHERE ${mine(sql, attempt)} AND state = 'sent'`;
 });
 
 /** Emails the mailbox handed to its mail server today, as its budget counts them. */

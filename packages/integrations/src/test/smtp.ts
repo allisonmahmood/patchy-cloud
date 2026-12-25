@@ -20,6 +20,8 @@ export interface Script {
   auth?: boolean;
   /** Whether 587 offers STARTTLS. */
   starttls?: boolean;
+  /** Whether it takes the whole envelope at once, as most servers do. */
+  pipelining?: boolean;
   mail?: string;
   /** The reply to one recipient. */
   recipient?: (address: string) => string;
@@ -45,6 +47,8 @@ export interface Served {
   readonly commands: Array<string>;
   /** The passwords logins gave, in order. */
   readonly passwords: Array<string>;
+  /** Sessions still open now. */
+  readonly sessions: () => number;
 }
 
 /** A minimal submission server on loopback, closed with the scope: what nodemailer needs of RFC 5321. */
@@ -55,8 +59,11 @@ export const serve = (certs: Certificates, script: Script = {}) =>
     const passwords: string[] = [];
     const open = new Set<Socket>();
     const session = (socket: Socket, secure: boolean, greet: boolean) => {
-      open.add(socket);
-      socket.once("close", () => open.delete(socket));
+      // One session is its outermost socket: STARTTLS's runs over the same connection.
+      if (greet) {
+        open.add(socket);
+        socket.once("close", () => open.delete(socket));
+      }
       socket.on("error", () => {});
       const say = (line: string) => socket.write(`${line}\r\n`);
       if (greet) say("220 smtp.scripted.test ready");
@@ -91,6 +98,7 @@ export const serve = (certs: Certificates, script: Script = {}) =>
               say("250-smtp.scripted.test");
               if (!secure && script.starttls !== false) say("250-STARTTLS");
               if (secure && script.auth !== false) say("250-AUTH PLAIN LOGIN");
+              if (secure && script.pipelining === true) say("250-PIPELINING");
               say("250 SIZE 10485760");
               break;
             case "HELO":
@@ -176,6 +184,7 @@ export const serve = (certs: Certificates, script: Script = {}) =>
       script,
       received,
       commands,
-      passwords
+      passwords,
+      sessions: () => open.size
     } satisfies Served;
   });

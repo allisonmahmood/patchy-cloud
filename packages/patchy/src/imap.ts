@@ -212,8 +212,8 @@ export interface ImapSender extends ImapClient {
   }): Promise<ImapSent>;
   /**
    * Answers a message in its thread: Patchy reads the original and takes the recipient (its
-   * Reply-To, else its From; who it went to, for one this mailbox sent), the subject and the
-   * threading from it.
+   * Reply-To, else its From), the subject and the threading from it. One that asks for answers at
+   * several addresses, or at this mailbox itself, fails `invalid_request`: use `send`.
    */
   reply(email: {
     readonly ref: ImapRef;
@@ -239,7 +239,7 @@ type Call = (op: Operation, args: Readonly<Record<string, unknown>>) => Promise<
 const defined = (input: object) =>
   Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 
-/** The host refuses `send` and `reply` on a connection that only reads, whose client has neither. */
+/** One that only reads is typed without `send` and `reply`, and the host refuses both. */
 export function createImapClient(connection: string, call: Call): ImapSender {
   const invoke = async <A>(op: Operation, args: object): Promise<A> => {
     let value: unknown;

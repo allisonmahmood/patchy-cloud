@@ -301,37 +301,37 @@ export const make = Effect.gen(function* () {
       maxResponseSize: 65_536,
       logger: false
     });
+    // However this ends, a refused login included, the session never outlives its scope.
+    yield* Effect.addFinalizer(() => Effect.sync(() => connection.close()));
     const progress = { secured: () => connection.secure, mismatch: () => mismatch };
-    yield* Effect.acquireRelease(
-      Effect.callback<void, OpenError>((resume) => {
-        const fail = (error: unknown) => resume(Effect.fail(classify(host, progress, error)));
-        // A broken session is reported by event, before its login or after: always listened for.
-        connection.on("error", fail);
-        connection.connect((error) => {
-          if (error) return fail(error);
-          // Nothing is sent to a server that takes no login, the password least of all.
-          if (!connection.allowsAuth)
-            return resume(Effect.fail(new Unreachable({ host, reason: "login_unsupported" })));
-          connection.login(
-            { user: settings.username, pass: Redacted.value(settings.password) },
-            (refused) => (refused ? fail(refused) : resume(Effect.void))
-          );
-        });
-        return Effect.sync(() => connection.close());
-      }).pipe(
-        Effect.timeoutOrElse({
-          duration: Math.max(1, deadline - (yield* Clock.currentTimeMillis)),
-          orElse: () => Effect.fail(new Unreachable({ host, reason: "timeout" }))
-        })
-      ),
-      () => Effect.sync(() => connection.close()),
-      { interruptible: true }
+    yield* Effect.callback<void, OpenError>((resume) => {
+      const fail = (error: unknown) => resume(Effect.fail(classify(host, progress, error)));
+      // A broken session is reported by event, before its login or after: always listened for.
+      connection.on("error", fail);
+      connection.connect((error) => {
+        if (error) return fail(error);
+        // Nothing is sent to a server that takes no login, the password least of all.
+        if (!connection.allowsAuth)
+          return resume(Effect.fail(new Unreachable({ host, reason: "login_unsupported" })));
+        connection.login(
+          { user: settings.username, pass: Redacted.value(settings.password) },
+          (refused) => (refused ? fail(refused) : resume(Effect.void))
+        );
+      });
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: Math.max(1, deadline - (yield* Clock.currentTimeMillis)),
+        orElse: () => Effect.fail(new Unreachable({ host, reason: "timeout" }))
+      })
     );
 
     const send: Session["send"] = (envelope, message, until) =>
       Effect.flatMap(Clock.currentTimeMillis, (now) =>
         // Its own timer ends it, so it settles even where an interruption can't reach it.
         Effect.callback<Accepted, SendError>((resume) => {
+          // Too late already: the server is told nothing.
+          if (until <= now)
+            return resume(Effect.fail(new Unreachable({ host, reason: "timeout" })));
           // The server is sent the first byte only once it accepted a sender, a recipient and DATA.
           let started = false;
           const stream = new Readable({
@@ -341,16 +341,13 @@ export const make = Effect.gen(function* () {
               this.push(null);
             }
           });
-          const timer = setTimeout(
-            () => {
-              const late = started
-                ? new Unconfirmed({ host })
-                : new Unreachable({ host, reason: "timeout" });
-              connection.close();
-              resume(Effect.fail(late));
-            },
-            Math.max(1, until - now)
-          );
+          const timer = setTimeout(() => {
+            const late = started
+              ? new Unconfirmed({ host })
+              : new Unreachable({ host, reason: "timeout" });
+            connection.close();
+            resume(Effect.fail(late));
+          }, until - now);
           connection.send(
             { from: envelope.from, to: [...envelope.to], size: message.byteLength },
             stream,
@@ -367,8 +364,10 @@ export const make = Effect.gen(function* () {
                 );
               }
               const { code, command, response, responseCode } = failureOf(error);
-              // Once it started, only the server's answer to the whole message says it didn't go.
-              if (started && !(code === "EMESSAGE" && command === "DATA"))
+              // Once it started, only the server's plain no to the whole message says it didn't go:
+              // nodemailer names any other answer the same way, and it says nothing.
+              const no = responseCode !== undefined && responseCode >= 400 && responseCode < 600;
+              if (started && !(no && code === "EMESSAGE" && command === "DATA"))
                 return resume(Effect.fail(new Unconfirmed({ host, cause: Redacted.make(error) })));
               resume(
                 Effect.fail(

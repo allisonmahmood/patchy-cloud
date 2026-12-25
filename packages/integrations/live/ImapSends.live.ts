@@ -10,6 +10,7 @@ import * as Testing from "@patchy/sql/testing";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import { ImapFlow } from "imapflow";
 import { inject } from "vitest";
 import * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
@@ -185,22 +186,49 @@ it.layer(services, { timeout: "120 seconds", excludeTestServices: true })(
         const copy = found.messages?.[0];
         assert.strictEqual(copy?.messageId, sent.messageId);
         assert.isTrue(copy?.flags.includes("\\Seen"));
-        // Answering a message this server holds, over the other port.
+        // Answering a supplier's message, over the other port.
+        yield* Effect.promise(async () => {
+          const owner = new ImapFlow({
+            host: "127.0.0.1",
+            port: mail.dovecot.tls,
+            secure: true,
+            servername: mail.dovecot.host,
+            tls: { ca: [mail.ca], minVersion: "TLSv1.2" },
+            auth: { user: mail.dovecot.username, pass: mail.dovecot.password },
+            logger: false
+          });
+          await owner.connect();
+          await owner.append(
+            "INBOX",
+            [
+              "From: Ada <ada@supplier.example>",
+              "Reply-To: Billing <billing@supplier.example>",
+              `To: ${mail.dovecot.username}`,
+              "Subject: =?UTF-8?Q?Rechnung_42_=E2=9C=93?=",
+              "Message-ID: <live-sends-1@supplier.example>",
+              "Date: Fri, 25 Dec 2026 09:00:00 +0000",
+              "Content-Type: text/plain; charset=utf-8",
+              "",
+              "Bezahlt?",
+              ""
+            ].join("\r\n")
+          );
+          await owner.logout();
+        });
         const other = yield* connected("live-starttls", { port: 587, saveCopy: false });
-        const mine = (yield* other.call("imap.listMessages", { folder: "Sent" })) as typeof found;
+        const mine = (yield* other.call("imap.listMessages", { folder: "INBOX" })) as typeof found;
         yield* other.call("imap.reply", {
           ref: mine.messages![0]!.ref,
           text: "Danke",
           idempotencyKey: "live-key-0002"
         });
         const reply = yield* latest(mail.smtp.starttlsApi);
-        // A message the mailbox itself sent is answered to who got it, never to itself.
         assert.deepStrictEqual(
           reply.message.To.map(({ Address }) => Address),
-          ["ada@supplier.example"]
+          ["billing@supplier.example"]
         );
-        assert.strictEqual(reply.message.Subject, "Re: Überweisung für Rechnung 42 ✓");
-        assert.deepStrictEqual(reply.headers["In-Reply-To"], [sent.messageId as string]);
+        assert.strictEqual(reply.message.Subject, "Re: Rechnung 42 ✓");
+        assert.deepStrictEqual(reply.headers["In-Reply-To"], ["<live-sends-1@supplier.example>"]);
       })
     );
 

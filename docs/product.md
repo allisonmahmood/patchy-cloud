@@ -1798,14 +1798,14 @@ mailbox's, tried on a fresh session before it's saved, and dialled under the
 mailbox's own rules: a public address, TLS 1.2 or later, a certificate that names
 the typed host, and never the password before TLS. No form gives a stored
 password to a server, port or username it wasn't typed for: changing one asks for
-the password. Replace password gives sending the new one too when both logged in
-alike. A login the SMTP server refuses stops only sending, until Test or Change
-sending works; reading never waits on it.
+the password. Replace password asks whether sending takes the new one too, naming
+its server, when both log in under the same username. A login the SMTP server refuses stops only sending, until Test or Change
+sending works; reading never waits on it. A login the mailbox refuses stops both.
 
 **`send` and `reply`** are writes in a tier 2 action, plain text from the one
 address the connection sends as, to at most 20 recipients. `reply` reads the
 message it answers and takes its recipient, subject and thread from it, refusing
-one that asks for answers at several addresses. Anyone who can use the patch,
+one that asks for answers at several addresses or at the mailbox itself. Anyone who can use the patch,
 its guests included unless an admin blocks them, sends through it, as they read
 through it.
 
@@ -1961,10 +1961,11 @@ short, differs or runs over stages nothing; JSON results keep their 8 MiB bound.
 **Recent calls** and wide events record the connection, the viewer or agent, the
 patch and version, the operation, its duration, outcome and a count of folders or
 messages, or a staged attachment's size, never a subject, a body, an address, a
-search value, a filename, an Upload or the password.
+search value, a filename, an Upload or the password. A `send` adds the subject and
+first three recipients it was asked for, and a `reply` the people it copies.
 
-**Not in this integration:** sending (SMTP), changing flags, moving or deleting
-mail; background refresh, IDLE or push, and syncing flag changes or deletions;
+**Not in this integration:** attachments, HTML and BCC on what it sends; changing
+flags, moving or deleting mail; background refresh, IDLE or push, and syncing flag changes or deletions;
 OAuth, so Gmail and Microsoft 365 would be integrations of their own;
 autodiscovery; private-network hosts, non-standard ports and IP allowlists;
 attachment text extraction and raw `.eml` export; personal connections; server

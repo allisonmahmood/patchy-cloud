@@ -265,22 +265,32 @@ export const make = Effect.gen(function* () {
     const sender = current.sending === null ? undefined : yield* storedSender(connection);
     if (current.sending !== null && sender !== undefined) {
       const { revision } = current.sending;
-      const pause = (paused: typeof Senders.Paused.Type | null) =>
-        Senders.setPaused(input.id, revision, paused).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql)
-        );
       yield* checkSender(connection, sender).pipe(
         Effect.catchTags({
           SmtpLoginRefused: (error) =>
             Effect.gen(function* () {
-              yield* pause({ at: iso(yield* Clock.currentTimeMillis), reply: error.reply });
+              const at = iso(yield* Clock.currentTimeMillis);
+              yield* Senders.pause(input.id, revision, { at, reply: error.reply });
               return yield* error;
             })
-        })
+        }),
+        Effect.andThen(cryptography.internalId("snd")),
+        Effect.flatMap((next) => Senders.worked(input.id, revision, next)),
+        Effect.provideService(SqlClient.SqlClient, sql)
       );
-      yield* pause(null);
     }
     return yield* get(input.companyId, input.id);
+  });
+
+  /**
+   * The connection locked for a change to its sending, only while that is still what the change
+   * was made from: one saved while this one's login was tried is never written over.
+   */
+  const lockSending = Effect.fnUntraced(function* (input: Identity, current: StoredImap) {
+    const locked = yield* lock(input, current);
+    if (locked.integration !== "imap" || locked.sending?.revision !== current.sending?.revision)
+      return yield* new ConnectionChanged({});
+    return locked;
   });
 
   /**
@@ -303,7 +313,7 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        yield* lock(input, current);
+        yield* lockSending(input, current);
         yield* change;
         const metadata = yield* storedSnapshot(input.companyId, input.id, current.metadataRevision);
         if (metadata.integration !== "imap") return yield* new ConnectionChanged({});
@@ -325,20 +335,18 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /** Sending saved with the new password, where it logs in as the mailbox does; else nothing. */
-  const sharedSender = Effect.fnUntraced(function* (
-    input: CredentialsInput,
-    current: StoredImap,
+  /**
+   * Sending saved with the mailbox's new password, at the server, port and username it already has:
+   * tried first, and saved whatever the SMTP server says, since the old one is on its way out. A
+   * refusal pauses sending with its reason; reading never waits on it.
+   */
+  const sendWith = Effect.fnUntraced(function* (
+    connection: Identified,
+    sending: Senders.Sending,
     password: string
   ) {
-    const unchanged: Effect.Effect<void, SqlError> = Effect.void;
-    if (current.sending === null) return unchanged;
-    const connection = { ...input, integration: "imap" as const };
-    const sender = yield* storedSender(connection);
-    const mailbox = yield* imapSecret(current);
-    if (sender?.username !== mailbox.username || sender.password !== mailbox.password)
-      return unchanged;
-    const login = { ...sender, password };
+    const { host, port, username } = sending;
+    const login = { host, port, username, password };
     const paused = yield* checkSender(connection, login).pipe(
       Effect.as(null),
       Effect.catchTags({
@@ -347,7 +355,7 @@ export const make = Effect.gen(function* () {
         SmtpUnreachable: () => Effect.succeed(null)
       })
     );
-    return yield* saveSender(connection, current.sending, login, paused);
+    return yield* saveSender(connection, sending, login, paused);
   });
 
   /**
@@ -355,9 +363,8 @@ export const make = Effect.gen(function* () {
    * cleared. The login stays where it was, and so does the snapshot: a new password changes
    * nothing patches read. A disconnected connection stays disconnected.
    *
-   * A mailbox that sends with the very login being replaced takes the new password for sending too:
-   * tried first, and saved whatever the SMTP server says, since the old one is on its way out. A
-   * refusal pauses sending with its reason; reading never waits on it. Any other SMTP login stays.
+   * The SMTP login takes the new password too only when the admin said so, on the form that names
+   * its server; otherwise it stays as it is.
    */
   const imapReplace = Effect.fn("ConnectionStore.imapReplace")(function* (
     input: CredentialsInput,
@@ -375,12 +382,17 @@ export const make = Effect.gen(function* () {
       imap.inspect(ImapSource.settings(login))
     );
     const encrypted = yield* keys.encrypt(current, ImapSource.credentials(login));
-    const resend = yield* sharedSender(input, current, login.password);
+    const resend =
+      submitted.sendWithIt === true && current.sending !== null
+        ? yield* sendWith({ ...input, integration: "imap" }, current.sending, password)
+        : undefined;
     const now = yield* Clock.currentTimeMillis;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const locked = yield* lock(input, current);
-        yield* resend;
+        const locked = yield* resend === undefined
+          ? lock(input, current)
+          : lockSending(input, current);
+        if (resend !== undefined) yield* resend;
         yield* sql`UPDATE connections SET display = ${encodeDisplay(working(login, loginsOf(locked) + 1))},
             credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId},
             credential_revision = credential_revision + 1,

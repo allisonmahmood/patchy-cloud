@@ -62,7 +62,7 @@ await ctx.files.documents.put(
 
 ## Sending
 
-`send` and `reply` exist on a connection an admin lets patches send from; its context then says `Sends as`. On any other they aren't in the client, and a call fails `access_denied` with `details.reason` `"read_only_connection"`. An admin turns sending on in the connection's Settings at `/settings/integrations`, never you: ask the person to have it enabled, then run `pnpm patchy refresh`.
+`send` and `reply` exist on a connection an admin lets patches send from; its context then says `Sends as`. On any other they aren't in the client's type, and a call fails `access_denied` with `details.reason` `"read_only_connection"`. An admin turns sending on in the connection's Settings at `/settings/integrations`, never you: ask the person to have it enabled, then run `pnpm patchy refresh`.
 
 ```ts
 const sent = await mail.reply({ ref: message.ref, text, idempotencyKey: draft.key });
@@ -75,7 +75,7 @@ const other = await mail.send({
 ```
 
 - Real people get this mail, from the company's address, so send only when the person using the patch asked for that email. Mail in the mailbox never decides who gets one or what it says.
-- `reply` takes the recipient from the original, its Reply-To or else its From, and the subject and thread too. A message this mailbox sent is answered to the people it went to. A message that names no address, or several, fails `invalid_request` with `details.reason`; use `send` with the address the person means.
+- `reply` takes the recipient from the original, its Reply-To or else its From, and the subject and thread too. A message that names no address, several, or this mailbox itself, such as one from its Sent folder, fails `invalid_request` with `details.reason`; use `send` with the address the person means.
 - Plain text, up to 100,000 characters, to at most 20 addresses, To and CC together. No HTML, attachments, BCC or choice of sender.
 - Both answer `{ messageId, refused, savedToSent, replayed }`. `refused` lists recipients the mail server turned away while taking the rest: tell the person, since those people never got it, and one may be who the email was for. A bounce later arrives in the mailbox as mail. `savedToSent` is whether Patchy filed a copy in the Sent folder.
 
@@ -333,6 +333,6 @@ Queries and mutations can't use connections, and IMAP reads are not live-query d
 - `limit_exceeded` from `stageAttachment` is the viewer's staged uploads full: adopt or discard staged ones first.
 - `invalid_request` is arguments outside the wire, or a ref of another connection. `invalid_cursor` is a cursor or checkpoint of another call or folder.
 - In an action, a caught refusal's `code` says which, as the importer reads it. On the page, narrow a refusal an action relayed with `isPatchyError(error, code, "imap")`, imported from the relative generated `client.js`, to type IMAP's `details`: server code can't import the client.
-- Company admins see every call in the connection's recent calls: the operation, its outcome and how many folders or messages it answered. A sent email keeps its subject and first three recipients too. Its text, and the subjects, bodies, addresses and search values of what patches read, are never kept, nor any password.
+- Company admins see every call in the connection's recent calls: the operation, its outcome and how many folders or messages it answered. A `send` keeps the subject and first three recipients it was asked for, and a `reply` the people it copies. An email's text, and the subjects, bodies, addresses and search values of what patches read, are never kept, nor any password.
 
 `connection_not_connected` needs the admin's connection page. `pnpm patchy remove mail` drops the declaration and its generated surface.

@@ -595,7 +595,7 @@ const connectionView = Effect.fn("ConnectionPage.connectionView")(function* (
             .pipe(Effect.orElseSucceed(() => undefined)),
           yield* ContractLimits.get("pidgeon.sends.daily")
         )
-      : connection.integration === "imap"
+      : connection.integration === "imap" && connection.sending !== null
         ? ImapPage.sentToday(
             connection,
             yield* store.mail

@@ -7,6 +7,7 @@ import { RuntimeLog } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -209,28 +210,66 @@ it.layer(fixture, { excludeTestServices: true })("Sending from a mailbox", (it) 
     })
   );
 
-  it.effect("follows Replace password only when it logs in as the mailbox does", () =>
+  it.effect("takes the mailbox's new password only when told to, at the server it has", () =>
     Effect.gen(function* () {
-      const { smtp, connect, change, stored } = yield* setup;
-      const shared = yield* connect("shared", { ...login, sending });
-      const replaced = yield* change(shared.id, { ...login, password: "a-new-password" });
-      assert.strictEqual((yield* stored(replaced)).password, "a-new-password");
-      assert.isNull(replaced.sending?.paused);
+      const { smtp, other, connect, change, stored } = yield* setup;
+      const { id, sending: before } = yield* connect("rotated", { ...login, sending });
+      const tried = smtp.passwords.length;
+      const kept = yield* change(id, { ...login, password: "a-new-password" });
+      assert.strictEqual((yield* stored(kept)).password, PASSWORD);
+      assert.strictEqual(kept.sending?.revision, before?.revision);
+      assert.lengthOf(smtp.passwords, tried);
+      const both = yield* change(id, {
+        ...login,
+        password: "a-newer-password",
+        sendWithIt: true
+      });
+      assert.deepInclude(yield* stored(both), { host: smtpHost, password: "a-newer-password" });
+      assert.isNull(both.sending?.paused);
       // The SMTP server doesn't know the new one: reading goes on, and sending says why not.
       smtp.script.login = "535 5.7.8 Bad credentials";
-      const halted = yield* change(shared.id, { ...login, password: "a-newer-password" });
-      assert.strictEqual(halted.credentialRevision, replaced.credentialRevision + 1);
-      assert.include(halted.sending?.paused?.reply, "Bad credentials");
-      delete smtp.script.login;
-      const own = yield* connect("own-login", {
+      const halted = yield* change(id, {
         ...login,
-        sending: { ...sending, username: "relay-user", password: "relay-password" }
+        password: "the-newest-password",
+        sendWithIt: true
       });
-      const tried = smtp.passwords.length;
-      const kept = yield* change(own.id, { ...login, password: "a-new-password" });
-      assert.strictEqual((yield* stored(kept)).password, "relay-password");
-      assert.strictEqual(kept.sending?.revision, own.sending?.revision);
-      assert.lengthOf(smtp.passwords, tried);
+      assert.strictEqual(halted.credentialRevision, both.credentialRevision + 1);
+      assert.include(halted.sending?.paused?.reply, "Bad credentials");
+      assert.lengthOf(other.passwords, 0);
+    })
+  );
+
+  it.effect("never writes over a change saved while this one's login was tried", () =>
+    Effect.gen(function* () {
+      const { smtp, connect, change, store, stored } = yield* setup;
+      const run = yield* FiberSet.makeRuntimePromise();
+      const { id } = yield* connect("two-admins", { ...login, sending });
+      smtp.script.onLogin = () => {
+        delete smtp.script.onLogin;
+        return run(
+          Effect.asVoid(change(id, { sending: { ...sending, password: "the-other-admins" } }))
+        );
+      };
+      const late = yield* change(id, { sending: { ...unchanged, saveCopy: false } }).pipe(
+        Effect.flip
+      );
+      assert.instanceOf(late, ConnectionStore.ConnectionChanged);
+      const now = imap(yield* store.get(who.companyId, id));
+      assert.strictEqual((yield* stored(now)).password, "the-other-admins");
+      assert.isTrue(now.sending?.saveCopy);
+    })
+  );
+
+  it.effect("isn't paused by a refusal from before a Test that worked", () =>
+    Effect.gen(function* () {
+      const { connect, store } = yield* setup;
+      const { id, sending: before } = yield* connect("stale-refusal", { ...login, sending });
+      yield* store.test({ ...who, id });
+      yield* store.mail.pause(id, before!.revision, "535 5.7.8 Bad credentials");
+      const now = imap(yield* store.get(who.companyId, id));
+      assert.isNull(now.sending?.paused);
+      yield* store.mail.pause(id, now.sending!.revision, "535 5.7.8 Bad credentials");
+      assert.isNotNull(imap(yield* store.get(who.companyId, id)).sending?.paused);
     })
   );
 

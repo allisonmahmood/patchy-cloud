@@ -607,10 +607,11 @@ keeps out of argv, the environment, state files, `dev.log` and workerd. Both
 mounts read as the key's person; the instance logs each read as a machine call. A
 refused key fails the read `access_denied`, naming `patchy login` then a dev
 restart; an unreachable instance fails it `source_unavailable`; other dev work
-continues. Writes never run live: the daemon answers each Pidgeon send, reply and
-triage and each Notion create, update, trash and restore itself and logs it as
+continues. Writes never run live: the daemon answers each Pidgeon or IMAP send and
+reply, Pidgeon triage and each Notion create, update, trash and restore itself and
+logs it as
 `<viewer> <connection> <summary>: simulated in dev, nothing reached Pidgeon` (or
-`Notion`), the summary naming a send's recipients and subject, or a Notion write's
+`Email (IMAP)` or `Notion`), the summary naming a send's recipients and subject, or a Notion write's
 operation, data source, row and property names.
 Each call logs viewer, handler, outcome and milliseconds, plus
 `ctx.log` output and dev-only failure message/stack, without PostHog delivery.

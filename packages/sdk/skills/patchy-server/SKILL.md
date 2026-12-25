@@ -25,10 +25,10 @@ Fill `fixtures/shared-<alias>.sql` and `fixtures/postgres-<handle>.sql` with inv
 rows for `ctx.shared` tables and Postgres `ctx.connections`, and put invented shared
 files in `fixtures/shared-<alias>/`; restart after fixture or config edits. PostHog,
 Pidgeon, Attio, IMAP, GitHub and Notion have no fixture: `patchy-loop` says what dev reads, and
-`../patchy-pidgeon/SKILL.md` that dev simulates Pidgeon's writes.
+`../patchy-pidgeon/SKILL.md` and `../patchy-imap/SKILL.md` that dev simulates their emails.
 Read `dev.log` for each call's viewer, handler, outcome and milliseconds, `ctx.log`
 output, each thrown error's message and stack, which browsers never receive, and
-each simulated Pidgeon write with its recipients and subject.
+each simulated write, an email's with its recipients and subject.
 Starting with `--json` records full wide events, invocation JSON and simulated
 writes; `dev logs --json` returns `{ ok, log, text }`.
 

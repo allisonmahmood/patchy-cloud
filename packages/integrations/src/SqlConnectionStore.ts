@@ -1039,12 +1039,12 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       }),
       pause: Effect.fn("ConnectionStore.mail.pause")(function* (id, revision, reply) {
         const at = DateTime.formatIso(yield* DateTime.now);
-        yield* mailed(ImapSenders.setPaused(id, revision, { at, reply }));
+        yield* mailed(ImapSenders.pause(id, revision, { at, reply }));
       }),
       look: (key) => mailed(ImapSenders.look(key)),
       claim: (input) => mailed(ImapSenders.claim(input)),
-      settle: (key, outcome) => mailed(ImapSenders.settle(key, outcome)),
-      saved: (key) => mailed(ImapSenders.saved(key)),
+      settle: (attempt, outcome) => mailed(ImapSenders.settle(attempt, outcome)),
+      saved: (attempt) => mailed(ImapSenders.saved(attempt)),
       today: (companyId, id) => mailed(ImapSenders.sentToday(companyId, id))
     };
 

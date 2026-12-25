@@ -853,10 +853,16 @@ const sendDefinition: Call.Integration<
   target,
   writable: (connection) => connection.sending !== null,
   parseCredentials: callDefinition.parseCredentials,
-  hold: (first, deadline, admit, use) =>
-    Effect.flatMap(admit, (admitted) => {
-      const again = Effect.mapError(admit, (error) => error as Runtime.RuntimeError);
-      return use({
+  hold: (first, deadline, admit, use) => {
+    // The login pause stops every call, as its page says, though sending has a login of its own.
+    const again = Effect.gen(function* () {
+      const now = yield* Effect.mapError(admit, (error) => error as Runtime.RuntimeError);
+      const { paused } = now.connection.display;
+      if (paused !== undefined) return yield* new ImapSource.ConnectionPaused({ at: paused.at });
+      return now;
+    });
+    return Effect.flatMap(again, (admitted) =>
+      use({
         ...admitted,
         session: {
           again: Effect.asVoid(again),
@@ -864,8 +870,9 @@ const sendDefinition: Call.Integration<
             hold(first, deadline, again, ({ session }) => originalOn(session, first.id, ref)),
           file: (message) => hold(first, deadline, again, ({ session }) => fileOn(session, message))
         }
-      });
-    })
+      })
+    );
+  }
 };
 export const devReads = Call.devReads(callDefinition);
 export const makeHandlers = Effect.gen(function* () {

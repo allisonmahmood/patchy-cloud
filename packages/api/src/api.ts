@@ -1308,7 +1308,7 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "`idempotency_conflict` sends nothing more, with `details.reason` `in_progress`, `mismatch` or `unconfirmed` " +
           "(the mail server never said, and the key never sends again). An email the server refuses fails " +
           "`source_unavailable` with `details.reason` `refused` and frees its key; `imap.sends.daily` spent fails " +
-          "`source_rate_limited`. Recent calls keep a sent email's subject and first three recipients. " +
+          "`source_rate_limited`. Recent calls keep a send's subject and first three recipients. " +
           "`github.listRepos { connection }`, `github.getRepo { connection, repo }`, " +
           "`github.listWorkflows { connection, repo }`, " +
           "`github.listRuns { connection, repo, branch?, sha?, workflow?, event?, status?, created?, limit?, cursor? }`, " +

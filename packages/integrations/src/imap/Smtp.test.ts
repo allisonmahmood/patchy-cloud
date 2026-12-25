@@ -85,7 +85,6 @@ it.layer(Layer.effect(Certs, ImapTest.certificates([host])), { excludeTestServic
         assert.strictEqual(yield* refused({ starttls: false }, 587), "starttls_unavailable");
         assert.strictEqual(yield* refused({ auth: false }, 465), "login_unsupported");
         // Trusted, but another host's: the refusal names whose it is.
-        const certs = yield* Certs;
         const named = yield* SmtpTest.serve(other);
         const smtp = yield* Smtp.make.pipe(
           Effect.provide(
@@ -103,7 +102,6 @@ it.layer(Layer.effect(Certs, ImapTest.certificates([host])), { excludeTestServic
           assert.include(error.message, "smtp.provider.test");
         }
         assert.lengthOf(named.passwords, 0);
-        assert.isNotEmpty(certs.ca);
       })
     );
 
@@ -145,13 +143,18 @@ it.layer(Layer.effect(Certs, ImapTest.certificates([host])), { excludeTestServic
 
     it.effect("says nothing left when the server refused the email at any step", () =>
       Effect.gen(function* () {
-        const steps: ReadonlyArray<readonly [SmtpTest.Script, boolean]> = [
+        const replies: ReadonlyArray<readonly [SmtpTest.Script, boolean]> = [
           [{ mail: "550 5.7.1 Not your address" }, true],
           [{ recipient: () => "550 5.1.1 Unknown user" }, true],
           [{ data: "451 4.3.0 Try later" }, false],
           [{ accepted: "554 5.7.1 Looks like spam" }, true],
           [{ accepted: "452 4.2.2 Over quota" }, false]
         ];
+        // One command at a time, and the whole envelope at once, as most servers take it.
+        const steps = replies.flatMap(([script, permanent]) => [
+          [script, permanent] as const,
+          [{ ...script, pipelining: true }, permanent] as const
+        ]);
         for (const [script, permanent] of steps) {
           const { send } = yield* setup(script);
           const error = yield* send().pipe(Effect.flip);
@@ -178,9 +181,38 @@ it.layer(Layer.effect(Certs, ImapTest.certificates([host])), { excludeTestServic
         assert.instanceOf(yield* dropped.send().pipe(Effect.flip), Smtp.Unconfirmed);
         const silent = yield* setup({ accepted: "hang" });
         assert.instanceOf(yield* silent.send(300).pipe(Effect.flip), Smtp.Unconfirmed);
+        // An answer that isn't one, and a yes to one recipient before the connection went.
+        for (const script of [
+          { accepted: "354 Go on" },
+          { accepted: "OK, thanks" },
+          {
+            pipelining: true,
+            accepted: "drop",
+            recipient: (address: string) => (address.startsWith("bo@") ? "550 No" : "250 OK")
+          }
+        ]) {
+          const unclear = yield* setup(script);
+          assert.instanceOf(yield* unclear.send().pipe(Effect.flip), Smtp.Unconfirmed);
+        }
         // The server had it both times.
         assert.lengthOf(dropped.served.received, 1);
         assert.lengthOf(silent.served.received, 1);
+      })
+    );
+
+    it.effect("tells the server nothing once it's too late, and leaves no session open", () =>
+      Effect.gen(function* () {
+        const late = yield* setup();
+        const error = yield* late.send(0).pipe(Effect.flip);
+        assert.instanceOf(error, Smtp.Unreachable);
+        assert.strictEqual(error.reason, "timeout");
+        assert.isFalse(late.served.commands.some((line) => line.startsWith("MAIL")));
+        const refused = yield* setup({ login: "535 5.7.8 Bad credentials" });
+        yield* refused.smtp.check(refused.settings()).pipe(Effect.flip);
+        const untaken = yield* setup({ auth: false });
+        yield* untaken.smtp.check(untaken.settings()).pipe(Effect.flip);
+        yield* Effect.sleep("100 millis");
+        for (const { served } of [late, refused, untaken]) assert.strictEqual(served.sessions(), 0);
       })
     );
 

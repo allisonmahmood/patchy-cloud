@@ -1,5 +1,5 @@
 import { ImapEmail, type ImapSnapshot } from "@patchy/api";
-import { ago, checkbox, checkboxFields, type ProductMark } from "@patchy/core";
+import { ago, checkbox, checkboxFields, escapeAttribute, type ProductMark } from "@patchy/core";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as ConnectionStore from "../ConnectionStore.js";
@@ -65,7 +65,7 @@ export const results = {
 };
 /** What recent calls keep of an IMAP call, an attachment's stage and a sent email included. */
 export const logged =
-  "Each call keeps its operation, who made it, when, how long it took and how much it read: rows, or an attachment's size. A sent email also keeps its subject and first three recipients. Of what patches read, subjects, bodies, addresses, search values, attachment filenames and upload tokens are never logged.";
+  "Each call keeps its operation, who made it, when, how long it took and how much it read: rows, or an attachment's size. A send also keeps the subject and first three recipients it was asked for, and a reply the people it copies. Of what patches read, subjects, bodies, addresses, search values, attachment filenames and upload tokens are never logged.";
 
 /** The SMTP port choice, as `ports` is IMAP's: 465 opens TLS at once, 587 starts it. */
 const smtpPorts: ReadonlyArray<{ readonly port: Smtp.Port; readonly label: string }> = [
@@ -411,9 +411,20 @@ export const rotate = {
   title: (name: string) => `Replace the password for ${name}`,
   consequence: (connection: ConnectionStore.Connection) =>
     `Patchy logs in${connection.integration === "imap" ? ` to ${connection.display.host} as ${connection.display.username}` : ""} with the new password before saving it. If it works, Patchy logs in with it again.`,
-  fields: (submitted: Submitted, refusal?: View.Notice) =>
-    Fields.render(newPassword, submitted, refusal, true),
-  shows: ["password"]
+  fields: (submitted: Submitted, refusal?: View.Notice) => {
+    const through = submitted.sendsThrough;
+    const field = Fields.render(newPassword, submitted, refusal, true);
+    return through === undefined
+      ? field
+      : `${field}<input type="hidden" name="sendsThrough" value="${escapeAttribute(through)}">${checkbox({ name: "sendWithIt", value: "1", label: `Send with it too, through ${through}`, checked: submitted.sendWithIt === "1" })}`;
+  },
+  shows: ["password"],
+  /** Asked only where sending logs in under the mailbox's own username, naming where it goes. */
+  initial: (connection: ConnectionStore.Connection): Submitted =>
+    connection.integration === "imap" &&
+    connection.sending?.username === connection.display.username
+      ? { sendsThrough: connection.sending.host, sendWithIt: "1" }
+      : {}
 } as const;
 
 /**
@@ -556,7 +567,12 @@ export const credentials = (
   if (!isUsername(username)) return refused("username");
   if (!isPassword(password)) return refused("password");
   const typed = { host, port: choice.port, security: choice.security, username, password };
-  if (current !== undefined || form.send !== "1") return Senders.submit(typed);
+  if (current !== undefined)
+    return Senders.submit({
+      ...typed,
+      ...(form.sendWithIt === "1" ? { sendWithIt: true as const } : {})
+    });
+  if (form.send !== "1") return Senders.submit(typed);
   const sending = submittedSending(form, typed);
   return "message" in sending ? sending : Senders.submit({ ...typed, sending });
 };

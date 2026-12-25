@@ -227,6 +227,31 @@ const recorded = <E, R>(what: string, effect: Effect.Effect<void, E, R>) =>
     Effect.catch((error) => Effect.logError(`An email ${what}, and recording it failed.`, error))
   );
 
+/** Marks the call's dispatch; a call with no binding has none to mark. */
+const mark = (marking: Effect.Effect<void, never, Binding.Binding>) =>
+  Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding) =>
+    Option.isSome(binding)
+      ? marking.pipe(Effect.provideService(Binding.Binding, binding.value))
+      : Effect.void
+  );
+/**
+ * Asks the ledger about a key. Until it answers, nothing rules out that an earlier attempt sent the
+ * email; and once it says one did, or may have, a refusal of this call never says nothing was sent.
+ */
+const asking = <A extends { readonly _tag: string } | undefined, E, R>(
+  lookup: Effect.Effect<A, E, R>
+) =>
+  mark(WriteDispatch.unresolved).pipe(
+    Effect.andThen(lookup),
+    Effect.tap((found) =>
+      mark(
+        WriteDispatch.resolved(
+          found?._tag === "Sent" || found?._tag === "InProgress" || found?._tag === "Unconfirmed"
+        )
+      )
+    )
+  );
+
 type Prepared = Pick<Compose.Email, "to" | "cc" | "subject" | "thread">;
 const deliver = Effect.fn("Imap.deliver")(function* <R>(
   held: Held<R>,
@@ -240,7 +265,7 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
   const sending = held.connection.sending;
   // `writable` admitted the call, so this is a connection changed since.
   if (sending === null) return yield* new SendingChanged({});
-  const before = yield* mail.look(key).pipe(Effect.mapError(unavailable));
+  const before = yield* asking(mail.look(key)).pipe(Effect.mapError(unavailable));
   if (before !== undefined) return yield* repeated(before);
   if (sending.paused !== null) return yield* new SendingPaused({});
   const prepared = yield* prepare;
@@ -259,6 +284,7 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
       error._tag === "ConnectionChanged" ? new SendingChanged({}) : unavailable(error)
     )
   );
+  const attempt = { connectionId: key.connectionId, key: key.key, messageId: `<${ownId}>` };
   const budget = yield* ContractLimits.get("imap.sends.daily");
   const until = deadline - RESERVE_MS;
   const accepted = yield* Effect.scoped(
@@ -275,11 +301,12 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
         })
       );
       yield* held.session.again;
-      return yield* Effect.uninterruptible(
+      // Waiting for the claim can be cut off; from the claim to the recorded answer, nothing can.
+      return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const claim = yield* mail
-            .claim({ ...key, revision: sending.revision, messageId: `<${ownId}>`, budget })
-            .pipe(Effect.mapError(unavailable));
+          const claim = yield* restore(
+            asking(mail.claim({ ...key, ...attempt, revision: sending.revision, budget }))
+          ).pipe(Effect.mapError(unavailable));
           switch (claim._tag) {
             case "Claimed":
               break;
@@ -300,7 +327,7 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
             Effect.tapError((error) =>
               error._tag === "SmtpUnconfirmed"
                 ? Effect.void
-                : recorded("was refused", mail.settle(key, "refused"))
+                : recorded("was refused", mail.settle(attempt, "refused"))
             ),
             Effect.catchTags({
               SmtpUnconfirmed: () => Effect.fail(new SendConflict({ reason: "unconfirmed" })),
@@ -311,8 +338,11 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
             })
           );
           // A server that puts its own Message-ID in place of Patchy's says which it is.
-          const sent = { messageId: answer.messageId ?? `<${ownId}>`, refused: answer.refused };
-          yield* recorded("was sent", mail.settle(key, sent));
+          const sent = {
+            messageId: answer.messageId ?? attempt.messageId,
+            refused: answer.refused
+          };
+          yield* recorded("was sent", mail.settle(attempt, sent));
           return { ok: true as const, ...sent, savedToSent: false, replayed: false };
         })
       );
@@ -327,17 +357,10 @@ const deliver = Effect.fn("Imap.deliver")(function* <R>(
       Effect.timeoutOrElse({ duration: left, orElse: () => Effect.succeed(false) }),
       Effect.catch(() => Effect.succeed(false))
     ));
-  if (savedToSent) yield* recorded("was sent and filed", mail.saved(key));
+  if (savedToSent) yield* recorded("was sent and filed", mail.saved(attempt));
   return { ...accepted, savedToSent };
 });
 
-/** Marks the call's dispatch; a call with no binding has none to mark. */
-const mark = (marking: Effect.Effect<void, never, Binding.Binding>) =>
-  Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding) =>
-    Option.isSome(binding)
-      ? marking.pipe(Effect.provideService(Binding.Binding, binding.value))
-      : Effect.void
-  );
 /**
  * Whether this key's email may already have gone, found before anything can refuse the call: from
  * then on a refusal, such as a paused connection's, says `applied: "unknown"` and never `false`.
@@ -346,14 +369,15 @@ const earlierSend = <K extends ImapSend>(name: K, input: Inputs[K], context: Cal
   Effect.gen(function* () {
     const { mail } = yield* ConnectionStore.ConnectionStore;
     const key = yield* ledgerKey(name, input, context, context.connectionId);
-    yield* mark(WriteDispatch.unresolved);
-    const found = yield* mail.look(key);
-    yield* mark(WriteDispatch.resolved(found !== undefined && found._tag !== "Mismatch"));
+    yield* asking(mail.look(key));
   }).pipe(Effect.ignore);
 
 // ---------- the rows ----------
 
-/** A sent email in recent calls: its subject and who it went to, never its text. */
+/**
+ * An email in recent calls as it was asked for, never its text: a send's subject and recipients,
+ * and who a reply copies, since the call doesn't name who it answers.
+ */
 const recent = (name: ImapSend): Call.Recent => ({
   parts: (args) => {
     if (!Predicate.isObject(args)) return [name];
@@ -437,7 +461,7 @@ export const rows = <R>() => ({
           const original = yield* held.session.original(input.ref);
           const own = held.connection.sending?.address ?? "";
           const answer = yield* Effect.fromResult(Compose.answering(original, own, isEmail));
-          return { ...answer, ...(yield* recipients(answer.to, input.cc)) };
+          return { ...answer, ...(yield* recipients([answer.to], input.cc)) };
         });
         return yield* deliver(held, key, input.text, context.deadline, prepare);
       }),

@@ -99,7 +99,14 @@ const setup = (
             text: "Has this been paid?\n",
             references: ["<start@supplier.example>"]
           },
-          { uid: 2, day: "2026-10-02", subject: "No sender" }
+          { uid: 2, day: "2026-10-02", subject: "No sender" },
+          {
+            uid: 3,
+            day: "2026-10-03",
+            subject: "As if this mailbox wrote it",
+            from: "invoices@example.test",
+            to: ["everyone@elsewhere.example"]
+          }
         ]
       },
       { path: "Sent", flags: "\\Sent", uidValidity: 8, messages: [] }
@@ -281,6 +288,8 @@ it.layer(fixture, { excludeTestServices: true })("IMAP sends", (it) => {
         code: "invalid_request",
         details: { reason: "no_sender" }
       });
+      // A stranger can claim to be this mailbox: who such a message went to gets nothing.
+      assert.deepInclude(yield* refused(reply(3)), { details: { reason: "own_message" } });
       assert.propertyVal(yield* refused(reply(9)), "code", "not_found");
       assert.propertyVal(
         yield* refused(
@@ -320,6 +329,76 @@ it.layer(fixture, { excludeTestServices: true })("IMAP sends", (it) => {
       // A person who checked sends it under a new key.
       yield* send({ idempotencyKey: "send-key-0002" });
       assert.lengthOf(smtp.received, 2);
+    })
+  );
+
+  it.effect("sends a key once for good, however long ago and whatever was sent since", () =>
+    Effect.gen(function* () {
+      const { smtp, send, age } = yield* setup("for-good");
+      const first = yield* send();
+      yield* age("400 days");
+      yield* send({ idempotencyKey: "send-key-0002" });
+      assert.deepStrictEqual(yield* send(), { ...first, replayed: true });
+      assert.lengthOf(smtp.received, 2);
+    })
+  );
+
+  it.effect("lets only the attempt that has the key say how it ended", () =>
+    Effect.gen(function* () {
+      const { store, connection } = yield* setup("fenced");
+      const key = { companyId: who.companyId, connectionId: connection.id, key: "k", digest: "d" };
+      const claim = (messageId: string) =>
+        store.mail.claim({
+          ...key,
+          messageId,
+          revision: connection.integration === "imap" ? connection.sending!.revision : "",
+          budget: 200
+        });
+      assert.propertyVal(yield* claim("<one@x>"), "_tag", "Claimed");
+      yield* store.mail.settle({ ...key, messageId: "<one@x>" }, "refused");
+      assert.propertyVal(yield* claim("<two@x>"), "_tag", "Claimed");
+      // The first attempt's settlement, tried again after its answer was lost.
+      yield* store.mail.settle({ ...key, messageId: "<one@x>" }, "refused");
+      assert.propertyVal(yield* store.mail.look(key), "_tag", "InProgress");
+      yield* store.mail.settle(
+        { ...key, messageId: "<two@x>" },
+        { messageId: "<server@x>", refused: [] }
+      );
+      assert.deepInclude(yield* store.mail.look(key), { _tag: "Sent", messageId: "<server@x>" });
+    })
+  );
+
+  it.effect("never says nothing was sent while another call is sending it", () =>
+    Effect.gen(function* () {
+      const { smtp, send, refused, dispatches } = yield* setup("racing");
+      const run = yield* FiberSet.makeRuntimePromise();
+      // The other call claims the key once this one looked it up and found nothing.
+      smtp.script.onLogin = () => {
+        delete smtp.script.onLogin;
+        smtp.script.accepted = "drop";
+        return run(Effect.asVoid(refused(send())));
+      };
+      assert.deepInclude(yield* refused(send()), {
+        code: "idempotency_conflict",
+        details: { reason: "in_progress" }
+      });
+      assert.isTrue(dispatches[0]?.uncertain);
+      assert.lengthOf(smtp.received, 1);
+    })
+  );
+
+  it.effect("stops with the mailbox's own login pause, though it has a login of its own", () =>
+    Effect.gen(function* () {
+      const { smtp, store, connection, send, refused } = yield* setup("mailbox-paused");
+      yield* store.pauseLogin({
+        companyId: who.companyId,
+        id: connection.id,
+        credentialRevision: connection.credentialRevision,
+        logins: 1,
+        reply: "AUTHENTICATIONFAILED"
+      });
+      assert.propertyVal(yield* refused(send()), "code", "auth_failed");
+      assert.lengthOf(smtp.commands, 0);
     })
   );
 

@@ -62,7 +62,13 @@ export const distinct = (
 
 /** The original can't be answered safely; `why` finishes "This message can't be replied to". */
 export class CannotReply extends Schema.TaggedError<CannotReply>()("ImapCannotReply", {
-  why: Schema.Literals(["no_sender", "several_senders", "unusable_address", "unreadable"])
+  why: Schema.Literals([
+    "no_sender",
+    "several_senders",
+    "own_message",
+    "unusable_address",
+    "unreadable"
+  ])
 }) {
   readonly code = "invalid_request" as const;
   readonly status = 400;
@@ -72,6 +78,7 @@ export class CannotReply extends Schema.TaggedError<CannotReply>()("ImapCannotRe
   override get message() {
     const why = {
       no_sender: "it names no address to answer",
+      own_message: "it asks for answers at this mailbox itself",
       several_senders: "it asks for answers at more than one address",
       unusable_address: "the address it asks for answers at isn't one Patchy can send to",
       unreadable: "Patchy can't read it"
@@ -87,21 +94,22 @@ const MAX_REFERENCES = 20;
 /**
  * Who a reply goes to and how it threads: Reply-To where the message has one, else From, which
  * must name exactly one address; `Re:` once; and the original's Message-ID after its references.
- * A message the mailbox itself sent, from `own`, is answered to who it went to, as mail apps do.
+ * One that asks for answers at the mailbox itself, `own`, is refused: a stranger can write that
+ * too, so it never says who the message went to should get one.
  */
 export const answering = (
-  original: Pick<ImapMessage, "from" | "to" | "replyTo" | "subject" | "messageId" | "references">,
+  original: Pick<ImapMessage, "from" | "replyTo" | "subject" | "messageId" | "references">,
   own: string,
   isEmail: (value: string) => boolean
-): Result.Result<Pick<Email, "to" | "subject" | "thread">, CannotReply> => {
-  const asked = distinct(
-    (original.replyTo.length > 0 ? original.replyTo : original.from).map(({ address }) => address)
-  );
-  const mine = asked.length === 1 && asked[0]!.toLowerCase() === own.toLowerCase();
-  const to = mine ? distinct(original.to.map(({ address }) => address)) : asked;
-  if (to.length === 0) return Result.fail(new CannotReply({ why: "no_sender" }));
-  if (!mine && to.length > 1) return Result.fail(new CannotReply({ why: "several_senders" }));
-  if (!to.every(isEmail)) return Result.fail(new CannotReply({ why: "unusable_address" }));
+): Result.Result<Pick<Email, "subject" | "thread"> & { readonly to: string }, CannotReply> => {
+  const asked = original.replyTo.length > 0 ? original.replyTo : original.from;
+  const addresses = distinct(asked.map(({ address }) => address));
+  const to = addresses[0];
+  if (to === undefined) return Result.fail(new CannotReply({ why: "no_sender" }));
+  if (addresses.length > 1) return Result.fail(new CannotReply({ why: "several_senders" }));
+  if (to.toLowerCase() === own.toLowerCase())
+    return Result.fail(new CannotReply({ why: "own_message" }));
+  if (!isEmail(to)) return Result.fail(new CannotReply({ why: "unusable_address" }));
   const subject = (original.subject ?? "")
     .replace(/[\x00-\x1f\x7f]+/g, " ")
     .replace(/^\s*(?:re\s*:\s*)+/i, "")
