@@ -91,6 +91,9 @@ export const FetchSlots = Context.Reference<number | Semaphore.Semaphore | undef
   { defaultValue: () => undefined }
 );
 const killGrace = 1_000;
+const overdueWatch = 25;
+/** How far ahead a host's clock may run: it can give a call up this long before it is late here. */
+const clockMargin = 250;
 const idleWatch = 1_000;
 const standbyQuiet = 1_000;
 const standbyRetry = 10_000;
@@ -433,6 +436,18 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     Effect.promise(child.heapExhausted).pipe(
       Effect.timeoutOption(1_000),
       Effect.map(Option.getOrElse(() => false))
+    );
+  /**
+   * Whether a sent call still unanswered had passed its deadline or, sent late, its sending by
+   * `at`. The watchdog ends the process `killGrace` later unless the call answers first, and a bind
+   * waits to see which.
+   */
+  const overdue = (resident: Resident, at: number) =>
+    [...resident.invocations.values()].some(
+      ({ attempt, dispatchedAt, answered }) =>
+        dispatchedAt !== undefined &&
+        answered !== true &&
+        at >= Math.max(attempt.deadline, dispatchedAt)
     );
   const discardStandby = Effect.gen(function* () {
     const previous = standby;
@@ -998,15 +1013,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       const outOfHeap = ended ? yield* heapExhausted(child) : false;
       if (ended) yield* terminate(resident, outOfHeap ? "memory" : "exited");
       else if (resident.rssBytes >= resident.rssLimit.bytes) yield* terminate(resident, "memory");
-      else if (
-        [...resident.invocations.values()].some(
-          ({ attempt, dispatchedAt, answered }) =>
-            dispatchedAt !== undefined &&
-            answered !== true &&
-            now >= Math.max(attempt.deadline, dispatchedAt) + killGrace
-        )
-      )
-        yield* terminate(resident, "deadline");
+      else if (overdue(resident, now - killGrace)) yield* terminate(resident, "deadline");
       else if (now - resident.lastHealthy >= registry["execution.stall"].default)
         yield* terminate(resident, "stall");
       else if (resident.loading && now - resident.startedAt >= limit("execution.process.load"))
@@ -1067,7 +1074,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       )
     );
     yield* checkTask(request.taskId, "bind");
-    const resident = yield* admission.withPermit(
+    const admit = admission.withPermit(
       Effect.gen(function* () {
         if (stopped) return yield* new SupervisorError({ operation: "bind", reason: "stopped" });
         if (companyId !== null && companyId !== request.companyId)
@@ -1234,6 +1241,14 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
         return resident;
       })
     );
+    let resident = yield* admit;
+    // A process holding a call at its deadline may be about to be ended, and would take a new call
+    // with it. Wait, outside admission, until that call answers or the process is reaped, admitting
+    // again each time: the task may have been stopped or bound at a newer epoch meanwhile.
+    while (resident !== undefined && overdue(resident, Date.now() + clockMargin)) {
+      yield* Effect.sleep(overdueWatch);
+      resident = yield* admit;
+    }
     if (resident === undefined) return { bindingEpoch: request.bindingEpoch };
     yield* Deferred.await(resident.ready);
     yield* checkEpoch(request.bindingEpoch, "bind");

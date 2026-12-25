@@ -49,6 +49,10 @@ export default { async fetch(request, env, ctx) {
     const calls = Array.from({ length: input.args.callbacks ?? 0 }, () => ctx.props.callbacks.call({ op: "hold", args: {} }));
     return Response.json({ ok: true, value: await Promise.all(calls) });
   }
+  if (input.handler === "demo.linger") {
+    await ctx.props.callbacks.call({ op: "started", args: {} });
+    await new Promise((resolve) => setTimeout(resolve, input.args.until - Date.now()));
+  }
   if (input.handler === "demo.grow") memory.push(new Uint8Array(input.args.bytes).fill(165));
   if (input.handler === "demo.growAndHold") {
     memory.push(new Uint8Array(input.args.bytes).fill(165));
@@ -814,6 +818,84 @@ it.live(
       Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
     ),
   30_000
+);
+
+it.live(
+  "makes a bind wait out a process whose call outlives its deadline, without holding up its sibling",
+  () =>
+    Effect.gen(function* () {
+      const started = Promise.withResolvers<void>();
+      const host = yield* listener((request, response) => {
+        started.resolve();
+        idleHost(request, response);
+      });
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: largeAggregate
+      });
+      const doomed = yield* bind(supervisor, "ver_overdue");
+      const sibling = yield* bind(supervisor, "ver_sibling");
+      const deadline = Date.now() + 2_000;
+      const lingering = invocation(doomed, host.url, "linger", {
+        deadline,
+        args: { until: deadline + 60_000 }
+      });
+      yield* supervisor.invoke(lingering).pipe(Effect.result, Effect.forkChild);
+      yield* Effect.promise(() => started.promise);
+      // Just before the deadline: a host whose clock runs ahead has already given the call up.
+      yield* Effect.sleep(deadline - 100 - Date.now());
+      const waiting = yield* bind(supervisor, "ver_overdue").pipe(Effect.forkChild);
+      yield* Effect.sleep(150);
+      yield* bind(supervisor, "ver_sibling");
+      expect(yield* supervisor.invoke(invocation(sibling, host.url))).toMatchObject({
+        outcome: "returned",
+        reply: { ok: true, value: "alive" }
+      });
+      expect(waiting.pollUnsafe()).toBeUndefined();
+      const fresh = yield* Fiber.join(waiting);
+      expect(fresh.processGeneration).toBeGreaterThan(sibling.processGeneration!);
+      expect(yield* supervisor.invoke(invocation(fresh, host.url))).toMatchObject({
+        outcome: "returned",
+        reply: { ok: true, value: "alive" }
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
+);
+
+it.live(
+  "keeps a process whose late call answers before its end, and gives it to the waiting bind",
+  () =>
+    Effect.gen(function* () {
+      const started = Promise.withResolvers<void>();
+      const host = yield* listener((request, response) => {
+        started.resolve();
+        idleHost(request, response);
+      });
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: largeAggregate
+      });
+      const loaded = yield* bind(supervisor, "ver_late");
+      const deadline = Date.now() + 2_000;
+      const until = deadline + 300;
+      const late = invocation(loaded, host.url, "linger", { deadline, args: { until } });
+      const answering = yield* supervisor.invoke(late).pipe(Effect.forkChild);
+      yield* Effect.promise(() => started.promise);
+      yield* Effect.sleep(deadline - Date.now());
+      expect((yield* bind(supervisor, "ver_late")).processGeneration).toBe(
+        loaded.processGeneration
+      );
+      expect(Date.now()).toBeGreaterThanOrEqual(until);
+      expect(yield* Fiber.join(answering)).toMatchObject({ outcome: "returned" });
+      expect((yield* supervisor.stats({ bindingEpoch: 1 })).reports).toEqual([]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
 );
 
 it.live(

@@ -147,6 +147,13 @@ names the version and its SHA-256 without the bundle. It makes the same checks
 and waits for a loading process the same way. A supervisor without a live process
 for that version refuses `bundle_required` before any effect, and the host sends
 the bundle; a warm call then moves no bundle bytes.
+A bind to a process holding a call past its deadline waits until that call answers,
+which keeps the process, or the watchdog ends it, so a call sent after a timeout
+isn't killed with it. It starts waiting 250 ms before the deadline, since a host's
+clock can run ahead of the task's. The wait is outside admission, so other versions' binds and
+calls go on, and the bind makes its checks again after it. An invoke doesn't wait:
+a nested call belongs to its parent's process. Calls already running when a deadline
+passes still end with the process.
 The callback proxy checks the immutable attempt, capability, deadline, epoch
 and generation before forwarding and again before delivering a reply. It stamps
 the epoch and generation on forwarded callbacks. A process kill removes its

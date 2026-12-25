@@ -448,6 +448,100 @@ it.live(
 );
 
 it.live(
+  "runs the actions sent right after one that timed out, on a process of their own",
+  () =>
+    Effect.gen(function* () {
+      const platform = yield* SqlClient.SqlClient;
+      const timed: Binding.Binding["Service"] = {
+        ...binding,
+        patchId: "localtimed01",
+        manifest: {
+          ...binding.manifest,
+          tables: {},
+          handlers: {
+            "demo.nap": {
+              kind: "action",
+              args: { ms: { kind: "integer" } },
+              result: { kind: "json" }
+            }
+          }
+        }
+      };
+      yield* platform`INSERT INTO patches (id, company_id, owner_user_id, title, name)
+        VALUES (${timed.patchId}, ${timed.companyId}, 'usr_dev', 'Timed', 'timed-local')`;
+      const gateway = yield* CallbackGateway.make(yield* TableOperations.make);
+      const listener = yield* CallbackGatewayApi.listen().pipe(
+        Effect.provideService(CallbackGateway.CallbackGateway, gateway)
+      );
+      const source = yield* Effect.promise(
+        async () =>
+          (
+            await build({
+              stdin: {
+                contents: `import { action, createGuest, t } from "patchy/server";
+      const nap = action({args:{ms:t.integer()},result:t.json(),handler:async (ctx, {ms}) => {
+        // The separate workerd process does not share the host's TestClock.
+        const waiting = Promise.withResolvers();
+        setTimeout(waiting.resolve, ms);
+        await waiting.promise;
+        return ms;
+      }});
+      export default createGuest({demo:{nap}});`,
+                resolveDir: new URL("../../patchy", import.meta.url).pathname,
+                sourcefile: "timed-invocation-fixture.ts"
+              },
+              bundle: true,
+              write: false,
+              platform: "browser",
+              format: "esm",
+              target: "es2022",
+              conditions: ["development"]
+            })
+          ).outputFiles[0]!.text
+      );
+      const bundle: GuestProtocol.Bundle = {
+        companyId: timed.companyId,
+        patchId: timed.patchId,
+        versionId: timed.versionId,
+        sha256: sha256(source),
+        bundle: source
+      };
+      const executor = yield* Local.make({
+        companyId: timed.companyId,
+        callbackUrls: [listener.url],
+        environment: "test"
+      }).pipe(Effect.provide(WideEvents.layerNoop));
+      yield* executor.bind(bundle);
+      const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
+        Effect.provideService(Executor.Executor, executor),
+        Effect.provideService(ServerBundles.ServerBundles, { load: () => Effect.succeed(bundle) }),
+        Effect.provideService(ContractLimits.overrides, { "tier2.action.deadline": 2_500 })
+      );
+      const nap = (ms: number) =>
+        invocations
+          .call(
+            { handler: "demo.nap", args: { ms } },
+            { ...timed, correlationId: newInternalId("call") }
+          )
+          .pipe(Effect.result);
+      const timedOut = yield* nap(60_000);
+      assert.include(timedOut, { _tag: "Failure" });
+      if (timedOut._tag === "Failure") assert.strictEqual(timedOut.failure.code, "handler_timeout");
+      // Both outlast the second the supervisor gives the timed-out call before it ends its process.
+      assert.deepStrictEqual(
+        (yield* Effect.all([nap(1_500), nap(1_600)], { concurrency: 2 })).map((reply) =>
+          reply._tag === "Success" ? reply.success : reply.failure.code
+        ),
+        [
+          { ok: true, value: 1_500 },
+          { ok: true, value: 1_600 }
+        ]
+      );
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "loads an SDK-built bundle with descriptions, holds its read-only action to reads and keeps its agent tool from pages",
   () =>
     Effect.gen(function* () {
