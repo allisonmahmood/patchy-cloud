@@ -597,6 +597,9 @@ describe("patch-repo commands", () => {
     writeFileSync(path.join(dir, ".agents/skills/patchy-imap/SKILL.md"), "An earlier release's.\n");
     const refreshed = await runCli(["refresh", "--json"], { cwd: dir, env });
     expect(refreshed).toMatchObject({ status: 0 });
+    expect(JSON.parse(refreshed.stdout).warnings).toContain(
+      "Removed the patchy-imap skill, which is now patchy-email. Update AGENTS.md if it names the old one."
+    );
     expect(readFileSync(config, "utf8")).toBe(older);
     expect(readJson(path.join(dir, "patchy/_generated/manifest.json"))).toMatchObject({
       uses: { mail: { kind: "imap", handle: "invoices", id: "conn-invoices", revision: 1 } }

@@ -4,7 +4,7 @@
  */
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { LogEntry, PatchLog } from "@patchy/api";
+import { integrationCalled, type LogEntry, type PatchLog } from "@patchy/api";
 
 /**
  * Text stops after about as much as the page's own bound, since indenting every line of deep
@@ -19,6 +19,12 @@ const decodeLine = Schema.decodeUnknownOption(
 const decodeStack = Schema.decodeUnknownOption(Schema.Struct({ stack: Schema.String }));
 
 type Step = LogEntry["steps"][number];
+
+/** A connection's operation under the name its connection prints, `email.scanMessages`; `--json` keeps the stored one. */
+const stepName = (step: Step) =>
+  step.connection === null
+    ? step.name
+    : step.name.replace(/^[^.]+/, (integration) => integrationCalled(integration));
 
 /** A stack prints as it was thrown; any other details print as one line of JSON. */
 function* logLines(lines: LogEntry["logLines"], indent: string): Generator<string> {
@@ -70,7 +76,7 @@ function* entryLines(entry: LogEntry): Generator<string> {
     const indent = "  ".repeat(level);
     for (const step of children.get(parentId) ?? []) {
       const name = [
-        step.name,
+        stepName(step),
         step.kind === null ? null : `(${step.kind})`,
         step.resource,
         step.connection === null ? null : `on ${step.connection}`
