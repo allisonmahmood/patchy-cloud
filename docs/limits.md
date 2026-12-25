@@ -273,7 +273,7 @@ At a caller deadline, effects are fenced and cancellation begins. It does not pr
 
 ## Runaway code and residency
 
-The execution supervisor probes and samples process CPU/RSS every 250 ms while a process loads or serves a call, and an idle one once its last good probe is a second old. It kills a process still running at its caller deadline plus 1000 ms, after 6000 ms without a successful probe, or at 536870912 bytes RSS. V8's old generation is capped 192 MiB below that line, and a process V8 aborts for heap ends as memory too. Every in-flight attempt is reported to the host for commit-outcome classification; a kill alone never establishes rollback.
+The execution supervisor probes and samples process CPU/RSS every 250 ms while a process loads or serves a call, and an idle one once its last good probe is a second old. It kills a process still running at its caller deadline plus 1000 ms, when a probe has gone 6000 ms without a good answer on two checks running, or at 536870912 bytes RSS. V8's old generation is capped 192 MiB below that line, and a process V8 aborts for heap ends as memory too. Every in-flight attempt is reported to the host for commit-outcome classification; a kill alone never establishes rollback.
 
 Residency permits 12 loaded version processes and 1610612736 bytes aggregate RSS, including the supervisor, bundles, reports and overlapping versions. Enforcement continues while processes are loaded. Memory pressure evicts the largest idle process first; otherwise the oldest idle process goes first. If none is idle, new work receives busy. Processes idle for 600000 ms are reaped.
 

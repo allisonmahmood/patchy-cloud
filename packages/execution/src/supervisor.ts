@@ -227,6 +227,7 @@ interface Standby {
   alive: boolean;
   probing: boolean;
   lastHealthy: number;
+  unansweredSince: number | undefined;
   rssBytes: number;
 }
 
@@ -276,6 +277,10 @@ interface Resident {
   speculative: boolean;
   probing: boolean;
   lastHealthy: number;
+  /** When the first probe since the last good answer was sent, which a stall is timed from. */
+  unansweredSince: number | undefined;
+  /** The last tick found it stalled: the next one, still finding it so, ends it. */
+  doubted: boolean;
   idleSince: number;
   rssBytes: number;
   peakRssBytes: number;
@@ -852,31 +857,46 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     })
   );
 
+  /**
+   * Asks a process whether it is running, one probe at a time. A probe has no time limit of its
+   * own: a late answer still shows the process runs, however busy the box is, and one that never
+   * comes ends with its process.
+   */
   const probe = Effect.fnUntraced(function* (
-    resident: Pick<Resident, "process" | "probing" | "alive" | "lastHealthy">
+    resident: Pick<
+      Resident,
+      "scope" | "process" | "probing" | "alive" | "lastHealthy" | "unansweredSince"
+    >
   ) {
     if (resident.process === undefined || resident.probing || !resident.alive) return;
     resident.probing = true;
+    resident.unansweredSince ??= Date.now();
     yield* workers.get(`${resident.process.url}/healthz`).pipe(
       Effect.tap((response) =>
         response.arrayBuffer.pipe(
           Effect.tap(() =>
             Effect.sync(() => {
-              if (response.status === 200 && resident.alive) resident.lastHealthy = Date.now();
+              if (response.status !== 200 || !resident.alive) return;
+              resident.lastHealthy = Date.now();
+              resident.unansweredSince = undefined;
             })
           )
         )
       ),
-      Effect.timeout(limit("execution.probe.interval")),
       Effect.ignore,
       Effect.ensuring(
         Effect.sync(() => {
           resident.probing = false;
         })
       ),
-      Effect.forkIn(scope)
+      Effect.forkIn(resident.scope)
     );
   });
+  // Timed from when it was asked, not from its last answer, so time the supervisor itself lost, with
+  // nothing asked, doesn't count against a process.
+  const stalled = (entry: Pick<Resident, "unansweredSince">, now: number) =>
+    entry.unansweredSince !== undefined &&
+    now - entry.unansweredSince >= registry["execution.stall"].default;
   const startStandby = Effect.gen(function* () {
     const entry: Standby = {
       scope: yield* Scope.make(),
@@ -886,6 +906,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       alive: true,
       probing: false,
       lastHealthy: Date.now(),
+      unansweredSince: undefined,
       rssBytes: 0
     };
     standby = entry;
@@ -919,8 +940,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       Effect.forkIn(entry.scope)
     );
   });
-  // A healthy standby answers a probe about once a second. One that has missed two, exited or
-  // crossed the kill line is not worth a bind's wait to find out.
+  // A healthy standby answers a probe about once a second. One with no answer for two probes' time,
+  // exited or past the kill line is not worth a bind's wait to find out.
   const standbyFailing = (entry: Standby, now: number) => {
     const child = entry.process?.child;
     return (
@@ -960,7 +981,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       child.exitCode !== null ||
       child.signalCode !== null ||
       entry.rssBytes >= entry.rssLimit.bytes ||
-      now - entry.lastHealthy >= registry["execution.stall"].default
+      stalled(entry, now)
     ) {
       yield* admission.withPermit(
         Effect.suspend(() => (standby === entry ? discardStandby : Effect.void))
@@ -1011,11 +1032,13 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       const ended = child !== undefined && exited(child);
       // V8 aborts a process whose heap passed its cap: that is memory, as the RSS kill is.
       const outOfHeap = ended ? yield* heapExhausted(child) : false;
+      // Found on two ticks running, so an answer that was waiting while this supervisor was frozen
+      // or starved is read in between.
+      const stuck = stalled(resident, now);
       if (ended) yield* terminate(resident, outOfHeap ? "memory" : "exited");
       else if (resident.rssBytes >= resident.rssLimit.bytes) yield* terminate(resident, "memory");
       else if (overdue(resident, now - killGrace)) yield* terminate(resident, "deadline");
-      else if (now - resident.lastHealthy >= registry["execution.stall"].default)
-        yield* terminate(resident, "stall");
+      else if (stuck && resident.doubted) yield* terminate(resident, "stall");
       else if (resident.loading && now - resident.startedAt >= limit("execution.process.load"))
         yield* terminate(resident, "load_failed");
       else if (
@@ -1025,6 +1048,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       )
         yield* terminate(resident, "idle");
       else if (watched) yield* probe(resident);
+      resident.doubted = stuck;
     }
     if (standby !== undefined) yield* watchStandby(standby, now);
     stampPeaks();
@@ -1172,6 +1196,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           speculative: request.speculative === true,
           probing: false,
           lastHealthy: now,
+          unansweredSince: undefined,
+          doubted: false,
           idleSince: now,
           rssBytes: 0,
           peakRssBytes: 0,
@@ -1198,6 +1224,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           resident.process = child;
           // An adopted standby keeps its health clock: a stall that began before the bind counts.
           resident.lastHealthy = prestarted === undefined ? Date.now() : prestarted.lastHealthy;
+          resident.unansweredSince = prestarted?.unansweredSince;
           resident.engine = yield* Engine.make({ url: child.url });
           yield* resident.engine.bind(bundle).pipe(Effect.raceFirst(Deferred.await(resident.dead)));
           yield* sample(resident);

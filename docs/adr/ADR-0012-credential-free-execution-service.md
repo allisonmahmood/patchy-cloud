@@ -163,8 +163,13 @@ The watchdog samples and probes a loading process, or one with a call in flight,
 every 250 ms. A ready process with none is sampled and probed once its last good
 probe is a second old, so a long idle window stays cheap, and one that stops
 answering is watched every tick again. It kills at the caller's absolute
-deadline plus one second, after six seconds without a successful health probe,
-or at 512 MiB RSS. Each process runs V8 with its old generation capped 192 MiB
+deadline plus one second, when a health probe has gone six seconds without a
+good answer, or at 512 MiB RSS. It keeps one probe out at a time and waits for
+its answer however late: on a busy box the supervisor can take a second or two to
+read one, which says nothing about the process. The six seconds run from sending
+the first unanswered probe, and the watchdog must find them passed on two ticks
+running, so an answer that was waiting while the supervisor itself was frozen is
+read before the process is judged. Each process runs V8 with its old generation capped 192 MiB
 below that kill line (320 MiB at the default), so V8 collects garbage before the
 kill instead of growing toward its own heap limit. V8 aborts a process whose live
 heap passes the cap; V8's out-of-heap banner on the process's stderr, which only
@@ -218,9 +223,9 @@ limit is of loaded versions, so a full task holds 12 of them and its standby.
 
 The watchdog samples and probes the standby as it does an idle resident, and
 discards it without a report, since no version ran in it, when it exits, fails to
-sample, crosses the per-process RSS kill line or goes six seconds without
-answering. A bind passes over a standby that has missed two probes and starts its
-own process, and an adopted standby keeps its health clock, so a stall that began
+sample, crosses the per-process RSS kill line or leaves a probe unanswered for
+six seconds. A bind passes over a standby that has not answered for two probes' time and
+starts its own process, and an adopted standby keeps its health clock, so a stall that began
 before the bind counts toward the stall kill. Memory pressure discards the standby
 before evicting any version. After a failed or discarded standby, the next starts
 ten seconds later at the earliest, memory pressure included. A task-wide stop
