@@ -44,7 +44,7 @@ import {
   Session,
   ViewerApi
 } from "@patchy/auth";
-import { Brain } from "@patchy/brain";
+import { Brain, Download } from "@patchy/brain";
 import {
   Companies,
   CompanyPage,
@@ -376,6 +376,21 @@ const teamReach = Layer.effect(
   })
 );
 
+/** The Company Brain's notes, for the two pages of Companies' that need them. */
+const readableNotes = Layer.effect(
+  CompanyPage.ReadableNotes,
+  Effect.map(Brain.Brain, (brain) => brain.count)
+);
+const teamNotes = Layer.effect(
+  TeamsPage.Notes,
+  Effect.map(Brain.Brain, ({ team }) => ({
+    clearExpired: team.clearExpired,
+    has: team.hasNotes,
+    move: team.moveNotes,
+    remove: team.deleteNotes
+  }))
+);
+
 /** The services over a migrated database, with stdout events and optional PostHog delivery. */
 const services = Layer.mergeAll(
   Artifact.layer,
@@ -605,6 +620,7 @@ const app = Layer.mergeAll(
       )
     ),
     ConnectionPages.layer,
+    Download.layer,
     ConnectionPages.modelsRoutes(Pages.notFound)
   ).pipe(Layer.provide(RequestEvents.layer)),
   middleware
@@ -616,7 +632,14 @@ const app = Layer.mergeAll(
  */
 export const layer = Layer.mergeAll(
   HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
-    Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
+    Layer.provide([
+      ownedPatches,
+      companyGuests,
+      readableNotes,
+      teamReach,
+      teamNotes,
+      PortalPages.navigation
+    ])
   ),
   sweeper,
   Layer.effectContext(

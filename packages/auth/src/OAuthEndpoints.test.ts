@@ -630,6 +630,17 @@ it.layer(services)("the authorization server's endpoints", (it) => {
       ])
         assert.include(html, says);
       assert.notInclude(html, "a program on this computer");
+      // Company knowledge is named only where the agent would reach it.
+      const knowledge =
+        "It can look up what Patchy Dev knows, and save what you tell it for you and the colleagues who need it";
+      assert.notInclude(html, knowledge);
+      const setBrain = (on: boolean) =>
+        Companies.Companies.use((companies) =>
+          companies.setBrain({ companyId: DEV_SEED.companyId, on, by: DEV_SEED.userId })
+        );
+      yield* setBrain(true);
+      assert.include(yield* text(yield* consentPage(query)), knowledge);
+      yield* setBrain(false);
       const form = formOf(html);
       assert.deepStrictEqual(
         [form.action, form.userId],

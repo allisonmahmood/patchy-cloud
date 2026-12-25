@@ -15,6 +15,8 @@ import {
   button,
   card,
   choiceGroup,
+  copyButton,
+  copyScriptPath,
   type Column,
   dateLabel,
   dialog,
@@ -63,6 +65,7 @@ export type Action =
   | { readonly kind: "view-agent-access" }
   | { readonly kind: "invite" }
   | { readonly kind: "agent-access" }
+  | { readonly kind: "brain" }
   | {
       readonly kind: "revoke" | "resend" | "role" | "view-guest-removal" | "remove-guest";
       readonly id: string;
@@ -93,6 +96,18 @@ export const OwnedPatches = Context.Reference<
     }) => Effect.Effect<ReadonlyMap<string, number>, SqlError>)
   | undefined
 >("@patchy/companies/CompanyPage/OwnedPatches", { defaultValue: () => undefined });
+
+/**
+ * How many of the Company Brain's notes the viewer can read. The Brain depends on Companies' data
+ * and not the other way, so the server supplies this; left unset, the page counts none.
+ */
+export const ReadableNotes = Context.Reference<
+  | ((viewer: {
+      readonly companyId: string;
+      readonly userId: string;
+    }) => Effect.Effect<number, SqlError>)
+  | undefined
+>("@patchy/companies/CompanyPage/ReadableNotes", { defaultValue: () => undefined });
 
 /** A patch shared with a guest, who shared it and when. */
 export interface GuestPatch {
@@ -203,7 +218,7 @@ const isEmail = Schema.is(
   )
 );
 const decodeRole = Schema.decodeUnknownEffect(Schema.Struct({ role: Users.Role }));
-const decodeAgentAccess = Schema.decodeUnknownEffect(
+const decodeSwitch = Schema.decodeUnknownEffect(
   Schema.Struct({ state: Schema.Literals(["on", "off"]) })
 );
 
@@ -282,25 +297,122 @@ const filterOf = (show: string | null | undefined, query: string | null | undefi
   query: (query ?? "").trim().slice(0, 200)
 });
 
+/** What an agent is asked to bring a wiki in with; smaller models leave most of it out without. */
+const IMPORT_REQUEST =
+  "Fill our company knowledge in Patchy from our wiki. Take one page at a time, section by section: save each section as its own note, in the page's own words, under a title people would search for. Don't summarize; keep the reasons, names and numbers. If only some people can open a page, save it for that team, or skip it and tell me. Where two pages disagree, keep the current one and tell me.";
+
+/** One of the company's two switches as its row and stamp: an admin's form, a member's value. */
+const switched = (
+  viewer: Viewer,
+  spec: {
+    readonly title: string;
+    readonly description?: string;
+    readonly action: string;
+    readonly state: Companies.CompanySwitch;
+  }
+) => {
+  const { on, latest } = spec.state;
+  return {
+    row: settingRow({
+      title: spec.title,
+      ...(spec.description === undefined ? {} : { description: spec.description }),
+      control:
+        viewer.role === "admin"
+          ? switchForm({
+              action: spec.action,
+              label: spec.title,
+              checked: on,
+              fields: `<input type="hidden" name="state" value="${on ? "off" : "on"}">`
+            })
+          : `<strong>${on ? "On" : "Off"}</strong>`
+    }),
+    stamp: latest
+      ? `<span class="meta">Turned ${on ? "on" : "off"} by ${escapeHtml(latest.by.name)} on ${time(latest.at)}</span>`
+      : ""
+  };
+};
+
 /**
- * `/settings/agent-access`: whether the company's agents can use patches, as one setting row, and
- * who changed it last. An admin's row holds the switch; a member's holds the value, and the
- * header names who can change it.
+ * The Company Brain's card. Off, an admin reads what turning it on starts and what it can't
+ * catch; on, everyone gets what to say to fill it, and everything they can read as one file.
+ */
+const brainCard = (
+  viewer: Viewer,
+  brain: Companies.CompanySwitch,
+  accessOn: boolean,
+  notes: number
+) => {
+  const description = [
+    ...(accessOn ? [] : ["Works only while “Agents use patches” is on."]),
+    ...(brain.on || viewer.role !== "admin"
+      ? []
+      : [
+          "Agents already connected start with their next conversation. They save by themselves, each note for the company, a team or one person. Patchy usually stops an amount or a code from reaching more people than the note it came from; it can’t tell when an agent repeats something private in other words."
+        ])
+  ].join(" ");
+  const { row, stamp } = switched(viewer, {
+    title: "Agents remember and share what people tell them",
+    action: "/settings/agent-access/brain",
+    state: brain,
+    ...(description ? { description } : {})
+  });
+  return card({
+    title: "Company Brain",
+    rows: [
+      row,
+      ...(brain.on && accessOn
+        ? [
+            settingRow({
+              title: "Fill it",
+              description: "Tell your agent: “Bring in our wiki.”",
+              control: copyButton(IMPORT_REQUEST, { size: "sm", label: "Copy full request" })
+            }),
+            settingRow({
+              title: "Everything you can read",
+              description: notes === 0 ? "No notes yet" : plural(notes, "note", "notes"),
+              control:
+                notes === 0
+                  ? ""
+                  : linkButton("Download", "/settings/agent-access/notes.md", { size: "sm" })
+            })
+          ]
+        : [])
+    ],
+    ...(stamp ? { foot: stamp } : {})
+  });
+};
+
+/**
+ * `/settings/agent-access`: whether the company's agents can use patches, and whether they keep
+ * what people tell them in its Brain, each as a setting with who changed it last. An admin's row
+ * holds the switch; a member's holds the value, and the header names who can change it.
  */
 const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
   viewer: Viewer,
   refused?: Notice
 ): Effect.fn.Return<Page, SqlError, Users.Users | Companies.Companies> {
   // The viewer's own company: it exists for as long as they can open this page.
-  const access = yield* (yield* Companies.Companies)
+  const companies = yield* Companies.Companies;
+  const access = yield* companies
     .agentAccess(viewer.company.id)
     .pipe(Effect.catchTags({ CompanyNotFound: Effect.die }));
+  const brain = yield* companies
+    .brain(viewer.company.id)
+    .pipe(Effect.catchTags({ CompanyNotFound: Effect.die }));
+  const readable = yield* ReadableNotes;
+  const notes =
+    readable === undefined || !brain.on || !access.on
+      ? 0
+      : yield* readable({ companyId: viewer.company.id, userId: viewer.user.id });
   const admin = viewer.role === "admin";
   const admins = admin ? [] : adminNames(yield* (yield* Users.Users).list(viewer.company.id));
-  const title = "Agents use patches";
-  const latest = access.latest
-    ? `<span class="meta">Turned ${access.on ? "on" : "off"} by ${escapeHtml(access.latest.by.name)} on ${time(access.latest.at)}</span>`
-    : "";
+  const { row, stamp } = switched(viewer, {
+    title: "Agents use patches",
+    description:
+      "People’s own agents (Claude, ChatGPT, Codex…) can use the agent tools in patches they can open, as themselves. Turning it off refuses every agent until it’s back on; nobody’s connection ends.",
+    action: "/settings/agent-access",
+    state: access
+  });
   // What a member can do while it's on: connect their own app.
   const connect =
     !admin && access.on ? linkButton("Connect your app", "/agents/connect", { size: "sm" }) : "";
@@ -309,27 +421,16 @@ const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
     ...(admin ? {} : { meta: [`Only admins can change this. Admins: ${sentenceList(admins)}.`] }),
     cards: [
       noticeHtml(refused),
-      card({
-        rows: [
-          settingRow({
-            title,
-            description:
-              "People’s own agents (Claude, ChatGPT, Codex…) can use the agent tools in patches they can open, as themselves. Turning it off refuses every agent until it’s back on; nobody’s connection ends.",
-            control: admin
-              ? switchForm({
-                  action: "/settings/agent-access",
-                  label: title,
-                  checked: access.on,
-                  fields: `<input type="hidden" name="state" value="${access.on ? "off" : "on"}">`
-                })
-              : `<strong>${access.on ? "On" : "Off"}</strong>`
-          })
-        ],
-        ...(latest || connect ? { foot: `${latest}${connect}` } : {})
-      })
+      card({ rows: [row], ...(stamp || connect ? { foot: `${stamp}${connect}` } : {}) }),
+      brainCard(viewer, brain, access.on, notes)
     ]
   });
-  return { title: "Agent access", ...page, ...(refused ? { status: refused.status } : {}) };
+  return {
+    title: "Agent access",
+    ...page,
+    body: `${page.body}<script defer src="${copyScriptPath}"></script>`,
+    ...(refused ? { status: refused.status } : {})
+  };
 });
 
 /**
@@ -741,40 +842,60 @@ const done = (receipt: string, redirect = "/settings/people"): Page => ({
   receipt
 });
 
-/** Turns agent access on or off; a refusal re-renders Agent access, which the form sat on. */
-const setAgentAccess = Effect.fn("CompanyPage.setAgentAccess")(function* (viewer: Viewer) {
+/** Turns one of the two switches on or off; a refusal re-renders Agent access, which holds both. */
+const turn = Effect.fn("CompanyPage.turn")(function* (
+  viewer: Viewer,
+  which: "agent-access" | "brain"
+) {
   const refused = (message: string, status: number) =>
     renderAgentAccess(viewer, { message, status });
   if (viewer.role !== "admin")
-    return yield* refused("Only an admin can turn agent access on or off.", 403);
+    return yield* refused(
+      `Only an admin can turn ${which === "brain" ? "the Company Brain" : "agent access"} on or off.`,
+      403
+    );
   const request = yield* HttpServerRequest.HttpServerRequest;
-  const form = yield* decodeAgentAccess(
+  const form = yield* decodeSwitch(
     Object.fromEntries(yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES)))
   ).pipe(Effect.catchTags({ SchemaError: () => Effect.succeed(null) }));
   if (form === null) return yield* refused("Choose on or off.", 422);
   const analytics = yield* Analytics.Analytics;
-  const change = (yield* Companies.Companies).setAgentAccess({
-    companyId: viewer.company.id,
-    on: form.state === "on",
-    by: viewer.user.id
-  });
+  const companies = yield* Companies.Companies;
+  const input = { companyId: viewer.company.id, on: form.state === "on", by: viewer.user.id };
+  const change =
+    which === "brain"
+      ? Effect.map(companies.setBrain(input), ({ brain, changed }) => ({ on: brain.on, changed }))
+      : Effect.map(companies.setAgentAccess(input), ({ access, changed }) => ({
+          on: access.on,
+          changed
+        }));
   // A stale form asking for the state it already has changes and reports nothing. The
   // viewer's own company exists for as long as they can submit this form.
-  const { access } = yield* withReportedCommit(change, ({ changed, access }) =>
+  const { on } = yield* withReportedCommit(change, ({ changed, on }) =>
     changed
       ? analytics.track({
-          name: "agent_access.changed",
+          name: which === "brain" ? "brain.changed" : "agent_access.changed",
           principalId: viewer.user.id,
           companyId: viewer.company.id,
-          properties: { on: access.on }
+          properties: { on }
         })
       : Effect.void
   ).pipe(Effect.catchTags({ CompanyNotFound: Effect.die }));
+  const { on: accessOn } = yield* companies
+    .agentAccess(viewer.company.id)
+    .pipe(Effect.catchTags({ CompanyNotFound: Effect.die }));
   return {
     title: "Agent access",
     body: "",
     redirect: "/settings/agent-access",
-    receipt: `Agent access is ${access.on ? "on" : "off"}`
+    receipt:
+      which === "agent-access"
+        ? `Agent access is ${on ? "on" : "off"}`
+        : !on
+          ? "Company Brain is off. Its notes are kept"
+          : accessOn
+            ? "Company Brain is on. Agents use it from their next conversation"
+            : "Company Brain is on. Agents use it once “Agents use patches” is on"
   } satisfies Page;
 });
 
@@ -790,7 +911,8 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
     });
   }
   if (action.kind === "view-agent-access") return yield* renderAgentAccess(viewer);
-  if (action.kind === "agent-access") return yield* setAgentAccess(viewer);
+  if (action.kind === "agent-access" || action.kind === "brain")
+    return yield* turn(viewer, action.kind);
   if (viewer.role !== "admin")
     return yield* refuse(viewer, "Only an admin can manage this company.", 403);
   // Narrowed here, so the effect below keeps the forms that remain.

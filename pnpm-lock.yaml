@@ -276,6 +276,12 @@ importers:
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
+      '@patchy/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@patchy/companies':
+        specifier: workspace:*
+        version: link:../companies
       '@patchy/core':
         specifier: workspace:*
         version: link:../core

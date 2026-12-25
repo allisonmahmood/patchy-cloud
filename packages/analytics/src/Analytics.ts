@@ -237,6 +237,9 @@ export type AnalyticsCatalogue = Catalogue<{
   /** An admin turned the company's agent access on or off. Principal: that admin. */
   readonly "agent_access.changed": { readonly on: boolean };
 
+  /** An admin turned the Company Brain on or off. Principal: that admin. */
+  readonly "brain.changed": { readonly on: boolean };
+
   /** An admin connected an integration to the company. Principal: that admin. */
   readonly "connection.connected": ConnectionSubject;
 

@@ -103,10 +103,15 @@ export class Teams extends Context.Service<
       Team,
       RoleForbidden | InvalidTeamName | TeamNameTaken | TeamNotFound | SqlError
     >;
-    /** Deletes the team and its memberships for good; its history rows stay. */
-    readonly remove: (
-      input: TeamRef
-    ) => Effect.Effect<void, RoleForbidden | TeamNotFound | TeamInUse | SqlError>;
+    /**
+     * Deletes the team and its memberships for good; its history rows stay. `release` takes away
+     * what holds the team, once nothing new can and in the same transaction, and answers what it
+     * did; any failure undoes both.
+     */
+    readonly remove: <A = void, E = never, R = never>(
+      input: TeamRef,
+      release?: Effect.Effect<A, E, R>
+    ) => Effect.Effect<A | undefined, E | RoleForbidden | TeamNotFound | TeamInUse | SqlError, R>;
     readonly members: (
       input: TeamRef
     ) => Effect.Effect<readonly string[], RoleForbidden | TeamNotFound | SqlError>;
@@ -260,22 +265,28 @@ export const make = Effect.gen(function* () {
       })
     )
   );
-  const remove = Effect.fn("Teams.remove")((input: TeamRef) =>
-    sql.withTransaction(
-      Effect.gen(function* () {
-        yield* admin(input);
-        yield* requireTeam(input);
-        // The audience tables' foreign keys refuse the delete while anything names the team, and
-        // a share adding it waits on the row or makes this wait, so one of the two loses.
-        yield* sql`DELETE FROM company_teams WHERE company_id = ${input.companyId} AND id = ${input.teamId}`.pipe(
-          Effect.catchIf(
-            (error) => error.reason._tag === "ConstraintError",
-            (cause) => Effect.fail(new TeamInUse({ teamId: input.teamId, cause }))
-          )
-        );
-        yield* changed(input.companyId);
-      })
-    )
+  const remove = Effect.fn("Teams.remove")(
+    <A = void, E = never, R = never>(input: TeamRef, release?: Effect.Effect<A, E, R>) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* admin(input);
+          yield* requireTeam(input);
+          // Whatever is joining the team holds its row, so this waits for it and stops the next.
+          yield* sql`SELECT id FROM company_teams
+          WHERE company_id = ${input.companyId} AND id = ${input.teamId} FOR UPDATE`;
+          const released = release === undefined ? undefined : yield* release;
+          // The audience tables' foreign keys refuse the delete while anything names the team, and
+          // a share adding it waits on the row or makes this wait, so one of the two loses.
+          yield* sql`DELETE FROM company_teams WHERE company_id = ${input.companyId} AND id = ${input.teamId}`.pipe(
+            Effect.catchIf(
+              (error) => error.reason._tag === "ConstraintError",
+              (cause) => Effect.fail(new TeamInUse({ teamId: input.teamId, cause }))
+            )
+          );
+          yield* changed(input.companyId);
+          return released;
+        })
+      )
   );
   const members = Effect.fn("Teams.members")(function* (input: TeamRef) {
     yield* requireViewer(input);

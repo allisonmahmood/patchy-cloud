@@ -71,6 +71,8 @@ it.effect(
         Brain.Brain,
         Brain.Brain.of({
           search: () => Effect.die("not swept"),
+          count: () => Effect.die("not swept"),
+          all: () => Effect.die("not swept"),
           mine: () => Effect.die("not swept"),
           add: () => Effect.die("not swept"),
           change: () => Effect.die("not swept"),

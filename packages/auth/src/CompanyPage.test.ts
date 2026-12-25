@@ -841,7 +841,8 @@ it.layer(services)("company page and actions", (it) => {
           [`/settings/people/invites/${invite.id}/revoke`, {}],
           [`/settings/people/invites/${invite.id}/resend`, {}],
           [`/settings/people/users/${member.id}/role`, { role: "admin" }],
-          ["/settings/agent-access", { state: "on" }]
+          ["/settings/agent-access", { state: "on" }],
+          ["/settings/agent-access/brain", { state: "on" }]
         ];
         for (const [path, body] of actions) {
           const response = yield* send(path, post(member, body));
@@ -1027,6 +1028,54 @@ it.layer(services)("company page and actions", (it) => {
         assert.deepStrictEqual(
           reported(foreign.company.id).map((event) => event.properties),
           [{ on: true }, { on: false }]
+        );
+      })
+  );
+
+  it.effect(
+    "turns the Company Brain on and off beside agent access, reporting each change once",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* createCompany("company-brain", "Brightline Studio");
+        const companies = yield* Companies.Companies;
+        yield* companies.setAgentAccess({
+          companyId: owner.company.id,
+          on: true,
+          by: owner.user.id
+        });
+        const turn = (state: string) =>
+          send("/settings/agent-access/brain", post(owner.user, { state }));
+        const on = yield* turn("on");
+        redirectedTo(on);
+        assert.strictEqual(
+          yield* landed(owner.user, on),
+          "Company Brain is on. Agents use it from their next conversation"
+        );
+        redirectedTo(yield* turn("on"));
+        const off = yield* turn("off");
+        assert.strictEqual(
+          yield* landed(owner.user, off),
+          "Company Brain is off. Its notes are kept"
+        );
+        assert.strictEqual((yield* turn("maybe")).status, 422);
+        assert.isTrue((yield* companies.agentAccess(owner.company.id)).on);
+        yield* companies.setAgentAccess({
+          companyId: owner.company.id,
+          on: false,
+          by: owner.user.id
+        });
+        assert.strictEqual(
+          yield* landed(owner.user, yield* turn("on")),
+          "Company Brain is on. Agents use it once “Agents use patches” is on"
+        );
+
+        assert.deepStrictEqual(
+          reported(owner.company.id).filter((event) => event.name === "brain.changed"),
+          [true, false, true].map((on) => ({
+            name: "brain.changed" as const,
+            principalId: owner.user.id,
+            properties: { on }
+          }))
         );
       })
   );

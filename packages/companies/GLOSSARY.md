@@ -69,7 +69,7 @@ A throwaway page an agent builds while capturing a look, from the candidate's `l
 _Avoid_: mockup, demo patch
 
 **Team**:
-A named, company-owned set of people, with a stable identity across renames. People may belong to several teams. Admins manage every membership, other admins' and their own included. Members see every team and its roster, read-only. Teams own no patches or connections. An admin deletes a team only while no patch or connection audience names it, in any state; its memberships go with it and its membership changes stay. There is no restore: the way back is a new team.
+A named, company-owned set of people, with a stable identity across renames. People may belong to several teams. Admins manage every membership, other admins' and their own included. Members see every team and its roster, read-only. Teams own no patches or connections. An admin deletes a team only while no patch or connection audience names it, in any state; its memberships go with it and its membership changes stay. Its Company Brain notes go to another team or are deleted, as the admin chooses. There is no restore: the way back is a new team.
 _Avoid_: group, department, role, space
 
 **Team membership**:
@@ -101,7 +101,7 @@ A company's switch, off until an admin turns it on, that lets its people's worke
 _Avoid_: MCP enabled, agent permission, agent mode
 
 **Company Brain switch**:
-A company's second switch, off until an admin turns it on, that lets its people's agents keep and search the company's notes ([Company Brain](../brain/GLOSSARY.md)). Off hides the notes and deletes none, so on again finds them as they were. It keeps who made its latest change and when, as agent access does, and does nothing while agent access is off.
+A company's second switch, off until an admin turns it on, that lets its people's agents keep and search the company's notes ([Company Brain](../brain/GLOSSARY.md)). Its card is on the Agent access page. Off hides the notes and deletes none, so on again finds them as they were. It keeps who made its latest change and when, as agent access does, and does nothing while agent access is off.
 _Avoid_: memory setting, knowledge mode
 
 **Deactivation**:
