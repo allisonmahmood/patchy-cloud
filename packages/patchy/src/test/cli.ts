@@ -404,7 +404,7 @@ export const projectConnections = {
       integration: "imap",
       description: "Synthetic invoices mailbox",
       status: "connected",
-      hint: "patchy add imap/invoices"
+      hint: "patchy add email/invoices"
     },
     {
       id: "conn-triage",
@@ -651,7 +651,7 @@ export const generateProjectResponse = (
       );
       connections[alias] = `./uses/${alias}.js`;
       uses.push({ alias, id: stamp.id, revision: stamp.revision, declaration: stamp });
-      skills.add("patchy-imap");
+      skills.add("patchy-email");
       continue;
     }
     if (declaration.kind === "models") {

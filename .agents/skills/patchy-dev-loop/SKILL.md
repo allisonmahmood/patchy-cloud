@@ -147,7 +147,7 @@ Done when `pnpm dev status` exits 0.
   the suites' scripted Notion (`packages/integrations/src/test/notion.ts`).
   IMAP here is a Dovecot mailbox in Docker on this machine: `pnpm dev up imap`
   starts it under `mail.fernhill.test`, puts the scenario's supplier mail in it,
-  and connects `imap/invoices` through the connect page, with a password that's
+  and connects `email/invoices` through the connect page, with a password that's
   only ever on loopback. It sends too: Mailpit, beside it in Docker, takes what
   published patches send, delivers none of it and shows it at the address `up`
   prints. Without Docker it says so and skips the connection.

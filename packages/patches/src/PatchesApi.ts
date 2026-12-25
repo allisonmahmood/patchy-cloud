@@ -86,7 +86,8 @@ import {
   repoTreeProblem,
   usesRefusal,
   type HandlerDescriptors,
-  type RepoFile
+  type RepoFile,
+  connectionName
 } from "@patchy/api";
 import { Companies, Looks, Teams, Users } from "@patchy/companies";
 import { Cryptography, documentTitle, isPatchIcon } from "@patchy/core";
@@ -1235,10 +1236,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
             versions: new Map(card.versions.map((version) => [version.id, version.versionNumber])),
             people,
             connections: new Map(
-              connections.map((connection) => [
-                connection.id,
-                `${connection.integration}/${connection.handle}`
-              ])
+              connections.map((connection) => [connection.id, connectionName(connection)])
             )
           };
           const bounded = boundLogPage(

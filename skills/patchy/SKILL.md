@@ -54,7 +54,7 @@ flag applies to connections. Wrong-level flags are local errors, exit 1.
 
 For a company connection, run `patchy list connections`, then
 `patchy list connections <integration>/<handle>`, such as `postgres/warehouse` or
-`posthog/product`, `pidgeon/support`, `attio/crm`, `imap/invoices`, `github/platform` or `notion/tasks`, to inspect its snapshot and `takenAt`.
+`posthog/product`, `pidgeon/support`, `attio/crm`, `email/invoices`, `github/platform` or `notion/tasks`, to inspect its snapshot and `takenAt`.
 `list connections --all` also shows offered integrations. A null snapshot means
 unavailable, not an empty source. Select a connected handle and add it from
 the consuming repo with `pnpm patchy add <integration>/<handle> --as <alias>`.
@@ -160,7 +160,7 @@ Use the discovery chain above before adding a dependency.
 `pnpm patchy add posthog/<handle> --as <alias>`,
 `pnpm patchy add pidgeon/<handle> --as <alias>`,
 `pnpm patchy add attio/<handle> --as <alias>`,
-`pnpm patchy add imap/<handle> --as <alias>`,
+`pnpm patchy add email/<handle> --as <alias>`,
 `pnpm patchy add github/<handle> --as <alias>`,
 `pnpm patchy add notion/<handle> --as <alias>`,
 `pnpm patchy add shared-table <patchId>/<table> --as <alias>` or

@@ -20,6 +20,6 @@ Installation already ran. Do not reinstall to start building. Run `pnpm patchy -
 - On tier 2, read `.agents/skills/patchy-server/SKILL.md` before writing handlers.
 - `.agents/skills/patchy-tables/SKILL.md`: owned tables.
 - `.agents/skills/patchy-files/SKILL.md`: owned files.
-- Read declaration skills when using their resources: `.agents/skills/patchy-imap/SKILL.md`, `.agents/skills/patchy-postgres/SKILL.md`, `.agents/skills/patchy-shared-tables/SKILL.md`, or `.agents/skills/patchy-shared-stores/SKILL.md`.
+- Read declaration skills when using their resources: `.agents/skills/patchy-email/SKILL.md`, `.agents/skills/patchy-postgres/SKILL.md`, `.agents/skills/patchy-shared-tables/SKILL.md`, or `.agents/skills/patchy-shared-stores/SKILL.md`.
 
 Run `pnpm typecheck` and, when `package.json` declares it, `pnpm lint` before publishing. Run `pnpm patchy refresh` after editing declarations, changing tier or adding, removing or renaming server modules. Refresh never edits `src/`, `server/` or `helpers/`. Deleting `.patchy/` destroys local rows and files.

@@ -9,7 +9,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { agentTools, PatchIcon, PatchState, capBody } from "@patchy/api";
+import { agentTools, PatchIcon, PatchState, capBody, connectionName } from "@patchy/api";
 import { AgentConnections, pageResponse, Receipt, RequireSession } from "@patchy/auth";
 import { Companies, Users } from "@patchy/companies";
 import { isPatchIcon, patchTitle } from "@patchy/core";
@@ -536,10 +536,7 @@ const logPage = Effect.fn("PatchPages.logPage")(function* (name: string) {
           names: {
             ...names,
             connections: new Map(
-              connections.map((connection) => [
-                connection.id,
-                `${connection.integration}/${connection.handle}`
-              ])
+              connections.map((connection) => [connection.id, connectionName(connection)])
             )
           },
           entries: page.entries,

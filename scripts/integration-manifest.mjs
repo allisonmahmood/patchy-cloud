@@ -1,6 +1,9 @@
 /**
  * @typedef {object} IntegrationRegistration
  * @property {string} name Its kind, and its folder's and modules' name.
+ * @property {string} [called] What people and agents call it and type, `email/invoices`, when not `name`.
+ *   Its `name` stays what connections, sealed credentials, published manifests and wire operations
+ *   keep, none of which can be renamed; typed, both work.
  * @property {string} symbol Its name in identifiers, such as `NotionDeclaration`.
  * @property {number} [schemaOrder] Its place in the released schema unions.
  * @property {number} [kindOrder] Its place in the released list of connection kinds.
@@ -49,8 +52,8 @@ export const integrations = [
   },
   {
     name: "imap",
+    called: "email",
     symbol: "Imap",
-    label: "Email (IMAP)",
     paused: true,
     testing: true,
     schemaOrder: 5,

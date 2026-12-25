@@ -17,7 +17,10 @@ import {
   Manifest,
   normalizeDescriptionText,
   PatchName,
-  type Release
+  type Release,
+  connectionName,
+  integrationCalled,
+  integrationNamed
 } from "@patchy/api";
 import { workerdVersion } from "@patchy/api/guest";
 import { iconGlyphs, isPatchIcon } from "@patchy/core";
@@ -33,7 +36,7 @@ import * as Instance from "./Instance.js";
 import * as Login from "./Login.js";
 import * as Output from "./Output.js";
 import { configFailure, executeConfig, lowerTierUses } from "./executeConfig.js";
-import type { Declaration } from "./config.js";
+import type { Declaration, StoredDeclaration } from "./config.js";
 import {
   ConfigEdit,
   ManagedProject,
@@ -98,6 +101,11 @@ const changeSchema = Schema.Union([
   }),
   Schema.Struct({ kind: Schema.Literal("remove"), alias: Schema.String })
 ]);
+/** A declaration under the name people know its integration by, as their config says it. */
+const calledInConfig = (declaration: StoredDeclaration) =>
+  ("handle" in declaration
+    ? { ...declaration, kind: integrationCalled(declaration.kind) }
+    : declaration) as Declaration;
 const childSchema = Schema.Struct({
   generated: Generated,
   manifest: Manifest,
@@ -629,7 +637,7 @@ export const generate = Effect.fn("Project.generate")(function* (
   const change = Option.isSome(changeText)
     ? yield* parse("Read declaration edit", () => decodeChange(changeText.value))
     : undefined;
-  let removedKind: Declaration["kind"] | undefined;
+  let removedKind: StoredDeclaration["kind"] | undefined;
   let configEdit: typeof ConfigEdit.Type | undefined;
   if (change) {
     const source = yield* fs
@@ -666,7 +674,15 @@ export const generate = Effect.fn("Project.generate")(function* (
       () => import("./editUses.js")
     );
     const edited = yield* Effect.try({
-      try: () => editUses(source, change),
+      // The name people know goes in their config; `change` keeps the stored one, which is what an
+      // earlier release's child, run to write it, knows.
+      try: () =>
+        editUses(
+          source,
+          change.kind === "add"
+            ? { ...change, declaration: calledInConfig(change.declaration) }
+            : change
+        ),
       catch: (cause) =>
         new LocalError({
           message: isUsesEditRefused(cause) ? cause.message : "Could not edit patchy.config.ts.",
@@ -933,7 +949,7 @@ export const refresh = Effect.fn("Project.refresh")(function* (
       {
         ok: true,
         alias: change.alias,
-        declaration: change.declaration,
+        declaration: calledInConfig(change.declaration),
         generated: changed.generated,
         skills: changed.skills,
         addedCapabilities,
@@ -987,6 +1003,12 @@ export const refresh = Effect.fn("Project.refresh")(function* (
   }
 });
 
+/** `email/invoices` as its integration and handle; the integration alone has none. */
+const split = (name: string) => {
+  const slash = name.indexOf("/");
+  return slash === -1 ? [name] : [name.slice(0, slash), name.slice(slash + 1)];
+};
+
 export const add = Effect.fn("Project.add")(function* (
   cwd: string,
   token: Redacted.Redacted,
@@ -1001,10 +1023,9 @@ export const add = Effect.fn("Project.add")(function* (
     });
   const client = yield* Api.client(token);
   const instance = yield* Instance.Instance;
-  const kind = addableKinds.find(
-    (name) => integration === name || integration.startsWith(`${name}/`)
-  );
-  let declaration: Declaration;
+  const [typed = "", handle] = Option.isSome(target) ? [integration] : split(integration);
+  const kind = addableKinds.find((name) => name === integrationNamed(typed));
+  let declaration: StoredDeclaration;
   let defaultAlias: string;
   if (integration === "members") {
     if (Option.isSome(target) || (Option.isSome(as) && as.value !== "members"))
@@ -1016,8 +1037,9 @@ export const add = Effect.fn("Project.add")(function* (
   } else if (kind) {
     const noun = connectionNoun(kind);
     if (Option.isSome(target))
-      return yield* new LocalError({ message: `Use patchy add ${kind}/<handle> [--as <alias>].` });
-    const handle = integration === kind ? undefined : integration.slice(`${kind}/`.length);
+      return yield* new LocalError({
+        message: `Use patchy add ${integrationCalled(kind)}/<handle> [--as <alias>].`
+      });
     const available = yield* client
       .listConnections({ query: { integrations: Api.decodable } })
       .pipe(Effect.catch((error) => refusal(error, "Could not read the connections.")));
@@ -1043,7 +1065,7 @@ export const add = Effect.fn("Project.add")(function* (
       });
     if (connections.length > 1)
       return yield* new LocalError({
-        message: `Choose a ${noun} from patchy list connections:\n${connections.map((connection) => `  patchy add ${kind}/${connection.handle} · ${connection.description}`).join("\n")}`
+        message: `Choose a ${noun} from patchy list connections:\n${connections.map((connection) => `  patchy add ${connectionName(connection)} · ${connection.description}`).join("\n")}`
       });
     const chosen = connections[0]!.handle;
     declaration = { kind, handle: chosen };
@@ -1102,7 +1124,7 @@ export const add = Effect.fn("Project.add")(function* (
     defaultAlias = shared.name;
   } else
     return yield* new LocalError({
-      message: `Use patchy add members, ${connectionKinds.map((kind) => `patchy add ${kind}/<handle>`).join(", ")}, patchy add shared-table <patchId>/<table>, or patchy add shared-store <patchId>/<store>.`
+      message: `Use patchy add members, ${connectionKinds.map((kind) => `patchy add ${integrationCalled(kind)}/<handle>`).join(", ")}, patchy add shared-table <patchId>/<table>, or patchy add shared-store <patchId>/<store>.`
     });
   const alias = Option.getOrElse(as, () => defaultAlias);
   yield* refresh(cwd, token, { kind: "add", alias, declaration });

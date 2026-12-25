@@ -6,6 +6,7 @@
  * companies and people; `up` publishes its patches and writes its history and
  * offline connections (`history.ts`, `connections.ts`).
  */
+import { connectionName } from "../../../packages/api/src/integrationName.js";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -434,7 +435,7 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
   );
   if (reasonless !== undefined)
     return yield* invalid(
-      `${reasonless.integration}/${reasonless.handle} ${reasonless.test === true ? "can't have a test key: only Pidgeon's do" : reasonless.suspended === true ? "can't be suspended: only GitHub's are" : "has no reason of its integration's to need attention"}.`
+      `${connectionName(reasonless)} ${reasonless.test === true ? "can't have a test key: only Pidgeon's do" : reasonless.suspended === true ? "can't be suspended: only GitHub's are" : "has no reason of its integration's to need attention"}.`
     );
   const misread = offlineConnections(scenario).find(
     (connection) =>
@@ -443,12 +444,10 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
   );
   if (misread !== undefined)
     return yield* invalid(
-      `${misread.integration}/${misread.handle} names a reason: only a GitHub connection that needs attention has one.`
+      `${connectionName(misread)} names a reason: only a GitHub connection that needs attention has one.`
     );
   const connections = new Set([
-    ...(scenario.connections ?? []).map(
-      (connection) => `${connection.integration}/${connection.handle}`
-    ),
+    ...(scenario.connections ?? []).map((connection) => connectionName(connection)),
     ...(scenario.models ?? []).map((role) => `models/${role.handle}`)
   ]);
   const unserved = (scenario.models ?? []).find(

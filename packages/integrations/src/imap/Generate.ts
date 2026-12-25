@@ -21,7 +21,7 @@ import type { BoundaryError as ClientBoundaryError, Call, Errors, ${kind} } from
 export type { ImapAddress as Address, ImapCriteria as Criteria, ImapDay as Day, ImapFolder as Folder, ImapMessage as Message, ImapPage as Page, ImapPart as Part, ImapRef as Ref, ImapScanPage as ScanPage, ImapSent as Sent, ImapStaged as Staged, ImapSummary as Summary, ImapUnread as Unread, ErrorCode, ErrorDetails, Errors } from "patchy/client";
 export type BoundaryError = ClientBoundaryError | Errors<"connection_not_declared">;
 // These unions describe known Patchy refusals, not checked or exhaustive TypeScript throws.
-// IMAP's own details: narrow a caught error with isPatchyError(error, code, "imap").
+// Email's own details: narrow a caught error with isPatchyError(error, code, "email").
 export type ReadError =
   | BoundaryError
   | Errors<"invalid_cursor" | "mailbox_reset" | "auth_failed" | "not_found" | "busy" | "source_rate_limited" | "limit_exceeded", \`imap.\${string}\`>;
@@ -61,7 +61,7 @@ ${
 }
 In \`patchy dev\`, reads are this mailbox's real mail, read through Patchy as you.${sends ? " Emails go nowhere there: `send` and `reply` answer as if they had been sent." : ""}
 
-Read \`.agents/skills/patchy-imap/SKILL.md\` before building with it.`;
+Read \`.agents/skills/patchy-email/SKILL.md\` before building with it.`;
 
 const folder = (item: ImapFolder) =>
   `- ${markdown(item.path)}${item.specialUse.length === 0 ? "" : ` (${item.specialUse.join(", ")})`}${item.selectable ? "" : ": holds folders only"}`;
@@ -72,7 +72,7 @@ export const generate = (
   snapshot: ImapSnapshot
 ): Generated => ({
   client: client(snapshot.sending !== undefined),
-  context: `# Email (IMAP) connection
+  context: `# Email connection
 
 Handle: ${markdown(declaration.handle)}
 

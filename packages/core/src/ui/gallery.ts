@@ -715,7 +715,7 @@ const homeParts = demo(
         fix: linkButton("View log", "#rows", { size: "sm" })
       }),
       attentionRow({
-        name: "imap/support",
+        name: "email/support",
         href: "#rows",
         problem: "The mail server refused the password",
         detail: "Paused",

@@ -1,10 +1,12 @@
-import type {
-  ConnectionChangedReason,
-  FallbackDetails,
-  IntegrationAccessReason,
-  IntegrationDetails,
-  IntegrationName,
-  WriteOperation
+import {
+  type ConnectionChangedReason,
+  type FallbackDetails,
+  type IntegrationAccessReason,
+  type IntegrationAlias,
+  type IntegrationDetails,
+  type IntegrationName,
+  type WriteOperation,
+  integrationAliases
 } from "./integrations.generated.js";
 
 /** Lightweight runtime-code contract; the browser acceptance test checks it against packages/api. */
@@ -124,15 +126,26 @@ export class PatchyError<C extends ErrorCode = ErrorCode, O extends string = str
 export type Errors<C extends ErrorCode, O extends string = string> = {
   [K in C]: PatchyError<K, O>;
 }[C];
-/** The integrations whose refusals carry their own details. */
-type Integration = IntegrationName | "models";
+/** The integrations whose refusals carry their own details, by any name people type. */
+type Integration = IntegrationName | IntegrationAlias | "models";
 /**
  * An integration or one of its operations. Each names exactly one integration, so the details
  * it narrows to are never a guess.
  */
 type From = Integration | `${Integration}.${string}`;
+/** The name operations go by: `email.send` is `imap.send`. */
+type Stored<F extends string> = F extends IntegrationAlias
+  ? (typeof integrationAliases)[F]
+  : F extends `${infer Named extends IntegrationAlias}.${infer Operation}`
+    ? `${(typeof integrationAliases)[Named]}.${Operation}`
+    : F;
 /** An operation, or every operation of the integration it names: `posthog` is `posthog.*`. */
-type Operations<F extends From> = F extends `${string}.${string}` ? F : `${F}.${string}`;
+type Operations<F extends From> =
+  Stored<F> extends infer S extends string
+    ? S extends `${string}.${string}`
+      ? S
+      : `${S}.${string}`
+    : never;
 /**
  * Narrows to a Patchy refusal, optionally with this code and from an operation such as
  * `posthog.query` or an integration such as `posthog`, whose details it then carries.
@@ -147,8 +160,9 @@ export function isPatchyError(error: unknown): error is Errors<ErrorCode>;
 export function isPatchyError(
   error: unknown,
   code?: ErrorCode,
-  from?: string
+  named?: string
 ): error is Errors<ErrorCode> {
+  const from = named === undefined ? undefined : storedOperation(named);
   return (
     error instanceof PatchyError &&
     (code === undefined || error.code === code) &&
@@ -157,6 +171,13 @@ export function isPatchyError(
       (error.operation?.startsWith(`${from}.`) ?? false))
   );
 }
+
+const storedOperation = (named: string) => {
+  const [integration = "", ...operation] = named.split(".");
+  return Object.hasOwn(integrationAliases, integration)
+    ? [integrationAliases[integration as IntegrationAlias], ...operation].join(".")
+    : named;
+};
 
 /**
  * Decode both the runtime failure document and the broker's nested error document, recording

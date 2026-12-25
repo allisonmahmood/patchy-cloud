@@ -6,3 +6,4 @@ export const attio = (handle) => ({ kind: "attio", handle });
 export const imap = (handle) => ({ kind: "imap", handle });
 export const github = (handle) => ({ kind: "github", handle });
 export const notion = (handle) => ({ kind: "notion", handle });
+export const email = (handle) => ({ kind: "email", handle });

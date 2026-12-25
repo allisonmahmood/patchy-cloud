@@ -68,7 +68,7 @@ export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDecla
   readonly code = "connection_not_declared" as const;
   readonly status = 400;
   override get message() {
-    return "This IMAP connection is not declared by this version.";
+    return "This email connection is not declared by this version.";
   }
 }
 
