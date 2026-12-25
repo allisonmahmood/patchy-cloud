@@ -279,6 +279,8 @@ interface Resident {
   lastHealthy: number;
   /** When the first probe since the last good answer was sent, which a stall is timed from. */
   unansweredSince: number | undefined;
+  /** The last tick found it stalled: the next one, still finding it so, ends it. */
+  doubted: boolean;
   idleSince: number;
   rssBytes: number;
   peakRssBytes: number;
@@ -858,10 +860,13 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
   /**
    * Asks a process whether it is running, one probe at a time. A probe has no time limit of its
    * own: a late answer still shows the process runs, however busy the box is, and one that never
-   * comes ends as the stall kill ends its process.
+   * comes ends with its process.
    */
   const probe = Effect.fnUntraced(function* (
-    resident: Pick<Resident, "process" | "probing" | "alive" | "lastHealthy" | "unansweredSince">
+    resident: Pick<
+      Resident,
+      "scope" | "process" | "probing" | "alive" | "lastHealthy" | "unansweredSince"
+    >
   ) {
     if (resident.process === undefined || resident.probing || !resident.alive) return;
     resident.probing = true;
@@ -884,7 +889,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           resident.probing = false;
         })
       ),
-      Effect.forkIn(scope)
+      Effect.forkIn(resident.scope)
     );
   });
   // Timed from when it was asked, not from its last answer, so time the supervisor itself lost, with
@@ -935,8 +940,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       Effect.forkIn(entry.scope)
     );
   });
-  // A healthy standby answers a probe about once a second. One that has missed two, exited or
-  // crossed the kill line is not worth a bind's wait to find out.
+  // A healthy standby answers a probe about once a second. One with no answer for two probes' time,
+  // exited or past the kill line is not worth a bind's wait to find out.
   const standbyFailing = (entry: Standby, now: number) => {
     const child = entry.process?.child;
     return (
@@ -1027,10 +1032,13 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       const ended = child !== undefined && exited(child);
       // V8 aborts a process whose heap passed its cap: that is memory, as the RSS kill is.
       const outOfHeap = ended ? yield* heapExhausted(child) : false;
+      // Found on two ticks running, so an answer that was waiting while this supervisor was frozen
+      // or starved is read in between.
+      const stuck = stalled(resident, now);
       if (ended) yield* terminate(resident, outOfHeap ? "memory" : "exited");
       else if (resident.rssBytes >= resident.rssLimit.bytes) yield* terminate(resident, "memory");
       else if (overdue(resident, now - killGrace)) yield* terminate(resident, "deadline");
-      else if (stalled(resident, now)) yield* terminate(resident, "stall");
+      else if (stuck && resident.doubted) yield* terminate(resident, "stall");
       else if (resident.loading && now - resident.startedAt >= limit("execution.process.load"))
         yield* terminate(resident, "load_failed");
       else if (
@@ -1040,6 +1048,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       )
         yield* terminate(resident, "idle");
       else if (watched) yield* probe(resident);
+      resident.doubted = stuck;
     }
     if (standby !== undefined) yield* watchStandby(standby, now);
     stampPeaks();
@@ -1188,6 +1197,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           probing: false,
           lastHealthy: now,
           unansweredSince: undefined,
+          doubted: false,
           idleSince: now,
           rssBytes: 0,
           peakRssBytes: 0,
