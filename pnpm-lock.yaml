@@ -348,8 +348,8 @@ importers:
         specifier: 4.1.7
         version: 4.1.7(effect@4.1.7)
       '@electric-sql/pglite':
-        specifier: 0.5.17
-        version: 0.5.17
+        specifier: 0.6.4
+        version: 0.6.4
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -518,8 +518,8 @@ importers:
         specifier: 4.1.7
         version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@electric-sql/pglite':
-        specifier: 0.5.17
-        version: 0.5.17
+        specifier: 0.6.4
+        version: 0.6.4
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -699,8 +699,8 @@ importers:
   packages/patchy:
     dependencies:
       '@electric-sql/pglite':
-        specifier: 0.5.17
-        version: 0.5.17
+        specifier: 0.6.4
+        version: 0.6.4
       '@preact/signals':
         specifier: 2.11.4
         version: 2.11.4(preact@11.2.0)
@@ -1362,6 +1362,9 @@ packages:
 
   '@electric-sql/pglite@0.5.17':
     resolution: {integrity: sha512-8SvKjiUjaU+0O0dbxjOfN+jXz14TEqDWbwDkYOW1aQ11y/ph2JvFVI27ABBo5nfw+ZfSqy4hKCNlbnbB1TDE+g==}
+
+  '@electric-sql/pglite@0.6.4':
+    resolution: {integrity: sha512-iRuBmkwJ0/vjJ9YQDJC1kk5s1eZI+hiNE9bvLXF7FaO0nvLyYc31l4sek+oDmBkBYz8rJp/XK6gg3SnTdNs0vQ==}
 
   '@embedded-postgres/darwin-arm64@18.7.0-beta.19':
     resolution: {integrity: sha512-cUehAUPzwxweDYLrzYDvAQSV7Ie9+19RbT7m+jhOCQoykjjWFInPu0FB+58k/nlyQ8xIkjEzFg/OTMQg4wgRdw==}
@@ -3501,6 +3504,8 @@ snapshots:
       vitest: 5.1.2(@types/node@22.20.7)(vite@8.4.0(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
 
   '@electric-sql/pglite@0.5.17': {}
+
+  '@electric-sql/pglite@0.6.4': {}
 
   '@embedded-postgres/darwin-arm64@18.7.0-beta.19':
     optional: true
