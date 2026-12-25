@@ -8,7 +8,14 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { Analytics } from "@patchy/analytics";
-import { Integration, capBody, integrations } from "@patchy/api";
+import {
+  Integration,
+  capBody,
+  connectionName,
+  integrationCalled,
+  integrationNamed,
+  integrations
+} from "@patchy/api";
 import { type RequireSession, Session } from "@patchy/auth";
 import { Teams, Users } from "@patchy/companies";
 import { ContractLimits } from "@patchy/limits";
@@ -150,6 +157,11 @@ const actionsOf = (page: IntegrationPage, connection: ConnectionStore.Connection
 const isIntegration = Schema.is(Integration);
 const isPageIntegration = (value: string): value is PageIntegration =>
   isIntegration(value) && value !== "models";
+/** An integration's pages by the name an address or a link gives: `email`, or its older `imap`. */
+const pageNamed = (name: string | null) => {
+  const integration = integrationNamed(name ?? "");
+  return isPageIntegration(integration) ? pages[integration] : undefined;
+};
 const isPageConnection = (connection: ConnectionStore.Connection): connection is PageConnection =>
   connection.integration !== "models";
 /** A connection these pages show, by id; a role isn't found here. */
@@ -241,7 +253,7 @@ const filters = (query: URLSearchParams): View.Filters => {
   const view = query.get("view");
   return {
     q: (query.get("q") ?? "").trim().toLowerCase().slice(0, 100),
-    source: query.get("source") || undefined,
+    source: integrationCalled(query.get("source") ?? "") || undefined,
     view: view === "attention" || view === "paused" || view === "unused" ? view : "all"
   };
 };
@@ -304,8 +316,7 @@ const rowsOf = (
   );
 
 /** The word for replacing an integration's credentials, by its key: "Replace key". */
-const rotateLabel = (integration: string) =>
-  isPageIntegration(integration) ? pages[integration].actions.rotate : "Replace key";
+const rotateLabel = (key: string) => pageNamed(key)?.actions.rotate ?? "Replace key";
 const offersOf = (shown: ReadonlyArray<PageIntegration>) =>
   shown.map((integration) => pages[integration].offer);
 /**
@@ -692,7 +703,7 @@ const connectionPage = Effect.fn("ConnectionPage.connectionPage")(function* (
   const calls =
     admin && tab === "calls" ? yield* recentCalls(viewer, id, people, page.logged) : undefined;
   return {
-    title: `${connection.integration}/${connection.handle}`,
+    title: connectionName(connection),
     ...View.renderConnection({
       connection: view,
       tab,
@@ -893,14 +904,14 @@ export const read = Effect.fn("ConnectionPage.read")(function* (
   switch (target.kind) {
     case "index": {
       // A disconnected connection's integration may have its own words for what that did.
-      const named = query.get("integration");
-      const page = named !== null && isPageIntegration(named) ? pages[named] : undefined;
+      const page = pageNamed(query.get("integration"));
       return yield* index(viewer, query, done && result(page, done));
     }
     case "catalogue":
       return yield* catalogue(viewer);
-    case "connect":
-      if (!isPageIntegration(target.integration))
+    case "connect": {
+      const integration = integrationNamed(target.integration);
+      if (!isPageIntegration(integration))
         return yield* new ConnectionStore.ConnectionNotFound({
           companyId: viewer.company.id,
           lookup: { integration: target.integration, handle: "" }
@@ -909,7 +920,7 @@ export const read = Effect.fn("ConnectionPage.read")(function* (
       // GitHub's filter is a GET of the form: its text and the boxes it had ticked come back.
       return yield* connectForm(
         viewer,
-        target.integration,
+        integration,
         {
           handle: query.get("handle") ?? "",
           description: query.get("description") ?? "",
@@ -918,6 +929,7 @@ export const read = Effect.fn("ConnectionPage.read")(function* (
         undefined,
         query.getAll("repository")
       );
+    }
     case "view":
       // Members read Overview; Calls and Settings refuse them on it.
       if (!admin && target.tab !== "overview")
@@ -1222,7 +1234,7 @@ const act = Effect.fn("ConnectionPage.act")(function* (
     } else {
       yield* store[kind](input);
     }
-    const done = `?result=${kind}${kind === "delete" && integration !== undefined ? `&integration=${integration}` : ""}`;
+    const done = `?result=${kind}${kind === "delete" && integration !== undefined ? `&integration=${integrationCalled(integration)}` : ""}`;
     // A change made in Settings lands back on Settings; Test, Refresh and Resume on Overview.
     const settled =
       kind === "delete"
@@ -1267,13 +1279,14 @@ export const submit = Effect.fn("ConnectionPage.submit")(function* (
   // Refused before the body is read: a member's form never reaches the store.
   if (change.kind === "connect") {
     // An integration these pages don't connect isn't found, for anyone, as reading it answers.
-    if (!isPageIntegration(change.integration))
+    const integration = integrationNamed(change.integration);
+    if (!isPageIntegration(integration))
       return yield* new ConnectionStore.ConnectionNotFound({
         companyId: viewer.company.id,
         lookup: { integration: change.integration, handle: "" }
       });
     if (viewer.role !== "admin") return yield* index(viewer, new URLSearchParams(), forbidden);
-    return yield* connect(viewer, change.integration);
+    return yield* connect(viewer, integration);
   }
   if (viewer.role !== "admin")
     return yield* connectionPage(viewer, change.id, "overview", forbidden);

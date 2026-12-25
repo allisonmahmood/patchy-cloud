@@ -687,7 +687,7 @@
       "repo": "freelancers",
       "tier": 2,
       "owner": "jordan",
-      "connections": ["imap/applications"],
+      "connections": ["email/applications"],
       "description": "Who we've worked with, their rates and their availability.",
       "age": "1 day",
       "opens": {
@@ -702,7 +702,7 @@
           "outcome": "failed",
           "reason": "The mail server refused the password.",
           "connection": {
-            "name": "imap/applications",
+            "name": "email/applications",
             "op": "listMessages",
             "resource": "INBOX"
           },

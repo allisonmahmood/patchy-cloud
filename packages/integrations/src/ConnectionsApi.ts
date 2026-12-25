@@ -6,7 +6,11 @@ import {
   decodesIntegration,
   NotFound,
   PatchyApi,
-  refuse
+  refuse,
+  connectionName,
+  integrationCalled,
+  integrationNamed,
+  type Integration
 } from "@patchy/api";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -69,11 +73,12 @@ export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =
     ) =>
       Effect.gen(function* () {
         const identity = yield* CurrentIdentity;
-        // An integration it doesn't serve answers like an unknown handle, before any lookup, and
+        // Asked by either name. An integration it doesn't serve answers like an unknown handle, before any lookup, and
         // so does a role to a caller that can't read one, as a CLI from before Models.
         const known = connections.integrations.find(
           (name) =>
-            name === integration && (name !== "models" || decodesIntegration(decodes, "models"))
+            name === integrationNamed(integration) &&
+            (name !== "models" || decodesIntegration(decodes, "models"))
         );
         if (known === undefined)
           return yield* new ConnectionStore.ConnectionNotFound({
@@ -104,8 +109,17 @@ export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =
             query.integrations === undefined || query.integrations === "all"
               ? ["postgres"]
               : query.integrations.split(",");
+          /**
+           * A connection as this caller's `patchy add` takes it: a CLI from before an integration
+           * had another name doesn't list that name, and knows only the stored one.
+           */
+          const addable = (row: { readonly integration: Integration; readonly handle: string }) =>
+            asked.includes(integrationCalled(row.integration))
+              ? connectionName(row)
+              : `${row.integration}/${row.handle}`;
+          const decoded = asked.map(integrationNamed);
           const shown = connections.integrations.filter(
-            (integration) => asked.includes(integration) && (integration !== "github" || github)
+            (integration) => decoded.includes(integration) && (integration !== "github" || github)
           );
           const rows = (yield* connections.list(identity.company.id, identity.user.id)).filter(
             (row) => shown.includes(row.integration)
@@ -145,9 +159,9 @@ export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =
                           }
                         : suspended
                           ? {
-                              hint: `The account suspended Patchy Cloud on GitHub, so every call fails source_unavailable until it's unsuspended there. patchy add ${row.integration}/${row.handle} still declares it.`
+                              hint: `The account suspended Patchy Cloud on GitHub, so every call fails source_unavailable until it's unsuspended there. patchy add ${addable(row)} still declares it.`
                             }
-                          : { hint: `patchy add ${row.integration}/${row.handle}` })
+                          : { hint: `patchy add ${addable(row)}` })
                 };
               }),
               ...(query.all

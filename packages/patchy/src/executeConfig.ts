@@ -22,12 +22,13 @@ import {
   SharedStoreDeclaration,
   sharedStoreId,
   sharedTableId,
-  usesRefusal
+  usesRefusal,
+  integrationNamed
 } from "@patchy/api";
 import * as Schema from "effect/Schema";
 import type {
   ColumnKind,
-  Declaration,
+  StoredDeclaration,
   FileStoreDefinition,
   IndexDefinition,
   Json
@@ -79,8 +80,8 @@ export interface ExecutedManifest {
   readonly uses: Readonly<
     Record<
       string,
-      | Extract<Declaration, { readonly kind: "members" }>
-      | (Exclude<Declaration, { readonly kind: "members" }> & {
+      | Extract<StoredDeclaration, { readonly kind: "members" }>
+      | (Exclude<StoredDeclaration, { readonly kind: "members" }> & {
           readonly id: string;
           readonly revision: number;
         })
@@ -90,7 +91,7 @@ export interface ExecutedManifest {
 
 /** Generation resolves declarations on the instance, before there can be local stamps. */
 export type UnresolvedManifest = Omit<ExecutedManifest, "uses"> & {
-  readonly uses: Readonly<Record<string, Declaration>>;
+  readonly uses: Readonly<Record<string, StoredDeclaration>>;
 };
 
 const configSchema = Schema.Struct({
@@ -148,6 +149,28 @@ const isIntegrationDeclaration = <D extends { readonly kind: string }>(
   value: D
 ): value is Extract<D, { readonly kind: (typeof integrationNames)[number] }> =>
   integrationNames.some((kind) => kind === value.kind);
+/**
+ * A config's declarations under their integrations' stored names, which manifests and generation
+ * keep: `{ kind: "email" }` is `imap`'s, and one written before it had that name still says so.
+ */
+const storedKinds = (executed: unknown): unknown => {
+  const uses = field(executed, "uses");
+  if (typeof uses !== "object" || uses === null || Array.isArray(uses)) return executed;
+  return {
+    ...(executed as object),
+    uses: Object.fromEntries(
+      Object.entries(uses).map(([alias, declaration]: [string, unknown]) => {
+        const kind = field(declaration, "kind");
+        return [
+          alias,
+          typeof kind === "string"
+            ? { ...(declaration as object), kind: integrationNamed(kind) }
+            : declaration
+        ];
+      })
+    )
+  };
+};
 const decodeConfig = Schema.decodeUnknownSync(configSchema, { onExcessProperty: "error" });
 const decodeIndex = Schema.decodeUnknownSync(Schema.fromJsonString(generatedIndexSchema));
 const decodeManifest = Schema.decodeUnknownSync(Manifest, { onExcessProperty: "error" });
@@ -337,7 +360,7 @@ const evaluate = async (path: string, source?: string) => {
   const described = describedColumn(executed);
   if (described !== undefined) throw described;
   if (field(executed, "tier") === 0) throw new TierZero();
-  const input = decodeConfig(executed);
+  const input = decodeConfig(storedKinds(executed));
   let config: typeof GenerationManifest.Type;
   try {
     config = decodeGenerationManifest({

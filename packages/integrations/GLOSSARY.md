@@ -1,11 +1,11 @@
 # Integrations
 
-The company capability for connecting outside systems without handing credentials to patches. Postgres, PostHog, Pidgeon, Attio, Email (IMAP), GitHub and Notion connections and their discovered metadata are managed here, and, behind the **Models switch**, model providers and the model roles mapped to them; the `connections` API group exposes their safe metadata to active members. [Companies](../companies/GLOSSARY.md) owns membership and teams, and [Runtime](../runtime/GLOSSARY.md) uses the initiating viewer as the effective principal for connection calls, which also check that the patch's owner may build with the connection.
+The company capability for connecting outside systems without handing credentials to patches. Postgres, PostHog, Pidgeon, Attio, Email, GitHub and Notion connections and their discovered metadata are managed here, and, behind the **Models switch**, model providers and the model roles mapped to them; the `connections` API group exposes their safe metadata to active members. [Companies](../companies/GLOSSARY.md) owns membership and teams, and [Runtime](../runtime/GLOSSARY.md) uses the initiating viewer as the effective principal for connection calls, which also check that the patch's owner may build with the connection.
 
 ## Language
 
 **Integration**:
-A capability Patchy ships for reaching an outside system, the same capability for every company. Postgres, PostHog, Pidgeon, Attio, Email (IMAP), GitHub and Notion connections are built; OAuth integrations such as Salesforce and Gmail remain future work.
+A capability Patchy ships for reaching an outside system, the same capability for every company. Postgres, PostHog, Pidgeon, Attio, Email, GitHub and Notion connections are built; OAuth integrations such as Salesforce and Gmail remain future work.
 _Avoid_: connector, app (Zapier's word), resource (Retool and Windmill's word), toolkit
 
 **Wire row**:
@@ -174,6 +174,10 @@ _Avoid_: pool, rate limit (Attio's own)
 
 **Data source snapshot**:
 An immutable description of the data sources a Notion workspace-owned internal connection can discover, with property ids and types, status groups, relation targets, access and named exclusions. Tier 2 actions resolve property names and types through the version’s snapshot and use Notion property ids for reads and writes, and option ids for the options a write sets, which must be ones the snapshot knows. A write checks the connection's current access, not the snapshot's.
+
+**Stored name**:
+What connections, sealed credentials, published manifests and wire operations keep for an integration, for good: `imap` for Email, whose public name is `email`. The manifest's `called` gives the public name, pages, the CLI and messages show it, and either is taken when typed. Every other integration has one name.
+_Avoid_: kind (a declaration's), slug, alias (a patch's own name for a connection)
 
 **Mailbox snapshot**:
 An immutable description of one IMAP mailbox login: its host, port, security mode and username, the capabilities its server advertised once logged in, and its folders by path with their delimiter, the special-use flags the server sent and whether each is selectable, at most 5,000 and marked truncated past that. Never mail. The folders are hints for generation and context, not limits on calls. Refresh folders takes a new one.

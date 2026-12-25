@@ -600,6 +600,7 @@ import {
   integrationKinds
 } from "./integrationSchemas.generated.js";
 export * from "./integrationSchemas.generated.js";
+import { connectionName } from "./integrationName.js";
 /** A company connection a version declares, bound to its identity and metadata revision. */
 export const ConnectionDeclaration = Schema.Union([...connectionDeclarations, ModelsDeclaration]);
 export type ConnectionDeclaration = typeof ConnectionDeclaration.Type;
@@ -1200,7 +1201,7 @@ export const guestReasonText = (reason: GuestReason): string => {
     case "shared_source":
       return `It reads ${reason.alias}, another patch's shared ${reason.kind}, which only its company can read. Remove ${reason.alias} from the patch to let guests in.`;
     case "connection_blocked":
-      return `It uses ${reason.integration}/${reason.handle}, which blocks guests. Allow guests on that connection, or remove it from the patch.`;
+      return `It uses ${connectionName(reason)}, which blocks guests. Allow guests on that connection, or remove it from the patch.`;
   }
 };
 

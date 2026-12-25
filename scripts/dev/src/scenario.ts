@@ -6,10 +6,12 @@
  * companies and people; `up` publishes its patches and writes its history and
  * offline connections (`history.ts`, `connections.ts`).
  */
+import { connectionName, integrationNamed } from "../../../packages/api/src/integrationName.js";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 import * as SqlClient from "effect/sql/SqlClient";
 import { acceptCurrentTerms } from "@patchy/auth/seed";
 import { Cryptography } from "@patchy/core";
@@ -18,6 +20,16 @@ import { Models } from "@patchy/integrations";
 
 const Slug = Schema.String.check(Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/));
 const Email = Schema.String.check(Schema.isPattern(/^[^@\s]+@[^@\s]+$/));
+/** A connection as `integration/handle`, by either of its integration's names: `imap/invoices` reads as `email/invoices`. */
+const ConnectionName = Schema.NonEmptyString.pipe(
+  Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform((typed) => {
+      const [integration = "", handle = ""] = typed.split("/");
+      return connectionName({ integration: integrationNamed(integration), handle });
+    }),
+    encode: SchemaGetter.transform((name) => name)
+  })
+);
 /** How long before `up` something happened, such as "2 hours" or "30 days". */
 const Ago = Schema.DurationFromString;
 
@@ -80,7 +92,7 @@ const Call = Schema.Struct({
    */
   connection: Schema.optionalKey(
     Schema.Struct({
-      name: Schema.NonEmptyString,
+      name: ConnectionName,
       op: Schema.NonEmptyString,
       resource: Schema.optionalKey(Schema.NonEmptyString)
     })
@@ -120,7 +132,7 @@ export const RepoPatch = Schema.Struct({
   /** The patch's empty state offers "Load sample data"; `up` presses it as the publisher. */
   sampleData: Schema.optionalKey(Schema.Boolean),
   /** The scenario's connections it declares, as `integration/handle`: `up` skips it without them. */
-  connections: Schema.optionalKey(Schema.Array(Schema.String)),
+  connections: Schema.optionalKey(Schema.Array(ConnectionName)),
   /**
    * Shared tables it reads from earlier patches of its company's, by their key and table, under
    * the table's name; `up` declares each with `patchy add shared-table` before publishing it.
@@ -434,7 +446,7 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
   );
   if (reasonless !== undefined)
     return yield* invalid(
-      `${reasonless.integration}/${reasonless.handle} ${reasonless.test === true ? "can't have a test key: only Pidgeon's do" : reasonless.suspended === true ? "can't be suspended: only GitHub's are" : "has no reason of its integration's to need attention"}.`
+      `${connectionName(reasonless)} ${reasonless.test === true ? "can't have a test key: only Pidgeon's do" : reasonless.suspended === true ? "can't be suspended: only GitHub's are" : "has no reason of its integration's to need attention"}.`
     );
   const misread = offlineConnections(scenario).find(
     (connection) =>
@@ -443,12 +455,10 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
   );
   if (misread !== undefined)
     return yield* invalid(
-      `${misread.integration}/${misread.handle} names a reason: only a GitHub connection that needs attention has one.`
+      `${connectionName(misread)} names a reason: only a GitHub connection that needs attention has one.`
     );
   const connections = new Set([
-    ...(scenario.connections ?? []).map(
-      (connection) => `${connection.integration}/${connection.handle}`
-    ),
+    ...(scenario.connections ?? []).map((connection) => connectionName(connection)),
     ...(scenario.models ?? []).map((role) => `models/${role.handle}`)
   ]);
   const unserved = (scenario.models ?? []).find(

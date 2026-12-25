@@ -305,6 +305,11 @@ export type Declaration =
   | { readonly kind: "sharedTable"; readonly patchId: string; readonly table: string }
   | { readonly kind: "sharedStore"; readonly patchId: string; readonly store: string }
   | { readonly kind: "members" };
+/** A declaration once its config is read: under its integration's stored name, `imap` for `email`. */
+export type StoredDeclaration = Exclude<
+  Declaration,
+  { readonly kind: import("./integrations.generated.js").IntegrationAlias }
+>;
 export interface Config {
   readonly name: string;
   readonly tier: 1 | 2 | 3;

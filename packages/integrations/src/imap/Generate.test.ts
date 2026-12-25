@@ -123,7 +123,7 @@ export async function use(ref: Parameters<typeof mail.stageAttachment>[0]["ref"]
   return missed;
 }
 export function recover(error: unknown) {
-  return isPatchyError(error, "idempotency_conflict", "imap") && error.details.reason === "unconfirmed";
+  return isPatchyError(error, "idempotency_conflict", "email") && error.details.reason === "unconfirmed";
 }
 `;
 

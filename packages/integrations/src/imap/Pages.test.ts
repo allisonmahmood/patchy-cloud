@@ -51,7 +51,7 @@ const imap = Layer.unwrap(
     );
   })
 );
-const connectPath = "/settings/integrations/connect/imap";
+const connectPath = "/settings/integrations/connect/email";
 const fields = (handle: string, over: Record<string, string> = {}) => ({
   handle,
   description: "Supplier invoices",
@@ -76,7 +76,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           return index;
         };
         const order = [
-          '<h1 class="title">Connect Email (IMAP)</h1>',
+          '<h1 class="title">Connect Email</h1>',
           '<span class="flow-number">1</span>Check the mailbox',
           "IMAP over TLS 1.2 or later, on port 993, or 143 with STARTTLS",
           "A certificate from a public authority naming the host you type",
@@ -96,7 +96,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           'id="connection-from" name="from"',
           'name="saveCopy" value="1" checked>Save a copy in Sent (Gmail saves its own)',
           '<span class="flow-number">3</span>Name it',
-          '<label class="field-prefix" for="connection-handle">imap/</label>',
+          '<label class="field-prefix" for="connection-handle">email/</label>',
           'id="connection-description"',
           "Once connected",
           "Every member reads the whole mailbox through patches that use it",
@@ -114,6 +114,10 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           assert.notInclude(page.html.slice(page.html.indexOf("<body>")), gone);
         const catalogue = yield* read("/settings/integrations/connect", owner.user);
         assert.include(catalogue.html, `href="${connectPath}"`);
+        // The address it had as imap still opens it, and its form posts to today's.
+        const older = yield* read("/settings/integrations/connect/imap", owner.user);
+        assert.strictEqual(older.status, 200);
+        assert.include(older.html, `<form method="post" action="${connectPath}"`);
       })
     );
 
@@ -216,7 +220,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           mailbox.reply = "OK Logged in";
           const html = yield* Effect.promise(() => tested.text());
           // The refused Test is the page's one notice, with the way out it names.
-          assert.include(html, '<h1 class="title">imap/invoices</h1>');
+          assert.include(html, '<h1 class="title">email/invoices</h1>');
           assert.include(html, '<span class="badge badge-danger">Needs attention</span>');
           assert.include(html, "The mail server refused the login");
           assert.include(html, `<a class="btn btn-sm" href="${path}/rotate">Replace password…</a>`);
@@ -239,12 +243,21 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           const index = yield* read("/settings/integrations", owner.user);
           assert.include(index.html, '<span class="badge badge-danger">Needs attention</span>');
           assert.notInclude(index.html, '<span class="badge">Paused</span>');
+          for (const filter of [
+            "source=email",
+            "source=imap",
+            "q=email/invoices",
+            "q=imap/invoices"
+          ]) {
+            const filtered = yield* read(`/settings/integrations?${filter}`, owner.user);
+            assert.include(filtered.html, `href="${path}"`, filter);
+          }
           const attention = yield* read("/settings/integrations?view=attention", owner.user);
           assert.include(attention.html, `href="${path}"`);
           // Replace password is the shared page, and a new password that works resumes it.
           const replace = yield* read(`${path}/rotate`, owner.user);
           for (const part of [
-            "Replace the password for imap/invoices",
+            "Replace the password for email/invoices",
             `Patchy logs in to ${host} as invoices@example.test with the new password before saving it.`,
             'type="password" id="connection-password"',
             "Test and replace password"
@@ -257,6 +270,8 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           const after = yield* follow(replaced, owner.user);
           assert.include(after.html, "Password replaced and tested.");
           assert.notInclude(after.html, "The mail server refused the password");
+          const deleted = yield* send(`${path}/delete`, post(owner.user));
+          assert.match(deleted.headers.get("location")!, /\?result=delete&integration=email$/);
         })
     );
 
@@ -344,7 +359,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
         assert.include(settings.html, "Enable sending…");
         const enable = yield* read(`${path}/access`, owner.user);
         for (const part of [
-          "Enable sending for imap/invoices",
+          "Enable sending for email/invoices",
           "Patches that use this mailbox can send from it, and so can their guests.",
           'name="smtpUsername" value="invoices@example.test"',
           'name="from" value="invoices@example.test"',

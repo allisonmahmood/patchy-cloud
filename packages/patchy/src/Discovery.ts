@@ -12,7 +12,10 @@ import {
   PatchSummary,
   type PatchStateFilter,
   PrimitiveDetail,
-  WrongState
+  WrongState,
+  connectionName,
+  integrationCalled,
+  integrationNamed
 } from "@patchy/api";
 import * as Api from "./Api.js";
 import { LocalError, RejectedError } from "./CliError.js";
@@ -78,12 +81,14 @@ const connectionLines = (result: typeof Connections.Type) => {
   const lines: string[] = [];
   for (const connection of result.connections) {
     lines.push(
-      `${connection.integration}/${connection.handle}  ${connection.description}  ${connection.status}${connection.kind === undefined ? "" : ` · ${connection.kind} role`}${connection.test === true ? " · test, mail stays in Pidgeon" : ""}${connection.paused === true ? " · needs attention, its password was refused" : ""}${connection.suspended === true ? " · suspended on GitHub" : ""}`,
+      `${connectionName(connection)}  ${connection.description}  ${connection.status}${connection.kind === undefined ? "" : ` · ${connection.kind} role`}${connection.test === true ? " · test, mail stays in Pidgeon" : ""}${connection.paused === true ? " · needs attention, its password was refused" : ""}${connection.suspended === true ? " · suspended on GitHub" : ""}`,
       `  ${connection.hint}`
     );
   }
   for (const offered of result.offered ?? []) {
-    lines.push(`${offered.integration}: ${offered.connected ? "connected" : "not connected"}`);
+    lines.push(
+      `${integrationCalled(offered.integration)}: ${offered.connected ? "connected" : "not connected"}`
+    );
   }
   return lines;
 };
@@ -107,9 +112,7 @@ const primitiveLines = (primitive: PrimitiveDetail) => [
 ];
 
 const connectionDetailLines = (connection: typeof ConnectionDetail.Type) => {
-  const lines = [
-    `${connection.integration}/${connection.handle}  ${connection.description}  ${connection.status}`
-  ];
+  const lines = [`${connectionName(connection)}  ${connection.description}  ${connection.status}`];
   if (connection.integration === "models")
     return connection.snapshot === null
       ? [...lines, "Snapshot: unavailable"]
@@ -123,15 +126,17 @@ const connectionDetailLines = (connection: typeof ConnectionDetail.Type) => {
 };
 
 /**
- * `postgres/warehouse` names one connection. A bare handle names the only connection with it; with
- * none, it is asked for as Postgres, as before other integrations, so the instance answers.
+ * `postgres/warehouse` names one connection; `email/invoices` may also be typed `imap/invoices`. A
+ * bare handle names the only connection with it; with none, it is asked for as Postgres, as before
+ * other integrations, so the instance answers.
  */
-const connectionName = Effect.fn("Discovery.connectionName")(function* (
+const namedConnection = Effect.fn("Discovery.namedConnection")(function* (
   client: Api.Client,
   name: string
 ) {
   const parts = name.split("/");
-  if (parts.length === 2 && parts[0] && parts[1]) return [parts[0], parts[1]] as const;
+  if (parts.length === 2 && parts[0] && parts[1])
+    return [integrationNamed(parts[0]), parts[1]] as const;
   if (parts.length !== 1)
     return yield* new LocalError({
       message: "Use list connections <integration>/<handle>, such as postgres/warehouse."
@@ -142,7 +147,7 @@ const connectionName = Effect.fn("Discovery.connectionName")(function* (
   const named = listed.connections.filter((connection) => connection.handle === name);
   if (named.length > 1)
     return yield* new LocalError({
-      message: `Several connections are named ${name}; name one:\n${named.map((connection) => `  patchy list connections ${connection.integration}/${name}`).join("\n")}`
+      message: `Several connections are named ${name}; name one:\n${named.map((connection) => `  patchy list connections ${connectionName(connection)}`).join("\n")}`
     });
   return [named[0]?.integration ?? "postgres", name] as const;
 });
@@ -181,7 +186,7 @@ export const list = Effect.fn("Discovery.list")(function* (
   const client = yield* Api.client(token);
   if (isConnectionPath) {
     if (detail !== undefined) {
-      const [integration, handle] = yield* connectionName(client, detail);
+      const [integration, handle] = yield* namedConnection(client, detail);
       const result = yield* client
         .getIntegrationConnection({
           params: { integration, handle },

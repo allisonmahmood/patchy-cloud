@@ -19,11 +19,11 @@ import * as ImapSource from "../imap/Source.js";
 const repo = new URL("../../../../", import.meta.url);
 /** A file of this repo, from its root. */
 export const repoFile = (path: string) => readFileSync(new URL(path, repo), "utf8");
-/** The fenced block of the `patchy-imap` skill that follows the line `label`, such as "`server/importer.ts`:". */
+/** The fenced block of the `patchy-email` skill that follows the line `label`, such as "`server/importer.ts`:". */
 export const skillBlock = (label: string) => {
-  const skill = repoFile("packages/sdk/skills/patchy-imap/SKILL.md");
+  const skill = repoFile("packages/sdk/skills/patchy-email/SKILL.md");
   const at = skill.indexOf(`\n${label}\n`);
-  if (at === -1) throw new Error(`The patchy-imap skill has no block after ${label}.`);
+  if (at === -1) throw new Error(`The patchy-email skill has no block after ${label}.`);
   const open = skill.indexOf("```ts\n", at);
   return skill.slice(open + "```ts\n".length, skill.indexOf("\n```", open + 1));
 };

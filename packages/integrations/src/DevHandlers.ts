@@ -1,4 +1,10 @@
-import { encodeRecent, decodeRecent, mapWireRows, type IntegrationWire } from "@patchy/api";
+import {
+  encodeRecent,
+  decodeRecent,
+  mapWireRows,
+  type IntegrationWire,
+  connectionName
+} from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
@@ -105,7 +111,10 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
           yield* options.simulated({
             integration: integration.wire.name,
             viewerId: binding.identity.user.id,
-            connection: `${integration.wire.name}/${declaration.handle}`,
+            connection: connectionName({
+              integration: integration.wire.name,
+              handle: declaration.handle
+            }),
             operation:
               Predicate.hasProperty(input, "operation") && Predicate.isString(input.operation)
                 ? input.operation

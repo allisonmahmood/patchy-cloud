@@ -39,5 +39,5 @@ export default defineConfig({
       "Imported attachments keyed by <folder, URI-encoded>.<UIDVALIDITY>/<UID>/<part>; the bytes as the sender attached them."
     )
   },
-  uses: { mail: { kind: "imap", handle: "invoices" } }
+  uses: { mail: { kind: "email", handle: "invoices" } }
 });

@@ -723,7 +723,9 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
           "saying which. No answer names a role's provider. A bare all or all=true also includes " +
           "every offered integration's connected state. integrations names, comma-separated, the " +
           "integrations the caller decodes, such as postgres,posthog; only those connections and " +
-          "offers are listed, and unknown names are ignored. Omitted, or the integrations=all that " +
+          "offers are listed, and unknown names are ignored. A mailbox answers to email or imap, " +
+          "and always says `imap`; naming email makes its hint `patchy add email/<handle>`, which " +
+          "older CLIs don't take. Omitted, or the integrations=all that " +
           "CLIs from release 10 send, lists Postgres only, the shape those CLIs decode. No " +
           "snapshots, credentials or business rows. Responses are private, no-store."
       )

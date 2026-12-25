@@ -129,7 +129,7 @@ describe("what needs an admin among a company's connections", () => {
       },
       {
         id: "invoices",
-        name: "imap/invoices",
+        name: "email/invoices",
         mark: { icon: "mail" },
         problem: "Paused: the mail server refused the password",
         detail: "1 patch can't read it",
@@ -152,8 +152,8 @@ describe("what needs an admin among a company's connections", () => {
         ({ name, mark }) => [name, mark]
       )
     ).toEqual([
-      ["imap/studio", { logo: "gmail" }],
-      ["imap/support", { icon: "mail" }]
+      ["email/studio", { logo: "gmail" }],
+      ["email/support", { icon: "mail" }]
     ]);
   });
 
@@ -254,7 +254,7 @@ describe("what needs an admin among a company's connections", () => {
     expect(found).toEqual([
       {
         id: "orders",
-        name: "imap/orders",
+        name: "email/orders",
         mark: { icon: "mail" },
         problem: "Sending stopped: the SMTP server refused the login",
         fix: { label: "Change sending…", href: "/settings/integrations/orders/access" }

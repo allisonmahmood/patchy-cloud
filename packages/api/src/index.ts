@@ -15,6 +15,7 @@ export * as GuestProtocol from "./guest.js";
 export * from "./install.js";
 export * from "./cli.js";
 
+export * from "./integrationName.js";
 export * from "./integrationWire.js";
 export * from "./integrationWires.js";
 export * from "./integrationRecent.js";

@@ -21,7 +21,7 @@ export const connectionLabels = {
   posthog: "PostHog",
   pidgeon: "Pidgeon",
   attio: "Attio",
-  imap: "Email (IMAP)",
+  imap: "Email",
   github: "GitHub",
   notion: "Notion"
 } as const;
@@ -30,7 +30,7 @@ export const connectionSkills = {
   posthog: "patchy-posthog",
   pidgeon: "patchy-pidgeon",
   attio: "patchy-attio",
-  imap: "patchy-imap",
+  imap: "patchy-email",
   github: "patchy-github",
   notion: "patchy-notion"
 } as const;

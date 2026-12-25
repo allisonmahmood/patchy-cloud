@@ -25,7 +25,7 @@ Fill `fixtures/shared-<alias>.sql` and `fixtures/postgres-<handle>.sql` with inv
 rows for `ctx.shared` tables and Postgres `ctx.connections`, and put invented shared
 files in `fixtures/shared-<alias>/`; restart after fixture or config edits. PostHog,
 Pidgeon, Attio, IMAP, GitHub and Notion have no fixture: `patchy-loop` says what dev reads, and
-`../patchy-pidgeon/SKILL.md` and `../patchy-imap/SKILL.md` that dev simulates their emails.
+`../patchy-pidgeon/SKILL.md` and `../patchy-email/SKILL.md` that dev simulates their emails.
 Read `dev.log` for each call's viewer, handler, outcome and milliseconds, `ctx.log`
 output, each thrown error's message and stack, which browsers never receive, and
 each simulated write, an email's with its recipients and subject.
@@ -210,7 +210,7 @@ Notion calls belong in actions, not subscribed queries. The host enforces this k
 if code bypasses the TypeScript context. A Pidgeon send takes the draft key the
 page made for that email, passed in the action's arguments; read
 `../patchy-pidgeon/SKILL.md`. Attio's reads are in `../patchy-attio/SKILL.md`, and a
-mailbox's in `../patchy-imap/SKILL.md`.
+mailbox's in `../patchy-email/SKILL.md`.
 
 ### Atomic mutations
 
