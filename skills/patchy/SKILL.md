@@ -58,7 +58,7 @@ For a company connection, run `patchy list connections`, then
 `list connections --all` also shows offered integrations. A null snapshot means
 unavailable, not an empty source. Select a connected handle and add it from
 the consuming repo with `pnpm patchy add <integration>/<handle> --as <alias>`.
-`add postgres`, `add posthog`, `add pidgeon`, `add attio`, `add imap`, `add github` or `add notion` selects that integration's sole connected
+`add postgres`, `add posthog`, `add pidgeon`, `add attio`, `add email`, `add github` or `add notion` selects that integration's sole connected
 connection; with several, it lists choices from `list connections` and stops.
 
 All levels accept `--json`. Top-level success is `{ patches, connections }`

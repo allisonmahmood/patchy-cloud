@@ -115,6 +115,27 @@ it.layer(Platform)("scenarios", (it) => {
         expect(error.message).toContain(team === "missing" ? "names a team" : "owner must belong");
       }).pipe(Effect.scoped)
     );
+  it.effect("reads a mailbox a patch names by its integration's stored name", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(path.join(root, "scenarios", "older"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, "scenarios", "older", "scenario.json"),
+        `{"company":{"name":"Older","handle":"older"},"publisher":"a",
+          "people":[{"key":"a","name":"A","email":"a@older.example","role":"admin"}],
+          "connections":[{"integration":"imap","handle":"invoices","state":"connected","description":"Invoices"}],
+          "patches":[{"repo":"desk","tier":2,"description":"Desk","connections":["imap/invoices"],
+            "calls":[{"by":"a","handler":"mail.list","kind":"action","outcome":"succeeded","ago":"1 hour",
+              "connection":{"name":"imap/invoices","op":"listMessages"}}]}]}`
+      );
+      const { scenario } = yield* loadScenario(root, "older");
+      expect(scenario.patches).toMatchObject([
+        { connections: ["email/invoices"], calls: [{ connection: { name: "email/invoices" } }] }
+      ]);
+    }).pipe(Effect.scoped)
+  );
   it.effect("refuses a patch naming a connection the scenario doesn't make", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

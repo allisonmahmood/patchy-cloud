@@ -126,8 +126,9 @@ const connectionDetailLines = (connection: typeof ConnectionDetail.Type) => {
 };
 
 /**
- * `postgres/warehouse` names one connection; `email/invoices` may also be typed `imap/invoices`. A bare handle names the only connection with it; with
- * none, it is asked for as Postgres, as before other integrations, so the instance answers.
+ * `postgres/warehouse` names one connection; `email/invoices` may also be typed `imap/invoices`. A
+ * bare handle names the only connection with it; with none, it is asked for as Postgres, as before
+ * other integrations, so the instance answers.
  */
 const namedConnection = Effect.fn("Discovery.namedConnection")(function* (
   client: Api.Client,

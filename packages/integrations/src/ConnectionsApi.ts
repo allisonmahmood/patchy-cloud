@@ -117,8 +117,9 @@ export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =
             asked.includes(integrationCalled(row.integration))
               ? connectionName(row)
               : `${row.integration}/${row.handle}`;
+          const decoded = asked.map(integrationNamed);
           const shown = connections.integrations.filter(
-            (integration) => asked.includes(integration) && (integration !== "github" || github)
+            (integration) => decoded.includes(integration) && (integration !== "github" || github)
           );
           const rows = (yield* connections.list(identity.company.id, identity.user.id)).filter(
             (row) => shown.includes(row.integration)

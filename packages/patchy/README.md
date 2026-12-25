@@ -430,7 +430,7 @@ import {
   posthog,
   pidgeon,
   attio,
-  imap,
+  email,
   github,
   sharedTable
 } from "patchy/config";
@@ -457,7 +457,7 @@ export default defineConfig({
     analytics: posthog("product"),
     support: pidgeon("support"),
     crm: attio("crm"),
-    invoices: imap("invoices"),
+    invoices: email("invoices"),
     repos: github("platform"),
     contacts: sharedTable("abcdefghijkl", "contacts")
   }
@@ -702,9 +702,12 @@ instance's release tarball as described above.
 | `patchy add members`                                                                                                                                                                                                                                                                                                                                                                                                                                  | Adds the fixed `members` declaration, typed client and `patchy-members` skill. No id, revision stamp or fixture.                                                                                                                                                                                                                                                                                                                                                                                     | `{ ok, alias: "members", declaration: { kind: "members" }, generated, skills, addedCapabilities, warnings }`            |
 | `patchy remove <alias>`                                                                                                                                                                                                                                                                                                                                                                                                                               | Reverses the declaration and generated output; removes an unused declaration skill. Leaves any fixture. Refuses `remove members` while a configured `t.member()` column exists.                                                                                                                                                                                                                                                                                                                      | `{ ok, alias, removed, addedCapabilities, warnings }`                                                                   |
 
-`patchy add postgres`, `patchy add posthog`, `patchy add pidgeon`, `patchy add attio`, `patchy add imap`, `patchy add github`, `patchy add notion` or `patchy add models` selects that integration's sole connected
+`patchy add postgres`, `patchy add posthog`, `patchy add pidgeon`, `patchy add attio`, `patchy add email`, `patchy add github`, `patchy add notion` or `patchy add models` selects that integration's sole connected
 connection; with several it lists copy-ready choices from `list connections` and stops.
 With none, it names `/settings/integrations`.
+
+A mailbox is `email`, and `imap` still works typed or in a config. `--json` always says `imap`, its
+stored name, in `integration` and `declaration.kind`.
 
 `patchy add models/<handle> [--as <alias>]` declares a model role an instance with Models on
 lists, as `{ kind: "models", handle }`, and generates its typed client: `decide` for a decision

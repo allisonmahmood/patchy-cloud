@@ -581,6 +581,9 @@ it.layer(layer)("connections group", (it) => {
         integration: "imap",
         hint: "patchy add email/invoices"
       });
+      // The public name alone asks for it too.
+      const byName = yield* api.listConnections({ query: { integrations: "email" } });
+      assert.deepEqual(byName, named);
       for (const integration of ["email", "imap"])
         assert.deepInclude(
           yield* api.getIntegrationConnection({

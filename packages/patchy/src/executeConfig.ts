@@ -155,7 +155,7 @@ const isIntegrationDeclaration = <D extends { readonly kind: string }>(
  */
 const storedKinds = (executed: unknown): unknown => {
   const uses = field(executed, "uses");
-  if (typeof uses !== "object" || uses === null) return executed;
+  if (typeof uses !== "object" || uses === null || Array.isArray(uses)) return executed;
   return {
     ...(executed as object),
     uses: Object.fromEntries(

@@ -1,4 +1,4 @@
-import { decodeRecent } from "@patchy/api";
+import { decodeRecent, integrationNamed } from "@patchy/api";
 import {
   ago,
   badge,
@@ -407,9 +407,10 @@ export const catalogue = (
 
 /** Rows the filters keep; a member's view never narrows to Unused. */
 const matches = (row: Row, filters: Filters) =>
-  (filters.q === "" ||
-    name(row).toLowerCase().includes(filters.q) ||
-    row.description.toLowerCase().includes(filters.q)) &&
+  // A search or link from before the integration had this name says its stored one.
+  [name(row), `${integrationNamed(row.integration.key)}/${row.handle}`, row.description].some(
+    (text) => text.toLowerCase().includes(filters.q)
+  ) &&
   (filters.source === undefined || row.integration.key === filters.source) &&
   (filters.view === "all" ||
     (filters.view === "attention"

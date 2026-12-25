@@ -243,9 +243,14 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           const index = yield* read("/settings/integrations", owner.user);
           assert.include(index.html, '<span class="badge badge-danger">Needs attention</span>');
           assert.notInclude(index.html, '<span class="badge">Paused</span>');
-          for (const source of ["email", "imap"]) {
-            const filtered = yield* read(`/settings/integrations?source=${source}`, owner.user);
-            assert.include(filtered.html, `href="${path}"`, source);
+          for (const filter of [
+            "source=email",
+            "source=imap",
+            "q=email/invoices",
+            "q=imap/invoices"
+          ]) {
+            const filtered = yield* read(`/settings/integrations?${filter}`, owner.user);
+            assert.include(filtered.html, `href="${path}"`, filter);
           }
           const attention = yield* read("/settings/integrations?view=attention", owner.user);
           assert.include(attention.html, `href="${path}"`);
@@ -265,6 +270,8 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           const after = yield* follow(replaced, owner.user);
           assert.include(after.html, "Password replaced and tested.");
           assert.notInclude(after.html, "The mail server refused the password");
+          const deleted = yield* send(`${path}/delete`, post(owner.user));
+          assert.match(deleted.headers.get("location")!, /\?result=delete&integration=email$/);
         })
     );
 
