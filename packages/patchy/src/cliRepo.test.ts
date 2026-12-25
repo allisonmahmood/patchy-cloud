@@ -547,7 +547,7 @@ describe("patch-repo commands", () => {
   it("adds an IMAP declaration with its context and skill, and removes them again", async () => {
     const instance = await stubInstance(projectHandler);
     const dir = tier2ProjectTree(instance.url);
-    const result = await runCli(["add", "imap/invoices", "--as", "mail", "--json"], {
+    const result = await runCli(["add", "email/invoices", "--as", "mail", "--json"], {
       cwd: dir,
       env
     });
@@ -555,15 +555,15 @@ describe("patch-repo commands", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({
       ok: true,
       alias: "mail",
-      declaration: { kind: "imap", handle: "invoices" },
+      declaration: { kind: "email", handle: "invoices" },
       generated: expect.arrayContaining([
         "patchy/_generated/uses/mail.ts",
         "patchy/_generated/context/mail.md"
       ]),
-      skills: [...coreProjectSkills, "patchy-imap", "patchy-server"].sort()
+      skills: [...coreProjectSkills, "patchy-email", "patchy-server"].sort()
     });
     expect(readFileSync(path.join(dir, "patchy.config.ts"), "utf8")).toContain(
-      '"mail": { kind: "imap", handle: "invoices" }'
+      '"mail": { kind: "email", handle: "invoices" }'
     );
     expect(readJson(path.join(dir, "patchy/_generated/manifest.json"))).toMatchObject({
       uses: { mail: { kind: "imap", handle: "invoices", id: "conn-invoices", revision: 1 } }
@@ -573,13 +573,47 @@ describe("patch-repo commands", () => {
       "Mailbox: <code>invoices@acme.example</code> at <code>imap.example.com</code>, port 993 (TLS)"
     );
     expect(context).toContain("- <code>Sent</code> (\\Sent)");
-    expect(existsSync(path.join(dir, ".agents/skills/patchy-imap/SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-email/SKILL.md"))).toBe(true);
     expect(existsSync(path.join(dir, "fixtures"))).toBe(false);
     const removed = await runCli(["remove", "mail", "--json"], { cwd: dir, env });
     expect(removed).toMatchObject({ status: 0, stderr: "" });
-    expect(readFileSync(path.join(dir, "patchy.config.ts"), "utf8")).not.toContain("imap");
+    expect(readFileSync(path.join(dir, "patchy.config.ts"), "utf8")).not.toContain("email");
     expect(existsSync(path.join(dir, "patchy/_generated/context/mail.md"))).toBe(false);
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-email"))).toBe(false);
+  });
+
+  it("keeps a repo that calls email imap as it is, and takes either name typed", async () => {
+    const instance = await stubInstance(projectHandler);
+    const dir = tier2ProjectTree(instance.url);
+    // As a release from before the name left it: the older kind, and the skill under the older name.
+    const config = path.join(dir, "patchy.config.ts");
+    const older = readFileSync(config, "utf8").replace(
+      /uses: \{\}/,
+      'uses: { mail: { kind: "imap", handle: "invoices" } }'
+    );
+    expect(older).toContain('kind: "imap"');
+    writeFileSync(config, older);
+    mkdirSync(path.join(dir, ".agents/skills/patchy-imap"), { recursive: true });
+    writeFileSync(path.join(dir, ".agents/skills/patchy-imap/SKILL.md"), "An earlier release's.\n");
+    const refreshed = await runCli(["refresh", "--json"], { cwd: dir, env });
+    expect(refreshed).toMatchObject({ status: 0 });
+    expect(readFileSync(config, "utf8")).toBe(older);
+    expect(readJson(path.join(dir, "patchy/_generated/manifest.json"))).toMatchObject({
+      uses: { mail: { kind: "imap", handle: "invoices", id: "conn-invoices", revision: 1 } }
+    });
     expect(existsSync(path.join(dir, ".agents/skills/patchy-imap"))).toBe(false);
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-email/SKILL.md"))).toBe(true);
+    const added = await runCli(["add", "imap/invoices", "--as", "inbox", "--json"], {
+      cwd: dir,
+      env
+    });
+    expect(added).toMatchObject({ status: 0 });
+    expect(readFileSync(config, "utf8")).toContain(
+      '"inbox": { kind: "email", handle: "invoices" }'
+    );
+    expect(readJson(path.join(dir, "patchy/_generated/manifest.json"))).toMatchObject({
+      uses: { mail: { kind: "imap" }, inbox: { kind: "imap" } }
+    });
   });
 
   it("adds a model role with the client its kind gives, and says why a paused one isn't added", async () => {

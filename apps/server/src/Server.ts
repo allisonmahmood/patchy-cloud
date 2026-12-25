@@ -23,7 +23,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { Analytics, WideEventsPostHog } from "@patchy/analytics";
-import { PatchyApi } from "@patchy/api";
+import { PatchyApi, connectionName } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import {
   AgentConnections,
@@ -338,7 +338,7 @@ const teamReach = Layer.effect(
             const role = connection.integration === "models";
             return {
               id: connection.id,
-              label: `${connection.integration}/${connection.handle}`,
+              label: connectionName(connection),
               teamIds: connection.teamIds,
               href: !role
                 ? connectionPath(connection.id)

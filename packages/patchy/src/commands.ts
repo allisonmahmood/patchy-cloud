@@ -74,7 +74,8 @@ import {
   SubmissionId,
   type SubmissionKind,
   Submissions,
-  Withdrawn
+  Withdrawn,
+  integrationCalled
 } from "@patchy/api";
 import { Cryptography, documentTitle } from "@patchy/core";
 import { checkLook, type LookFiles } from "@patchy/core/look";
@@ -2260,7 +2261,7 @@ const add = Command.make(
   {
     integration: Argument.String("integration").pipe(
       Argument.withDescription(
-        `members, ${integrationNames.map((name) => `${name}/<handle>`).join(", ")}, shared-table or shared-store`
+        `members, ${integrationNames.map((name) => `${integrationCalled(name)}/<handle>`).join(", ")}, shared-table or shared-store`
       )
     ),
     target: Argument.String("target").pipe(

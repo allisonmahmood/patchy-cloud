@@ -25,7 +25,7 @@ import * as Source from "./Source.js";
 type Connection = Extract<ConnectionStore.Connection, { readonly integration: "imap" }>;
 type Submitted = Readonly<Record<string, string | undefined>>;
 
-export const integration = { key: "imap", label: "Email (IMAP)", mark: { icon: "mail" } } as const;
+export const integration = { key: "email", label: "Email", mark: { icon: "mail" } } as const;
 /** A mailbox's mark: Gmail's logo on Gmail's server, which Google Workspace mailboxes share, else the envelope. */
 export const mark = (connection: Connection): ProductMark =>
   connection.display.host === "imap.gmail.com" ? { logo: "gmail" } : integration.mark;

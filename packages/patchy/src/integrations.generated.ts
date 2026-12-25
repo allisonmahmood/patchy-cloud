@@ -19,6 +19,9 @@ export const integrationNames = [
   "notion"
 ] as const;
 export type IntegrationName = (typeof integrationNames)[number];
+/** The integration each other name people type stands for: `email` is `imap`. */
+export const integrationAliases = { email: "imap" } as const;
+export type IntegrationAlias = keyof typeof integrationAliases;
 /** Every integration operation a patch can call. */
 export type IntegrationOperation =
   | "postgres.list"

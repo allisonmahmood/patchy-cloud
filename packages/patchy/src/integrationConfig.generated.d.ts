@@ -15,7 +15,7 @@ export declare const pidgeon: <const Handle extends string>(
 export declare const attio: <const Handle extends string>(
   handle: Handle
 ) => { kind: "attio"; handle: Handle };
-/** The company's Email (IMAP) connection with this handle. */
+/** The company's Email connection with this handle. Called `email` now; this name still works. */
 export declare const imap: <const Handle extends string>(
   handle: Handle
 ) => { kind: "imap"; handle: Handle };
@@ -27,6 +27,10 @@ export declare const github: <const Handle extends string>(
 export declare const notion: <const Handle extends string>(
   handle: Handle
 ) => { kind: "notion"; handle: Handle };
+/** The company's Email connection with this handle. */
+export declare const email: <const Handle extends string>(
+  handle: Handle
+) => { kind: "email"; handle: Handle };
 export type IntegrationDeclaration =
   | Readonly<ReturnType<typeof postgres>>
   | Readonly<ReturnType<typeof posthog>>
@@ -34,4 +38,5 @@ export type IntegrationDeclaration =
   | Readonly<ReturnType<typeof attio>>
   | Readonly<ReturnType<typeof imap>>
   | Readonly<ReturnType<typeof github>>
-  | Readonly<ReturnType<typeof notion>>;
+  | Readonly<ReturnType<typeof notion>>
+  | Readonly<ReturnType<typeof email>>;

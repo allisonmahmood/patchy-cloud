@@ -9,6 +9,7 @@
  * launcher, the worker agent launchers with their folder and state, and
  * `environment.json`, the manifest the card is printed from.
  */
+import { connectionName } from "../../../packages/api/src/integrationName.js";
 import { Users } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
 import { CredentialKeys, type GithubSource, PidgeonSource } from "@patchy/integrations";
@@ -657,7 +658,7 @@ const connectSource = Effect.fn("connectSource")(function* (
   key: Redacted.Redacted<string>,
   address: string
 ) {
-  const name = `${connection.integration}/${connection.handle}`;
+  const name = connectionName(connection);
   // Where it got to, for a failure's message; Playwright's own error stays redacted.
   let step = "starting the browser";
   yield* Effect.tryPromise({
@@ -702,7 +703,7 @@ const connectAttio = Effect.fn("connectAttio")(function* (
   connection: Extract<LiveConnection, { readonly integration: "attio" }>,
   key: Redacted.Redacted<string>
 ) {
-  const name = `${connection.integration}/${connection.handle}`;
+  const name = connectionName(connection);
   let step = "starting the browser";
   return yield* Effect.tryPromise({
     try: async () => {
@@ -745,7 +746,7 @@ const connectImap = Effect.fn("connectImap")(function* (
   connection: Extract<LiveConnection, { readonly integration: "imap" }>,
   login: Login
 ) {
-  const name = `${connection.integration}/${connection.handle}`;
+  const name = connectionName(connection);
   let step = "starting the browser";
   return yield* Effect.tryPromise({
     try: async () => {
@@ -759,7 +760,7 @@ const connectImap = Effect.fn("connectImap")(function* (
         );
         if ((await page.getByRole("link", { name, exact: true }).count()) > 0) return false;
         step = "filling in the connect form";
-        await page.goto(`${apiUrl}/settings/integrations/connect/imap`);
+        await page.goto(`${apiUrl}/settings/integrations/connect/email`);
         await page.locator("#connection-handle").fill(connection.handle);
         await page.locator("#connection-description").fill(connection.description);
         await page.locator("#connection-host").fill(login.host);
@@ -988,7 +989,7 @@ const materialize = Effect.fn("materialize")(function* (
   // Connections not made, so the patches declaring them can't publish either.
   const skipped = new Set<string>();
   for (const connection of connections) {
-    const name = `${connection.integration}/${connection.handle}`;
+    const name = connectionName(connection);
     // IMAP's mailbox is this machine's own, in Docker; `down` removes it.
     if (connection.integration === "imap") {
       const login = yield* mailboxFor(layout, plan, scenarioDir, scenario, connection);

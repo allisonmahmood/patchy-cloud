@@ -279,7 +279,7 @@ const withAlias = <F extends Schema.Struct.Fields>(input: Schema.Struct<F>) =>
   Schema.Struct({ connection: DefinitionName, ...input.fields });
 export const imapWire = integrationWire({
   name: "imap",
-  label: "IMAP",
+  label: "Email",
   operations: {
     listFolders: {
       op: "imap.listFolders",

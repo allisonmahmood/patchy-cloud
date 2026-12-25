@@ -45,6 +45,8 @@ export const integrationKinds = [
   "models",
   "notion"
 ] as const;
+/** What people and agents call an integration and type for it, where it isn't its name. */
+export const integrationsCalled: Readonly<Record<string, string>> = { imap: "email" };
 export const connectionDeclarations = [
   PostgresDeclaration,
   PostHogDeclaration,
