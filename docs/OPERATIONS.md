@@ -127,10 +127,12 @@ redirect, and needs no Attio configuration of its own.
 ### Email (IMAP)
 
 An IMAP connection keeps the mailbox's password, encrypted under this keyring
-together with the host, port, security and username it may be sent to. The
-server connects out to each mailbox's host on port 993 or 143, from the host
-tasks' own public addresses, which change on every deploy, and needs no IMAP
-configuration of its own. `start.ts` reaches public addresses only; the
+together with the host, port, security and username it may be sent to. One that
+sends keeps its SMTP login in `imap_senders`, sealed under the same keyring apart
+from the mailbox's, so an old key is still in use while a row there bears its id.
+The server connects out to each mailbox's host on port 993 or 143, and to its SMTP
+server on 465 or 587, from the host tasks' own public addresses, which change on
+every deploy, and needs no mail configuration of its own. `start.ts` reaches public addresses only; the
 loopback mailboxes of the dev runner's entrypoint are never part of a host.
 
 ### GitHub App

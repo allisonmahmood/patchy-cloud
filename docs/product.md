@@ -1247,7 +1247,8 @@ Pidgeon, which Patchy keeps patches to, and patches read and send from it. Compa
 workspace through a read-only key: its records, list entries and members.
 Company Notion connections read shared rows and pages and, when enabled, create, update, trash and restore database rows.
 Company Email (IMAP) connections log in to one mailbox with its password, and
-patches read its folders and messages without ever changing it. Company GitHub
+patches read its folders and messages without changing it and, where an admin
+enables sending, send and reply from it. Company GitHub
 connections hold repositories on one GitHub account through Patchy's GitHub App,
 connected by someone GitHub shows administering them, and patches read their CI
 runs, job logs, check runs and pull requests. Behind the Models switch, off in
@@ -1256,7 +1257,7 @@ Amazon Bedrock or OpenRouter and makes model roles on it, which patches' actions
 ask to decide or to write. Other integrations and personal connections remain
 planned.
 
-An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that can write, Attio the fourth, Email (IMAP) the fifth, GitHub the sixth, Models, behind its switch, the seventh and Notion the eighth; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
+An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that could write, Attio the fourth, Email (IMAP) the fifth, GitHub the sixth, Models, behind its switch, the seventh and Notion the eighth; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
 
 Integrations sit inside the **primitive** model. **Patch-scoped** primitives — the patch's own tables and file stores — are defined in config and provisioned with the patch. **Company-scoped** primitives — connections and the database those tables live in — are shared infrastructure, never owned by a consuming patch. A table remains patch-owned wherever it physically lives. Connections and shared tables are declared dependencies; omitting a definition does not delete its provisioned resources.
 
@@ -1690,8 +1691,9 @@ range, orderBy, limit, cursor })`, `get(id)` and `getMany(ids)`;
 
 ### Connecting Email (IMAP)
 
-Email (IMAP) is read-only and company-wide: one connection is one mailbox login
-on a plain mail host, such as `imap/invoices`, with no provider-specific code.
+Email (IMAP) is company-wide: one connection is one mailbox login on a plain mail
+host, such as `imap/invoices`, with no provider-specific code. It only reads
+until an admin enables [sending](#sending-email-imap).
 The host and username are fixed for a connection's life; another mailbox is
 another connection. Patches read its folders and messages and save attachments
 into their own files, as [Reading Email (IMAP)](#reading-email-imap) says.
@@ -1716,9 +1718,10 @@ an admin turns on Block guests; builder agents' live reads while building count
 too. The connect page's Once connected says so, as for every integration, and
 suggests a shared or dedicated mailbox, not a person's own.
 
-**Read-only.** Patchy opens every folder with `EXAMINE` and fetches with
-`BODY.PEEK`, so reading never marks mail as read, and no code path sends
-`STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND` or SMTP. The password itself can
+**Reading changes nothing.** Patchy opens every folder with `EXAMINE` and
+fetches with `BODY.PEEK`, so reading never marks mail as read, and no code path
+sends `STORE`, `COPY`, `MOVE` or `EXPUNGE`. The one `APPEND` files a sent email's
+copy in the Sent folder, where sending is on. The password itself can
 still change the mailbox. Patchy keeps no mirror of the mailbox: a patch imports
 what it needs into its own tables and files, and that copy stays in the patch
 after a pause, as the Pause confirmation says. Nothing refreshes on
@@ -1780,10 +1783,51 @@ takes a new snapshot revision, and is refused during a login pause. Resume alway
 logs in on a fresh session first. Pause, and Disconnect when unused, work as for
 every integration; there's no retarget.
 
+### Sending Email (IMAP)
+
+The connect page's one checkbox, **Enable sending too**, asks for the SMTP
+server, its port and security as one choice, 465 (TLS) by default or 587
+(STARTTLS), a login, and the address and name the mail comes from. An empty
+username or password stands for the mailbox's own, typed on the same form. A
+mailbox already connected has the same fields behind Enable sending in Settings,
+and Change sending, whose checkbox turns it off. Existing connections stay
+read-only until an admin does.
+
+**Its own login.** Sending keeps its own SMTP login, sealed apart from the
+mailbox's, tried on a fresh session before it's saved, and dialled under the
+mailbox's own rules: a public address, TLS 1.2 or later, a certificate that names
+the typed host, and never the password before TLS. No form gives a stored
+password to a server, port or username it wasn't typed for: changing one asks for
+the password. Replace password asks whether sending takes the new one too, naming
+its server, when both log in under the same username. A login the SMTP server refuses stops only sending, until Test or Change
+sending works; reading never waits on it. A login the mailbox refuses stops both.
+
+**`send` and `reply`** are writes in a tier 2 action, plain text from the one
+address the connection sends as, to at most 20 recipients. `reply` reads the
+message it answers and takes its recipient, subject and thread from it, refusing
+one that asks for answers at several addresses or at the mailbox itself. Anyone who can use the patch,
+its guests included unless an admin blocks them, sends through it, as they read
+through it.
+
+**One key is one email.** SMTP can't be asked what became of an email, so a
+ledger records each `idempotencyKey` once the SMTP login worked and before the
+server hears the email. The same key answers what became of it; an email the
+server refused frees its key; and one whose answer never came is unconfirmed for
+good and never sent again. A connection sends at most `imap.sends.daily` (200)
+emails per UTC day across every patch, refused ones included.
+
+**A copy in Sent.** After an email went, Patchy files a copy in the folder the
+server marks Sent, once and at best effort, unless an admin turns it off; Gmail
+files its own. A copy that fails never changes that the email was sent.
+
+**Approval is the patch's.** Patchy neither holds an email for a person's
+approval nor offers a setting for it. A builder who wants one builds it into the
+patch, and the `patchy-imap` skill shows their agent how.
+
 ### Reading Email (IMAP)
 
 A tier 2 action reads a declared mailbox through `ctx.connections.<alias>`, with
-six reads and a stage, flat on the wire as `imap.<operation>`. Patchy builds every
+six reads and a stage beside [sending](#sending-email-imap), flat on the wire as `imap.<operation>`. Patchy builds every
 command from typed arguments; patch code never sends an IMAP command, a search
 string or a section name.
 
@@ -1917,10 +1961,11 @@ short, differs or runs over stages nothing; JSON results keep their 8 MiB bound.
 **Recent calls** and wide events record the connection, the viewer or agent, the
 patch and version, the operation, its duration, outcome and a count of folders or
 messages, or a staged attachment's size, never a subject, a body, an address, a
-search value, a filename, an Upload or the password.
+search value, a filename, an Upload or the password. A `send` adds the subject and
+first three recipients it was asked for, and a `reply` the people it copies.
 
-**Not in this integration:** sending (SMTP), changing flags, moving or deleting
-mail; background refresh, IDLE or push, and syncing flag changes or deletions;
+**Not in this integration:** attachments, HTML and BCC on what it sends; changing
+flags, moving or deleting mail; background refresh, IDLE or push, and syncing flag changes or deletions;
 OAuth, so Gmail and Microsoft 365 would be integrations of their own;
 autodiscovery; private-network hosts, non-standard ports and IP allowlists;
 attachment text extraction and raw `.eml` export; personal connections; server

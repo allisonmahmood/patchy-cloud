@@ -267,6 +267,17 @@ const choice =
 export const checkbox = choice("checkbox");
 export const radio = choice("radio");
 
+/**
+ * A checkbox and the fields it asks for, which show only while it's ticked, script or no script.
+ * Unticked, they're still in the form as they were, so its reader goes by the checkbox first.
+ */
+export const checkboxFields = (
+  spec: Parameters<typeof checkbox>[0] & {
+    /** Trusted HTML: the fields, in order. */
+    readonly fields: string;
+  }
+) => `<div class="reveal">${checkbox(spec)}<div class="reveal-fields">${spec.fields}</div></div>`;
+
 /** What a choice group gives its choices: what describes them, and whether the group is refused. */
 export interface ChoiceAria {
   readonly describedBy: string | undefined;

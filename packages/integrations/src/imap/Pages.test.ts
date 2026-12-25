@@ -5,7 +5,9 @@ import * as AttioSource from "../attio/Source.js";
 import * as ImapTest from "../test/imap.js";
 import { createCompany, follow, post, read, send, services } from "../test/pages.js";
 import * as PidgeonTest from "../test/pidgeon.js";
+import * as SmtpTest from "../test/smtp.js";
 import * as Network from "./Network.js";
+import * as Smtp from "./Smtp.js";
 import * as Source from "./Source.js";
 
 /**
@@ -18,9 +20,12 @@ const host = "mail.example.test";
 /** A host reached through the company's own name, whose server presents the provider's certificate. */
 const aliased = "mail.acme.test";
 const mailbox = { reply: "OK Logged in" };
+const smtpHost = "smtp.example.test";
+const smtpScript: SmtpTest.Script = {};
 const imap = Layer.unwrap(
   Effect.gen(function* () {
-    const honest = yield* ImapTest.certificates([host]);
+    const honest = yield* ImapTest.certificates([host, smtpHost]);
+    const smtp = yield* SmtpTest.serve(honest, smtpScript);
     const provider = yield* ImapTest.certificates(["imap.provider.test", "*.provider.test"]);
     const served = yield* ImapTest.serve(honest, {
       login: () => mailbox.reply,
@@ -35,9 +40,10 @@ const imap = Layer.unwrap(
       ].map((path) => ({ path }))
     });
     const elsewhere = yield* ImapTest.serve(provider);
-    return Source.layer.pipe(
+    return Layer.merge(Source.layer, Smtp.layer).pipe(
       Layer.provide(
         Network.loopback(() => [
+          { host: smtpHost, ports: { 465: smtp.tls, 587: smtp.plain }, ca: honest.ca },
           { host, ports: { 993: served.tls, 143: served.plain }, ca: honest.ca },
           { host: aliased, ports: { 993: elsewhere.tls }, ca: provider.ca }
         ])
@@ -83,13 +89,20 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           '<option value="993" selected>993 (TLS)</option><option value="143">143 (STARTTLS)</option>',
           'id="connection-username" aria-describedby="connection-username-hint" name="username"',
           'type="password" id="connection-password"',
+          '<input class="field-checkbox" type="checkbox" name="send" value="1">Enable sending too',
+          'id="connection-smtpHost" name="smtpHost"',
+          '<option value="465" selected>465 (TLS)</option><option value="587">587 (STARTTLS)</option>',
+          'name="smtpUsername" value="" placeholder="Same as above"',
+          'id="connection-from" name="from"',
+          'name="saveCopy" value="1" checked>Save a copy in Sent (Gmail saves its own)',
           '<span class="flow-number">3</span>Name it',
           '<label class="field-prefix" for="connection-handle">imap/</label>',
           'id="connection-description"',
           "Once connected",
           "Every member reads the whole mailbox through patches that use it",
           "Guests of those patches too, unless you block guests",
-          "Nothing in the mailbox changes: Patchy only reads",
+          "If you enable sending, all of them can send from it too",
+          "Reading never changes anything in the mailbox",
           "Use a shared or dedicated mailbox, not a person's own.",
           '<button class="btn btn-primary" type="submit" data-pending="Testing…"><span>Test and connect</span></button>'
         ].map(at);
@@ -185,7 +198,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           const calls = yield* read(`${path}/calls`, owner.user);
           assert.include(
             calls.html,
-            "Subjects, bodies, addresses, search values, attachment filenames and upload tokens are never logged."
+            "Of what patches read, subjects, bodies, addresses, search values, attachment filenames and upload tokens are never logged."
           );
           assert.notInclude(calls.html, "Query text keeps its first 8 KiB");
         })
@@ -245,6 +258,136 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
           assert.include(after.html, "Password replaced and tested.");
           assert.notInclude(after.html, "The mail server refused the password");
         })
+    );
+
+    const unticked = {
+      smtpHost,
+      smtpPort: "465",
+      smtpUsername: "",
+      smtpPassword: "",
+      from: "invoices@example.test",
+      fromName: "Accounts",
+      saveCopy: "1"
+    };
+    const sending = { ...unticked, send: "1" };
+
+    it.effect("connects a mailbox that sends too, with the login just typed", () =>
+      Effect.gen(function* () {
+        const owner = yield* createCompany("imap-sending");
+        const connected = yield* send(connectPath, post(owner.user, fields("invoices", sending)));
+        const page = yield* follow(connected, owner.user);
+        for (const part of [
+          "Patches can send from it as Accounts &lt;invoices@example.test&gt;.",
+          "<dt>Sends as</dt><dd>Accounts &lt;invoices@example.test&gt;</dd>",
+          `<dt>SMTP server</dt><dd>${smtpHost}, port 465 (TLS)</dd>`,
+          "<dt>Sent today</dt><dd>0 of 200 · resets at 00:00 UTC</dd>"
+        ])
+          assert.include(page.html, part);
+        // Replace password says where else the new one would go, and asks.
+        const path = connected.headers.get("location")!.split("?")[0]!;
+        const replace = yield* read(`${path}/rotate`, owner.user);
+        const asked = /name="sendWithIt" value="snd_[a-z0-9]+"/;
+        assert.match(replace.html, asked);
+        assert.include(replace.html, ` checked>Send with it too, through ${smtpHost}`);
+        const refused = yield* send(`${path}/rotate`, post(owner.user, { password: "" }));
+        // A refusal keeps the answer: here, not to.
+        const again = yield* Effect.promise(() => refused.text());
+        assert.match(again, asked);
+        assert.notInclude(again, " checked>Send with it too");
+        // Unticked, whatever was typed under it is left alone: the mailbox only reads.
+        const reads = yield* follow(
+          yield* send(connectPath, post(owner.user, fields("reads-only", unticked))),
+          owner.user
+        );
+        assert.notInclude(reads.html, "<dt>Sends as</dt>");
+      })
+    );
+
+    it.effect("refuses sending at its own field, open, keeping all but the passwords", () =>
+      Effect.gen(function* () {
+        const owner = yield* createCompany("imap-sending-refused");
+        const refused = (over: Record<string, string>) =>
+          Effect.gen(function* () {
+            const response = yield* send(
+              connectPath,
+              post(owner.user, fields("invoices", { ...sending, ...over }))
+            );
+            assert.strictEqual(response.status, 422);
+            const html = yield* Effect.promise(() => response.text());
+            assert.include(html, 'name="send" value="1" checked>Enable sending too');
+            assert.include(html, 'value="Accounts"');
+            assert.notInclude(html, "the-right-password");
+            assert.notInclude(html, "a-relay-password");
+            return html;
+          });
+        assert.include(yield* refused({ smtpHost: "10.0.0.5" }), 'id="connection-smtpHost-error"');
+        assert.include(yield* refused({ from: "not an address" }), 'id="connection-from-error"');
+        // Another username needs its own password: the mailbox's is never tried for it.
+        assert.include(
+          yield* refused({ smtpUsername: "relay" }),
+          'id="connection-smtpPassword-error"'
+        );
+        smtpScript.login = "535 5.7.8 Bad credentials";
+        const html = yield* refused({ smtpUsername: "relay", smtpPassword: "a-relay-password" });
+        delete smtpScript.login;
+        assert.include(html, 'id="connection-smtpPassword-error"');
+        assert.include(html, "The SMTP server refused the login");
+      })
+    );
+
+    it.effect("turns sending on, changes it and turns it off from Settings", () =>
+      Effect.gen(function* () {
+        const owner = yield* createCompany("imap-sending-settings");
+        const connected = yield* send(connectPath, post(owner.user, fields("invoices")));
+        const path = connected.headers.get("location")!.split("?")[0]!;
+        const settings = yield* read(`${path}/settings`, owner.user);
+        assert.include(settings.html, "Enable sending…");
+        const enable = yield* read(`${path}/access`, owner.user);
+        for (const part of [
+          "Enable sending for imap/invoices",
+          "Patches that use this mailbox can send from it, and so can their guests.",
+          'name="smtpUsername" value="invoices@example.test"',
+          'name="from" value="invoices@example.test"',
+          "Test and save"
+        ])
+          assert.include(enable.html, part);
+        assert.notInclude(enable.html, "Enable sending too");
+        // The mailbox's own password isn't used unasked.
+        const without = yield* send(`${path}/access`, post(owner.user, sending));
+        assert.strictEqual(without.status, 422);
+        const on = yield* follow(
+          yield* send(
+            `${path}/access`,
+            post(owner.user, {
+              ...sending,
+              smtpUsername: "relay",
+              smtpPassword: "a-relay-password"
+            })
+          ),
+          owner.user
+        );
+        assert.include(on.html, "Patches can send as Accounts &lt;invoices@example.test&gt;");
+        assert.include(on.html, "Change sending…");
+        const change = yield* read(`${path}/access`, owner.user);
+        assert.include(change.html, 'name="send" value="1" checked>Enable sending too');
+        assert.include(change.html, 'placeholder="Unchanged"');
+        assert.notInclude(change.html, "a-relay-password");
+        // The login refused later: only sending needs attention, with its two ways out.
+        smtpScript.login = "535 5.7.8 Bad credentials";
+        yield* send(`${path}/test`, post(owner.user));
+        delete smtpScript.login;
+        const halted = yield* read(path, owner.user);
+        assert.include(halted.html, "The SMTP server refused the login");
+        assert.include(halted.html, "they still read it");
+        assert.include(halted.html, `href="${path}/access">Change sending…</a>`);
+        const off = yield* follow(
+          yield* send(`${path}/access`, post(owner.user, { ...unticked, sending: "1" })),
+          owner.user
+        );
+        assert.include(off.html, "Sending is off, and Patchy forgot its SMTP login.");
+        assert.include(off.html, "Enable sending…");
+        assert.notInclude(off.html, "The SMTP server refused the login");
+      })
     );
   }
 );

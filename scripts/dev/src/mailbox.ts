@@ -4,7 +4,8 @@
  * the instance's mailboxes file so its server reaches it (`scripts/dev/src/server.ts`). `up` asks
  * for it again on every run, restarting a stopped container; `down` and `reset` remove it.
  *
- * It's the only place a dev instance writes to a mailbox: Patchy itself only reads.
+ * Beside it runs Mailpit, the SMTP server under the same host on 465: it takes whatever patches
+ * send and delivers none of it, showing each email on its own page on loopback.
  */
 import { ImapNetwork } from "@patchy/integrations";
 import * as DateTime from "effect/DateTime";
@@ -20,6 +21,8 @@ import { hostLabel } from "./plan.js";
 
 export const DOVECOT_IMAGE =
   "dovecot/dovecot:2.4.5@sha256:43c14def08a57f25107593cbcf64a0a6fbae84a7b9de7aa038513c9b21e91914";
+export const MAILPIT_IMAGE =
+  "axllent/mailpit@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721";
 /** Dovecot's static password database takes any username with this password. Loopback only. */
 export const PASSWORD = "dev-mailbox-password";
 
@@ -61,13 +64,18 @@ export class MailboxFailed extends Schema.TaggedError<MailboxFailed>()("DevMailb
 
 /** The login the connect page is given for a started mailbox. */
 export interface Login {
+  /** The mailbox's server, and the SMTP server on 465. */
   readonly host: string;
   readonly username: string;
   readonly password: string;
+  /** Where what patches send can be read. */
+  readonly outbox: string;
 }
 
 /** One worktree's mailbox container. */
 export const containerName = (worktree: string) => `patchy-dev-${hostLabel(worktree)}-mail`;
+/** One worktree's SMTP server, which catches what patches send. */
+export const outboxName = (worktree: string) => `${containerName(worktree)}-out`;
 
 const exec = Effect.fn("Mailbox.exec")(function* (command: string, args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -216,7 +224,7 @@ const compose = (message: Message, to: string, index: number) => {
 };
 
 /** Puts the scenario's folders and messages in the new mailbox, over IMAP as a mail client would. */
-const seed = (port: number, ca: string, login: Login, mail: Mail) =>
+const seed = (port: number, ca: string, login: Omit<Login, "outbox">, mail: Mail) =>
   Effect.tryPromise({
     try: async () => {
       const client = new ImapFlow({
@@ -263,6 +271,38 @@ const ready = Effect.fn("Mailbox.ready")(function* (name: string) {
   return yield* new MailboxFailed({ step: "starting", detail: "Dovecot didn't come up in 30s." });
 });
 
+/** Starts the SMTP server, or restarts it. A new container starts empty. */
+const startOutbox = Effect.fn("Mailbox.startOutbox")(function* (name: string, certs: string) {
+  const path = yield* Path.Path;
+  const state = yield* exec("docker", ["inspect", "--format", "{{.State.Running}}", name]);
+  if (state.exitCode === 0) {
+    if (state.stdout !== "true")
+      yield* must("restarting its SMTP server", "docker", ["start", name]);
+    return;
+  }
+  yield* must("starting its SMTP server", "docker", [
+    "run",
+    "-d",
+    "--name",
+    name,
+    "-v",
+    `${path.join(certs, "tls.crt")}:/tls.crt:ro`,
+    "-v",
+    `${path.join(certs, "tls.key")}:/tls.key:ro`,
+    "-p",
+    "127.0.0.1::1025",
+    "-p",
+    "127.0.0.1::8025",
+    MAILPIT_IMAGE,
+    "--smtp-tls-cert=/tls.crt",
+    "--smtp-tls-key=/tls.key",
+    "--smtp-require-tls",
+    "--smtp-auth-accept-any",
+    "--smtp-disable-rdns",
+    "--disable-version-check"
+  ]);
+});
+
 /** The loopback port Docker published for the container's IMAPS. */
 const publishedPort = Effect.fn("Mailbox.publishedPort")(function* (name: string, port: number) {
   const mapping = yield* must("reading its port", "docker", ["port", name, `${port}/tcp`]);
@@ -306,7 +346,7 @@ export const startMailbox = Effect.fn("Mailbox.start")(function* (input: {
   if ((yield* exec("docker", ["version", "--format", "{{.Server.Version}}"])).exitCode !== 0)
     return Option.none<Login>();
   const name = containerName(input.worktree);
-  const login: Login = {
+  const login = {
     host: `mail.${input.company}.test`,
     username: input.username,
     password: PASSWORD
@@ -347,18 +387,24 @@ export const startMailbox = Effect.fn("Mailbox.start")(function* (input: {
     yield* must("restarting its container", "docker", ["start", name]);
     yield* ready(name);
   }
+  const outbox = outboxName(input.worktree);
+  yield* startOutbox(outbox, certs);
   yield* list(input.mailboxes, {
     host: login.host,
     ports: {
       993: yield* publishedPort(name, 31993),
-      143: yield* publishedPort(name, 31143)
+      143: yield* publishedPort(name, 31143),
+      465: yield* publishedPort(outbox, 1025)
     },
     ca
   });
-  return Option.some(login);
+  return Option.some<Login>({
+    ...login,
+    outbox: `http://127.0.0.1:${yield* publishedPort(outbox, 8025)}`
+  });
 });
 
-/** Removes this worktree's dev mailbox and its mail, if it has one. */
+/** Removes this worktree's dev mailbox, its mail and what was sent from it, if it has one. */
 export const takeDownMailbox = Effect.fn("Mailbox.takeDown")(function* (worktree: string) {
-  yield* exec("docker", ["rm", "-f", containerName(worktree)]);
+  yield* exec("docker", ["rm", "-f", containerName(worktree), outboxName(worktree)]);
 });

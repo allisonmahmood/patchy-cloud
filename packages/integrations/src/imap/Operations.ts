@@ -1,12 +1,15 @@
 import { ImapStageAttachment, imapWire, encodeRecent } from "@patchy/api";
 import * as Call from "../Call.js";
 import * as DevDoor from "../DevDoor.js";
+import * as DevHandlers from "../DevHandlers.js";
 import { readHandlers } from "../DevReadHandlers.js";
 /**
  * The operations patch code calls on one IMAP mailbox: its folders, a folder's status, the
  * ascending import, newest-first lists and searches, and whole messages. Every command is built
  * here from typed arguments; folders are opened with EXAMINE and messages fetched with BODY.PEEK,
- * so nothing a patch does changes the mailbox or marks mail as read. Each call borrows a session
+ * so no read changes the mailbox or marks mail as read. Where an admin lets patches send, `send`
+ * and `reply` (`Sends.ts`) go out over SMTP, and the one thing they do to the mailbox is file
+ * their copy in its Sent folder. Each call borrows a session
  * from `Sessions` and runs a fresh EXAMINE of the folder it reads, so a cursor, checkpoint or ref
  * from an earlier UIDVALIDITY fails `mailbox_reset`. Results leave the host through their wire
  * schema only.
@@ -16,9 +19,12 @@ import {
   FileContentType,
   imapReads,
   imapStageAttachment,
+  imapSends,
   imapSpecialUses,
+  type DeclarationMetadata,
   type ImapFolderEntry,
-  type ImapRead
+  type ImapRead,
+  type ImapSnapshot
 } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
@@ -29,6 +35,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as HttpClient from "effect/http/HttpClient";
 import type { FetchQueryObject, ImapFlow, ImapFlowError, ListResponse } from "imapflow";
 import * as ConnectionStore from "../ConnectionStore.js";
@@ -47,6 +54,9 @@ import * as Results from "./read/Results.js";
 import { readStructure } from "./read/Structure.js";
 import * as Summary from "./read/Summary.js";
 import * as Attachments from "./Attachments.js";
+import type { Original } from "./Compose.js";
+import * as Sends from "./Sends.js";
+import * as Smtp from "./Smtp.js";
 import * as Sessions from "./Sessions.js";
 import * as ImapSource from "./Source.js";
 import { target } from "./Registration.js";
@@ -117,6 +127,7 @@ export const Errors = Schema.Union([
   ImapSource.Timeout,
   ImapSource.Overflow,
   Runtime.InvalidRequest,
+  ...Sends.Errors.members,
   ...ViewerRefusal.members,
   Runtime.TooLarge,
   Runtime.LimitExceeded
@@ -451,8 +462,13 @@ const unreachable = (error: ImapSource.OpenError) =>
 
 type Connection = typeof ConnectionStore.ImapConnection.Type;
 type Credentials = ImapSource.Credentials;
+/** The mailbox's own operations, each on a session of the pool; sends hold none (`sendDefinition`). */
+const mailboxWire = {
+  ...imapWire,
+  operations: Struct.omit(imapWire.operations, ["send", "reply"])
+};
 const hold: Call.Integration<
-  typeof imapWire,
+  typeof mailboxWire,
   Connection,
   Credentials,
   Sessions.Session,
@@ -696,7 +712,7 @@ export const stageAttachmentAt = <E>(
   });
 
 type Needs = Cryptography.Cryptography;
-const recent = (name: keyof typeof imapWire.operations): Call.Recent => ({
+const recent = (name: keyof typeof mailboxWire.operations): Call.Recent => ({
   parts: () => [name],
   rows: (value) => {
     const field =
@@ -758,7 +774,7 @@ export const operations = {
   })
 };
 export const callDefinition: Call.Integration<
-  typeof imapWire,
+  typeof mailboxWire,
   Connection,
   Credentials,
   Sessions.Session,
@@ -767,7 +783,7 @@ export const callDefinition: Call.Integration<
   Sessions.Sessions | ConnectionStore.ConnectionStore,
   unknown
 > = {
-  wire: imapWire,
+  wire: mailboxWire,
   operations,
   target,
   parseCredentials: (secret) =>
@@ -776,8 +792,100 @@ export const callDefinition: Call.Integration<
     ),
   hold
 };
+
+// ---------- sending ----------
+
+/** What a reply takes from the message it answers, read from its envelope as it is now. */
+const originalOn = (session: Sessions.Session, ref: StageInput["ref"]) =>
+  Effect.gen(function* () {
+    const mailbox = yield* examine(session, ref.folder);
+    if (mailbox.uidValidity !== ref.uidValidity)
+      return yield* new MailboxReset({ folder: ref.folder });
+    const found = yield* command(session, (client) =>
+      client.fetchOne(
+        String(ref.uid),
+        { uid: true, envelope: true, headers: ["references"] },
+        { uid: true }
+      )
+    );
+    if (found === false || found.envelope === undefined)
+      return yield* new Attachments.MessageNotFound({});
+    const { replyTo = [], from = [], subject, messageId } = found.envelope;
+    return {
+      asked: (replyTo.length > 0 ? replyTo : from).map(({ address }) => address ?? ""),
+      subject: subject ?? null,
+      messageId: Summary.messageId(messageId),
+      references: Summary.references(found.headers)
+    } satisfies Original;
+  });
+
+/**
+ * Appends a sent email to the Sent folder, already read: the folder the server marks so, else the
+ * one named so. Never fails, so the pool never runs it a second time: a copy whose answer was lost
+ * may be there.
+ */
+const fileOn = (session: Sessions.Session, message: Uint8Array) =>
+  Effect.gen(function* () {
+    const folders = yield* command(session, (client) => client.list());
+    const isSent = (flag: string) => flag.toLowerCase() === "\\sent";
+    const sent =
+      folders.find((folder) => [...folder.flags].some(isSent)) ??
+      folders.find((folder) => folder.specialUse === "\\Sent");
+    if (sent === undefined) return false;
+    const appended = yield* command(session, (client) =>
+      client.append(sent.path, Buffer.from(message), ["\\Seen"])
+    );
+    return appended !== false;
+  }).pipe(Effect.catch(() => Effect.succeed(false)));
+
+type SendNeeds =
+  Needs | Sessions.Sessions | ConnectionStore.ConnectionStore | Smtp.Smtp | Binding.Binding;
+type MailboxNeeds = Needs | Sessions.Sessions | ConnectionStore.ConnectionStore;
+const sendWire = { ...imapWire, operations: imapSends };
+/**
+ * `send` and `reply`: admitted as any write, on a connection an admin lets patches send from. They
+ * hold no mailbox session of their own. A reply borrows one to read the message it answers, and a
+ * sent email one to file its copy, each checking the caller and the connection again.
+ */
+const sendDefinition: Call.Integration<
+  typeof sendWire,
+  Connection,
+  Credentials,
+  Sends.Mailbox<MailboxNeeds>,
+  Runtime.RuntimeError,
+  SendNeeds,
+  never,
+  ImapSnapshot
+> = {
+  wire: sendWire,
+  operations: Sends.rows<MailboxNeeds>(),
+  target,
+  writable: (connection) => connection.sending !== null,
+  parseCredentials: callDefinition.parseCredentials,
+  hold: (first, deadline, admit, use) => {
+    // The login pause stops every call, as its page says, though sending has a login of its own.
+    const again = Effect.gen(function* () {
+      const now = yield* Effect.mapError(admit, (error) => error as Runtime.RuntimeError);
+      const { paused } = now.connection.display;
+      if (paused !== undefined) return yield* new ImapSource.ConnectionPaused({ at: paused.at });
+      return now;
+    });
+    return Effect.flatMap(again, (admitted) =>
+      use({
+        ...admitted,
+        session: {
+          again: Effect.asVoid(again),
+          original: (ref) =>
+            hold(first, deadline, again, ({ session }) => originalOn(session, ref)),
+          file: (message) => hold(first, deadline, again, ({ session }) => fileOn(session, message))
+        }
+      })
+    );
+  }
+};
 export const devReads = Call.devReads(callDefinition);
 export const makeHandlers = Effect.gen(function* () {
+  const smtp = yield* Smtp.Smtp;
   const sessions = yield* Sessions.Sessions;
   const connections = yield* ConnectionStore.ConnectionStore;
   const cryptography = yield* Cryptography.Cryptography;
@@ -806,8 +914,14 @@ export const makeHandlers = Effect.gen(function* () {
     operations: reads
   };
   const handlers = Call.handlers(readDefinition, provide, () => new ConnectionNotDeclared({}));
+  const sends = Call.handlers(
+    sendDefinition,
+    (effect) => provide(effect).pipe(Effect.provideService(Smtp.Smtp, smtp)),
+    () => new ConnectionNotDeclared({})
+  );
   return {
     ...handlers,
+    ...sends,
     "imap.stageAttachment": Runtime.handler(
       {
         kind: "integration",
@@ -849,8 +963,8 @@ export const makeHandlers = Effect.gen(function* () {
  * What `patchy dev` runs. IMAP's dev binding is the real mailbox (ADR-0013): mail a builder's
  * agent invents never resembles a company's. `patchy dev` sends each read to the instance's dev
  * door as the machine token's person, whichever local viewer asked; the instance borrows a session
- * from the same pool and gates published patches use. Nothing can change the mailbox through
- * Patchy, so every operation reads live.
+ * from the same pool and gates published patches use. `send` and `reply` are simulated here, so
+ * nothing leaves while a patch is being built.
  *
  * An attachment comes back as bytes over the door's private transport, at most
  * `files.stage.bytes`, and is staged in the dev daemon's own store, the `FileStaging` it provides,
@@ -858,7 +972,11 @@ export const makeHandlers = Effect.gen(function* () {
  * runs over stages nothing. A local staging quota already full refuses before the door is asked,
  * so nothing is downloaded for it.
  */
-export const devHandlers = Effect.fn("ImapDev.handlers")(function* (instance: DevDoor.Instance) {
+export const devHandlers = Effect.fn("ImapDev.handlers")(function* (
+  instance: DevDoor.Instance,
+  connections: (typeof DeclarationMetadata.Type)["imap"] = {},
+  simulated: (write: DevHandlers.Simulated) => Effect.Effect<void> = () => Effect.void
+) {
   const staging = yield* FileStaging.FileStaging;
   const http = yield* HttpClient.HttpClient;
   const cryptography = yield* Cryptography.Cryptography;
@@ -914,6 +1032,13 @@ export const devHandlers = Effect.fn("ImapDev.handlers")(function* (instance: De
   return {
     ...(yield* readHandlers(imapWire, {
       instance,
+      notDeclared: () => new ConnectionNotDeclared({})
+    })),
+    ...(yield* DevHandlers.handlers(sendDefinition, {
+      instance,
+      connections,
+      simulated,
+      writable: (snapshot) => snapshot.sending !== undefined,
       notDeclared: () => new ConnectionNotDeclared({})
     })),
     "imap.stageAttachment": handler(ImapStageAttachment, stage, true)

@@ -18,6 +18,7 @@ import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as ImapNetwork from "../src/imap/Network.js";
 import * as Operations from "../src/imap/Operations.js";
 import * as Sessions from "../src/imap/Sessions.js";
+import * as Smtp from "../src/imap/Smtp.js";
 import * as Source from "../src/imap/Source.js";
 import * as PostgresSource from "../src/postgres/Source.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
@@ -53,7 +54,9 @@ const services = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  Sessions.layer.pipe(Layer.provideMerge(Source.layer.pipe(Layer.provide(network))))
+  Sessions.layer.pipe(
+    Layer.provideMerge(Layer.merge(Source.layer, Smtp.layer).pipe(Layer.provide(network)))
+  )
 ).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 
 /** A mail client on the server, as the person who owns the mailbox would use one. */

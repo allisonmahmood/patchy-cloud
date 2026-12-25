@@ -161,6 +161,8 @@ export const ImapScenarioConnection = Schema.Struct({
   description: Schema.NonEmptyString,
   /** The mailbox's login, at `mail.<company handle>.test`. */
   username: Schema.NonEmptyString,
+  /** The name patches send as, from `username`; without it they only read. */
+  sendsAs: Schema.optionalKey(Schema.NonEmptyString),
   /** A file beside `scenario.json` holding the folders and messages `up` puts in the mailbox. */
   mail: Schema.optionalKey(Schema.NonEmptyString)
 });

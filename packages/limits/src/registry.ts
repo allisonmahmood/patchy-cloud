@@ -662,8 +662,46 @@ export const registry = {
     unit: "bytes",
     scope: "viewer",
     measure:
-      "IMAP operation arguments: a folder, search values, a cursor or checkpoint, and up to 25 refs",
+      "IMAP operation arguments: a folder, search values, a cursor or checkpoint, up to 25 refs, or an email to send",
     refusal: "too_large",
+    overridable: false
+  },
+  "imap.send.text": {
+    kind: "contract",
+    default: 100000,
+    unit: "characters",
+    scope: "viewer",
+    measure: "Characters in the plain-text body of one email a patch sends or replies with",
+    refusal: null,
+    overridable: false
+  },
+  "imap.send.recipients": {
+    kind: "contract",
+    default: 20,
+    unit: "recipients",
+    scope: "viewer",
+    measure: "Addresses one email a patch sends or replies with goes to, To and CC together",
+    refusal: null,
+    overridable: false
+  },
+  "imap.sends.daily": {
+    kind: "contract",
+    default: 200,
+    unit: "emails",
+    scope: "company",
+    measure:
+      "Emails one IMAP connection sends per UTC day, each counted once as Patchy hands it to the mail server, refused ones included; replays count nothing",
+    refusal: "source_rate_limited",
+    overridable: false
+  },
+  "imap.send.deadline": {
+    kind: "contract",
+    default: 20000,
+    unit: "milliseconds",
+    scope: "company",
+    measure:
+      "Testing a mailbox's SMTP login when an admin turns sending on, changes it or tests the connection: one session's TLS, EHLO and login",
+    refusal: "timeout",
     overridable: false
   },
   "imap.call.bytes": {

@@ -24,6 +24,7 @@
       "handle": "invoices",
       "description": "Fernhill's supplier invoices mailbox: invoices, statements and payment reminders.",
       "username": "invoices@fernhill.test",
+      "sendsAs": "Fernhill Accounts",
       "mail": "mail.json"
     }
   ],
@@ -32,7 +33,7 @@
       "repo": "invoice-inbox",
       "tier": 2,
       "connections": ["imap/invoices"],
-      "description": "Fernhill's supplier invoices since a day, a search across the inbox, and their attachments saved into the patch's files, read from the invoices mailbox without changing it."
+      "description": "Fernhill's supplier invoices since a day, a search across the inbox, and their attachments saved into the patch's files, read from the invoices mailbox without changing it. Its agent tools reply from the mailbox too."
     }
   ]
 }

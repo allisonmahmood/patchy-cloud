@@ -110,7 +110,8 @@ describe("the connect frame", () => {
   });
 
   it("draws an existing integration's connect page byte for byte as main did before its new slots", async () => {
-    // Rendered by main's own frame files at 2d414f89 and kept as they came.
+    // Rendered by main's own frame files at 2d414f89 and kept as they came, but IMAP's, drawn again
+    // when it began to ask for sending.
     for (const [name, page] of [
       ["attio", AttioPage],
       ["imap", ImapPage],

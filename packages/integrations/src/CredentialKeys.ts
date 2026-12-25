@@ -50,6 +50,12 @@ export interface Identity {
   readonly integration: Models.Kind;
 }
 
+/**
+ * What a seal beside a connection's own credentials is for, bound into it so neither opens as the
+ * other: a pending Replace anyway, or the login a mailbox sends with.
+ */
+export type Purpose = "replacement" | "sending";
+
 export interface EncryptedCredentials {
   readonly keyId: string;
   readonly credentials: string;
@@ -61,12 +67,12 @@ export class CredentialKeys extends Context.Service<
     readonly encrypt: (
       identity: Identity,
       credentials: Redacted.Redacted<string>,
-      purpose?: "replacement"
+      purpose?: Purpose
     ) => Effect.Effect<EncryptedCredentials, CredentialEncryptionFailed>;
     readonly decrypt: (
       identity: Identity,
       encrypted: EncryptedCredentials,
-      purpose?: "replacement"
+      purpose?: Purpose
     ) => Effect.Effect<Redacted.Redacted<string>, CredentialDecryptionFailed>;
   }
 >()("@patchy/integrations/CredentialKeys") {}
@@ -78,7 +84,7 @@ const isBase64 = Schema.is(
     Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
   )
 );
-const associatedData = (identity: Identity, keyId: string, purpose?: "replacement") =>
+const associatedData = (identity: Identity, keyId: string, purpose?: Purpose) =>
   JSON.stringify([
     identity.companyId,
     identity.id,
@@ -118,7 +124,7 @@ export const makeFromKeys = Effect.fn("CredentialKeys.makeFromKeys")(function* (
   const cryptography = yield* Cryptography.Cryptography;
 
   const encrypt = Effect.fn("CredentialKeys.encrypt")(
-    (identity: Identity, credentials: Redacted.Redacted<string>, purpose?: "replacement") =>
+    (identity: Identity, credentials: Redacted.Redacted<string>, purpose?: Purpose) =>
       cryptography
         .seal(activeKey, Redacted.value(credentials), associatedData(identity, activeId, purpose))
         .pipe(
@@ -132,7 +138,7 @@ export const makeFromKeys = Effect.fn("CredentialKeys.makeFromKeys")(function* (
   const decrypt = Effect.fn("CredentialKeys.decrypt")(function* (
     identity: Identity,
     encrypted: EncryptedCredentials,
-    purpose?: "replacement"
+    purpose?: Purpose
   ) {
     const key = keys.get(encrypted.keyId);
     if (

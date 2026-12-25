@@ -16,6 +16,7 @@ import {
   ConnectionStore,
   CredentialKeys,
   ImapNetwork,
+  ImapSmtp,
   ImapSource,
   NotionSource,
   PidgeonSource,
@@ -40,7 +41,7 @@ const sources = Layer.mergeAll(
   PidgeonSource.layer,
   AttioSource.layer,
   NotionSource.layer,
-  ImapSource.layer.pipe(Layer.provide(ImapNetwork.layer)),
+  Layer.merge(ImapSource.layer, ImapSmtp.layer).pipe(Layer.provide(ImapNetwork.layer)),
   Github.layer
 );
 

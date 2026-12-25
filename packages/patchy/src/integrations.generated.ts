@@ -41,6 +41,8 @@ export type IntegrationOperation =
   | "imap.searchMessages"
   | "imap.getMessages"
   | "imap.stageAttachment"
+  | "imap.send"
+  | "imap.reply"
   | "github.listRepos"
   | "github.getRepo"
   | "github.listWorkflows"
@@ -64,7 +66,13 @@ export type IntegrationOperation =
   | "notion.restore";
 /** The operations that write; a failed one always says whether it may have applied. */
 export type WriteOperation =
-  "pidgeon.write" | "notion.create" | "notion.update" | "notion.trash" | "notion.restore";
+  | "pidgeon.write"
+  | "imap.send"
+  | "imap.reply"
+  | "notion.create"
+  | "notion.update"
+  | "notion.trash"
+  | "notion.restore";
 /** Why Patchy refused an integration call it could have made, whatever the integration. */
 export type IntegrationAccessReason =
   | "read_only_action"

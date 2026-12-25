@@ -174,10 +174,11 @@ it.layer(fixture)("ConnectionStore", (it) => {
       const replacing = yield* store
         .rotate({ ...target, confirmation: Redacted.value(lost.confirmation) })
         .pipe(Effect.result, Effect.forkChild);
-      // Wait for PostgreSQL to confirm that replacement reached the held row lock.
+      // Wait for PostgreSQL to confirm that replacement reached the held row lock. It keeps only
+      // the start of a query's text, so the lock clause at its end can't be asked for.
       yield* sql`SELECT pid FROM pg_stat_activity
         WHERE datname = current_database() AND wait_event_type = 'Lock'
-          AND query ILIKE '%connections%' AND query ILIKE '%FOR UPDATE%'`.pipe(
+          AND query ILIKE '%connections%'`.pipe(
         Effect.repeat({ until: (rows) => rows.length > 0 }),
         Effect.timeout("10 seconds"),
         TestClock.withLive

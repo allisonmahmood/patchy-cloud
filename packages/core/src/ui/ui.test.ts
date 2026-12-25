@@ -65,6 +65,7 @@ const shownAt = {
   select: "Field",
   textarea: "Field",
   checkbox: "Choice",
+  checkboxFields: "Choice",
   radio: "Choice",
   choiceGroup: "Choice",
   choiceCards: "Choice",

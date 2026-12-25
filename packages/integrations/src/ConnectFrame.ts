@@ -55,6 +55,8 @@ export interface ConnectSpec {
     readonly fields: Fields.Layout;
     /** Trusted HTML after the fields, such as GitHub's sign-in. */
     readonly after?: (submitted: Fields.Submitted, refusal?: View.Notice) => string;
+    /** The fields `after` draws, where a refusal can sit. */
+    readonly shows?: ReadonlyArray<View.Field>;
   };
   /**
    * Sections between pasting and naming that wait on a sign-in, as GitHub's repositories do:
@@ -107,6 +109,7 @@ const connectOnly = button("Connect", { kind: "primary", pendingLabel: "Connecti
 /** The form fields a refusal can sit at on a connect page, by its spec. */
 export const shows = (spec: ConnectSpec): ReadonlyArray<View.Field> => [
   ...Fields.flat(spec.paste.fields).map((item) => item.field),
+  ...(spec.paste.shows ?? []),
   ...(spec.name === undefined ? [] : (["handle", "description"] as const))
 ];
 
