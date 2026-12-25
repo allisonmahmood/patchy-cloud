@@ -65,6 +65,10 @@ export const fields = `
     .field-choice, .choice { display: flex; align-items: center; gap: 10px; min-height: var(--h-sm); padding: var(--space-1) 0; color: var(--ink); cursor: pointer; }
     .choice-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); }
     .field-checkbox, .field-radio { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--ink); cursor: pointer; }
+    /* reveal: checkboxFields' fields, set in under their checkbox and shown only while it's ticked. */
+    .reveal { display: grid; gap: var(--space-3); }
+    .reveal-fields { display: grid; gap: var(--space-4); padding-left: 28px; }
+    .reveal:not(:has(> .field-choice > input:checked)) > .reveal-fields { display: none; }
     .field:disabled, .field-checkbox:disabled, .field-radio:disabled { opacity: .55; cursor: not-allowed; }
 
     /* secret: a password field whose Show button the enhancer reveals; without script it stays hidden. */

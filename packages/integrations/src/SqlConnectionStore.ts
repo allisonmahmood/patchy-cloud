@@ -62,6 +62,7 @@ import {
   type Target
 } from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
+import * as ImapSenders from "./imap/Senders.js";
 
 import * as PidgeonLedger from "./pidgeon/Ledger.js";
 
@@ -1024,6 +1025,29 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       })
     );
 
+    // What a mailbox that may send needs to send one email, once (`imap/Senders.ts`).
+    const mailed = <A>(effect: Effect.Effect<A, SqlError, SqlClient.SqlClient>) =>
+      effect.pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.catchTags({ SqlError: safe("sending").SqlError })
+      );
+    const mail: ConnectionStore.ConnectionStore["Service"]["mail"] = {
+      credentials: Effect.fn("ConnectionStore.mail.credentials")(function* (connection, revision) {
+        const found = yield* mailed(ImapSenders.sealed(connection.id));
+        if (found?.revision !== revision) return yield* new ConnectionChanged({});
+        return yield* keys.decrypt({ ...connection, integration: "imap" }, found, "sending");
+      }),
+      pause: Effect.fn("ConnectionStore.mail.pause")(function* (id, revision, reply) {
+        const at = DateTime.formatIso(yield* DateTime.now);
+        yield* mailed(ImapSenders.setPaused(id, revision, { at, reply }));
+      }),
+      look: (key) => mailed(ImapSenders.look(key)),
+      claim: (input) => mailed(ImapSenders.claim(input)),
+      settle: (key, outcome) => mailed(ImapSenders.settle(key, outcome)),
+      saved: (key) => mailed(ImapSenders.saved(key)),
+      today: (companyId, id) => mailed(ImapSenders.sentToday(companyId, id))
+    };
+
     // ---------- Models: providers, and the roles mapped to them ----------
 
     const providerColumns = sql`p.id, p.company_id AS "companyId", p.integration, p.handle, p.status,
@@ -1906,6 +1930,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       unsettledSends,
       sends,
       pauseLogin,
+      mail,
       providers,
       modelCall,
       connectProvider,

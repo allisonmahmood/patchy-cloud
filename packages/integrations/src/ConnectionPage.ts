@@ -54,7 +54,7 @@ type Submitted = Readonly<Record<string, string | undefined>>;
 
 /** An integration's page for new credentials, a new destination or new access. */
 interface CredentialsPage {
-  readonly title: (name: string) => string;
+  readonly title: (name: string, connection: ConnectionStore.Connection) => string;
   /** What submitting does, in words that may name where the connection reads. */
   readonly consequence: string | ((connection: ConnectionStore.Connection) => string);
   /** The submit button's label, where testing first isn't what it does. */
@@ -74,6 +74,8 @@ export interface IntegrationPage {
   readonly integration: View.Integration;
   readonly offer: View.Offer;
   readonly actions: View.Actions;
+  /** What its Change access is called on this connection, where that depends on its access now. */
+  readonly accessAction?: (connection: ConnectionStore.Connection) => string;
   /** What its connect page asks for; the shared frame draws it. */
   readonly connect: ConnectFrame.ConnectSpec;
   /** Absent where new credentials aren't a form, as GitHub's Reconnect, which signs in first. */
@@ -136,6 +138,11 @@ export const integrationOf = (connection: PageConnection): View.Integration =>
   connection.integration === "imap"
     ? { ...ImapPage.integration, mark: ImapPage.mark(connection) }
     : pages[connection.integration].integration;
+/** An integration's action labels, as this connection's pages show them. */
+const actionsOf = (page: IntegrationPage, connection: ConnectionStore.Connection): View.Actions =>
+  page.accessAction === undefined
+    ? page.actions
+    : { ...page.actions, access: page.accessAction(connection) };
 const isIntegration = Schema.is(Integration);
 const isPageIntegration = (value: string): value is PageIntegration =>
   isIntegration(value) && value !== "models";
@@ -588,7 +595,15 @@ const connectionView = Effect.fn("ConnectionPage.connectionView")(function* (
             .pipe(Effect.orElseSucceed(() => undefined)),
           yield* ContractLimits.get("pidgeon.sends.daily")
         )
-      : [];
+      : connection.integration === "imap"
+        ? ImapPage.sentToday(
+            connection,
+            yield* store.mail
+              .today(viewer.company.id, id)
+              .pipe(Effect.orElseSucceed(() => undefined)),
+            yield* ContractLimits.get("imap.sends.daily")
+          )
+        : [];
   return {
     connection,
     page,
@@ -678,7 +693,7 @@ const connectionPage = Effect.fn("ConnectionPage.connectionPage")(function* (
       connection: view,
       tab,
       reads,
-      actions: page.actions,
+      actions: actionsOf(page, connection),
       calls,
       admin,
       admins,
@@ -779,7 +794,7 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
     const overlay = View.renderDialog({
       connection: view,
       action,
-      actions: page.actions,
+      actions: actionsOf(page, connection),
       form: {
         title: "Who can build with it",
         fields: `${View.audienceFields({
@@ -821,14 +836,14 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
   const overlay = View.renderDialog({
     connection: view,
     action,
-    actions: page.actions,
+    actions: actionsOf(page, connection),
     ...(form.loss !== undefined
       ? { loss: { refused: form.loss, credential: page.credentialNoun ?? "credentials" } }
       : credentials === undefined
         ? {}
         : {
             form: {
-              title: credentials.title(name),
+              title: credentials.title(name, connection),
               consequence:
                 typeof credentials.consequence === "string"
                   ? credentials.consequence

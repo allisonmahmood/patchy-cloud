@@ -9,10 +9,10 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 /**
- * The network under IMAP sessions: resolving a mail server's name, which addresses it may be
+ * The network under IMAP and SMTP sessions: resolving a mail server's name, which addresses it may be
  * reached at, where a checked address is dialled, and which certificate authorities are trusted.
- * Tests and the dev runner replace only this; `Source` keeps the address check, TLS, the
- * certificate check and every IMAP rule.
+ * Tests and the dev runner replace only this; `Source` and `Smtp` keep the address check, TLS, the
+ * certificate check and every mail rule.
  */
 
 export class LookupFailed extends Schema.TaggedError<LookupFailed>()("ImapLookupFailed", {
@@ -25,11 +25,11 @@ export class LookupFailed extends Schema.TaggedError<LookupFailed>()("ImapLookup
   }
 }
 
-/** A checked address, the host it was resolved for and the port typed for it. */
+/** A checked address, the host it was resolved for and the port typed for it: IMAP's or SMTP's. */
 export interface Target {
   readonly host: string;
   readonly address: string;
-  readonly port: ImapPort;
+  readonly port: ImapPort | 465 | 587;
 }
 
 export class Network extends Context.Service<
@@ -78,7 +78,9 @@ export const LoopbackServer = Schema.Struct({
   host: Schema.String,
   ports: Schema.Struct({
     993: Schema.optionalKey(Schema.Int),
-    143: Schema.optionalKey(Schema.Int)
+    143: Schema.optionalKey(Schema.Int),
+    465: Schema.optionalKey(Schema.Int),
+    587: Schema.optionalKey(Schema.Int)
   }),
   ca: Schema.String
 });

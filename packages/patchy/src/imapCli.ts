@@ -16,6 +16,9 @@ export const detailLines = (
   return [
     ...lines,
     `Mailbox: ${snapshot.username} at ${snapshot.host}, port ${snapshot.port} (${snapshot.security === "tls" ? "TLS" : "STARTTLS"})`,
+    snapshot.sending === undefined
+      ? "Patches may: read"
+      : `Patches may: read, and send as ${snapshot.sending.name === null ? "" : `${snapshot.sending.name} `}<${snapshot.sending.address}>`,
     `Snapshot revision: ${snapshot.revision}`,
     `Taken at: ${snapshot.takenAt}`,
     `Capabilities: ${snapshot.capabilities.join(" ") || "none"}`,

@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql/SqlError";
 import type * as CredentialKeys from "./CredentialKeys.js";
 import type * as PidgeonLedger from "./pidgeon/Ledger.js";
+import type * as ImapSenders from "./imap/Senders.js";
 import * as ImapSource from "./imap/Source.js";
 import * as Models from "./models/Models.js";
 
@@ -290,6 +291,7 @@ export class ConnectionStorageFailed extends Schema.TaggedError<ConnectionStorag
       "poolCredentials",
       "drafts",
       "sends",
+      "sending",
       "pauseLogin",
       "providers",
       "models"
@@ -598,6 +600,10 @@ export type ConnectionError =
   | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | ProviderConnectionError;
+
+/** What reading or recording a mailbox's sending refuses. */
+type MailError =
+  ConnectionStorageFailed | ConnectionMutationUnavailable | CredentialKeys.CredentialError;
 
 /** Who declares a connection, by the rule that decides whether it may be deleted. */
 export interface Usage {
@@ -1020,6 +1026,34 @@ export class ConnectionStore extends Context.Service<
       readonly logins: number;
       readonly reply: ImapSource.Paused["reply"];
     }) => Effect.Effect<void, ConnectionStorageFailed>;
+    /** What a mailbox that may send needs to send one email, once (`imap/Senders.ts`). */
+    readonly mail: {
+      /** The SMTP login, sealed as `Smtp.unseal` opens it, while `revision` is still current. */
+      readonly credentials: (
+        connection: { readonly companyId: string; readonly id: string },
+        revision: string
+      ) => Effect.Effect<Redacted.Redacted<string>, MailError | ConnectionChanged>;
+      /** The SMTP server refused the login: nothing sends with it until an admin's fix works. */
+      readonly pause: (
+        id: string,
+        revision: string,
+        reply: string
+      ) => Effect.Effect<void, MailError>;
+      readonly look: (
+        key: ImapSenders.Key
+      ) => Effect.Effect<ImapSenders.Earlier | undefined, MailError>;
+      readonly claim: (
+        input: Parameters<typeof ImapSenders.claim>[0]
+      ) => Effect.Effect<ImapSenders.Claim, MailError>;
+      readonly settle: (
+        ...input: Parameters<typeof ImapSenders.settle>
+      ) => Effect.Effect<void, MailError>;
+      readonly saved: (
+        ...input: Parameters<typeof ImapSenders.saved>
+      ) => Effect.Effect<void, MailError>;
+      /** Emails handed to the mail server today, as the daily budget counts them. */
+      readonly today: (companyId: string, id: string) => Effect.Effect<number, MailError>;
+    };
 
     // Models. Each refuses `ModelsUnavailable` while the switch is off, and a provider of an
     // integration this release doesn't know is not found, so no role is made or remapped to one.

@@ -1,11 +1,13 @@
-import type { ImapSnapshot } from "@patchy/api";
-import { ago, type ProductMark } from "@patchy/core";
+import { ImapEmail, type ImapSnapshot } from "@patchy/api";
+import { ago, checkbox, checkboxFields, type ProductMark } from "@patchy/core";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as ConnectionStore from "../ConnectionStore.js";
 import type * as ConnectFrame from "../ConnectFrame.js";
 import * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
+import * as Senders from "./Senders.js";
+import type * as Smtp from "./Smtp.js";
 import * as Source from "./Source.js";
 
 /**
@@ -14,6 +16,10 @@ import * as Source from "./Source.js";
  * then its login (one choice for port and security, which follows the port), then its name. The
  * password is typed into this page only and never written back. The connection page names the
  * server and username, counts the folders, and keeps a refused login's way out on top.
+ *
+ * Sending is one checkbox, "Enable sending too", and the SMTP login and address it asks for: on
+ * the connect page beside the mailbox's own login, and over Settings for a mailbox already
+ * connected, where unticking it turns sending off.
  */
 
 type Connection = Extract<ConnectionStore.Connection, { readonly integration: "imap" }>;
@@ -24,10 +30,31 @@ export const integration = { key: "imap", label: "Email (IMAP)", mark: { icon: "
 export const mark = (connection: Connection): ProductMark =>
   connection.display.host === "imap.gmail.com" ? { logo: "gmail" } : integration.mark;
 export const offer = { integration, line: "A mailbox's messages and attachments" };
-export const actions: View.Actions = { refresh: "Refresh folders", rotate: "Replace password" };
+const sendingOf = (connection: ConnectionStore.Connection) =>
+  connection.integration === "imap" ? connection.sending : null;
+/** `Accounts <invoices@example.com>`, or the address alone. */
+const senderOf = (sending: Pick<Senders.Sending, "address" | "name">) =>
+  sending.name === null ? sending.address : `${sending.name} <${sending.address}>`;
+export const accessAction = (connection: ConnectionStore.Connection) =>
+  sendingOf(connection) === null ? "Enable sending" : "Change sending";
+export const actions: View.Actions = {
+  refresh: "Refresh folders",
+  rotate: "Replace password",
+  access: "Enable sending"
+};
 export const results = {
-  connect: "Mailbox connected and its folders listed.",
-  test: "Mailbox tested: it logged in, listed its folders and opened INBOX.",
+  connect: (connection: ConnectionStore.Connection) => {
+    const sending = sendingOf(connection);
+    return `Mailbox connected and its folders listed.${sending === null ? "" : ` Patches can send from it as ${senderOf(sending)}.`}`;
+  },
+  test: (connection: ConnectionStore.Connection) =>
+    `Mailbox tested: it logged in, listed its folders and opened INBOX${sendingOf(connection) === null ? "" : ", and its SMTP login worked"}.`,
+  access: (connection: ConnectionStore.Connection) => {
+    const sending = sendingOf(connection);
+    return sending === null
+      ? "Sending is off, and Patchy forgot its SMTP login. Patches still read the mailbox."
+      : `The SMTP login worked. Patches can send as ${senderOf(sending)}; refresh one to get its new client.`;
+  },
   rotate: (connection: ConnectionStore.Connection) =>
     connection.status === "connected"
       ? "Password replaced and tested. Patches keep reading the same mailbox."
@@ -36,10 +63,15 @@ export const results = {
     "Folders refreshed. Existing patches keep their pinned folders; regenerate before publishing against the new ones.",
   reconnect: "Mailbox tested and resumed. Its snapshot revision is unchanged."
 };
-/** What recent calls keep of an IMAP call, an attachment's stage included. */
+/** What recent calls keep of an IMAP call, an attachment's stage and a sent email included. */
 export const logged =
-  "Each call keeps its operation, who made it, when, how long it took and how much it read: rows, or an attachment's size. Subjects, bodies, addresses, search values, attachment filenames and upload tokens are never logged.";
+  "Each call keeps its operation, who made it, when, how long it took and how much it read: rows, or an attachment's size. A sent email also keeps its subject and first three recipients. Of what patches read, subjects, bodies, addresses, search values, attachment filenames and upload tokens are never logged.";
 
+/** The SMTP port choice, as `ports` is IMAP's: 465 opens TLS at once, 587 starts it. */
+const smtpPorts: ReadonlyArray<{ readonly port: Smtp.Port; readonly label: string }> = [
+  { port: 465, label: "465 (TLS)" },
+  { port: 587, label: "587 (STARTTLS)" }
+];
 /** The port choice, which decides the security too: 993 opens TLS at once, 143 starts it. */
 const ports = [
   { port: 993, security: "tls", label: "993 (TLS)" },
@@ -53,8 +85,34 @@ export const facts = (connection: Connection): ReadonlyArray<readonly [string, s
     "Server",
     `${connection.display.host}, port ${ports.find((item) => item.port === connection.display.port)?.label ?? connection.display.port}`
   ],
-  ["Username", connection.display.username]
+  ["Username", connection.display.username],
+  ...(connection.sending === null
+    ? []
+    : ([
+        ["Sends as", senderOf(connection.sending)],
+        [
+          "SMTP server",
+          `${connection.sending.host}, port ${smtpPorts.find((item) => item.port === connection.sending?.port)?.label}`
+        ]
+      ] as const))
 ];
+/** Today's emails against the day's budget, while it sends; `count` is undefined when unread. */
+export const sentToday = (
+  connection: Connection,
+  count: number | undefined,
+  budget: number
+): ReadonlyArray<readonly [string, string]> =>
+  connection.sending === null
+    ? []
+    : [
+        [
+          "Sent today",
+          count === undefined ? "Couldn't be read" : `${count} of ${budget} · resets at 00:00 UTC`
+        ]
+      ];
+/** What patches may do with it, which Enable or Change sending changes. */
+export const allowed = (connection: Connection) =>
+  connection.sending === null ? "Read" : `Read, and send as ${senderOf(connection.sending)}`;
 /** What it holds, as Settings names it: the password, never shown, and whose login it is. */
 export const credential = (connection: Connection) => ({
   label: "Password",
@@ -74,7 +132,7 @@ export const attention = (
   now: number
 ): View.Attention | undefined => {
   const paused = connection.display.paused;
-  if (paused === undefined) return undefined;
+  if (paused === undefined) return sendingAttention(connection, now);
   const who =
     paused.during === "call"
       ? "a patch's call"
@@ -87,6 +145,25 @@ export const attention = (
       {
         href: View.connectionPath(connection.id, "rotate"),
         label: "Replace password…",
+        primary: true
+      },
+      { href: View.connectionPath(connection.id, "test"), label: "Test again", post: true }
+    ]
+  };
+};
+
+/** An SMTP login the server refused: only sending stops, until its Test or Change sending works. */
+const sendingAttention = (connection: Connection, now: number): View.Attention | undefined => {
+  const sending = connection.sending;
+  if (sending === null || sending.paused === null) return undefined;
+  return {
+    tone: "warning",
+    title: "The SMTP server refused the login",
+    text: `Patches can't send from this mailbox; they still read it. ${sending.host} refused it ${ago(sending.paused.at, now)} and said: ${sending.paused.reply}`,
+    fixes: [
+      {
+        href: View.connectionPath(connection.id, "access"),
+        label: "Change sending…",
         primary: true
       },
       { href: View.connectionPath(connection.id, "test"), label: "Test again", post: true }
@@ -107,7 +184,7 @@ export const reads = (snapshot: ImapSnapshot) => ({
 
 export const consequences = {
   disconnect:
-    "Patches that declare it can't read the mailbox until an admin resumes it. What they already imported stays in each patch. Resuming logs in again first."
+    "Patches that declare it can't read the mailbox or send from it until an admin resumes it. What they already imported stays in each patch. Resuming logs in again first."
 };
 
 // ---------- connecting ----------
@@ -160,6 +237,102 @@ const login: Fields.Layout = [
   }
 ];
 
+// ---------- sending ----------
+
+/** What sending asks for. On the connect page an empty login is the mailbox's own, just typed. */
+const sendingFields = (own: boolean, stored: boolean): Fields.Layout => [
+  [
+    {
+      kind: "text",
+      name: "smtpHost",
+      field: "smtpHost",
+      label: "SMTP server",
+      placeholder: "smtp.example.com",
+      maxlength: 253,
+      mono: true
+    },
+    {
+      kind: "select",
+      name: "smtpPort",
+      field: "smtpPort",
+      label: "Port",
+      choices: smtpPorts.map((item) => ({ value: String(item.port), label: item.label })),
+      initial: "465",
+      width: "sm"
+    }
+  ],
+  [
+    {
+      kind: "text",
+      name: "smtpUsername",
+      field: "smtpUsername",
+      label: "Username",
+      maxlength: 320,
+      exact: true,
+      ...(own ? { optional: "Same as above" } : {})
+    },
+    {
+      kind: "secret",
+      name: "smtpPassword",
+      field: "smtpPassword",
+      label: "Password",
+      autocomplete: "new-password",
+      maxlength: 1024,
+      ...(own ? { optional: "Same as above" } : stored ? { optional: "Unchanged" } : {})
+    }
+  ],
+  [
+    {
+      kind: "text",
+      name: "from",
+      field: "from",
+      label: "From address",
+      placeholder: "invoices@example.com",
+      maxlength: 254,
+      exact: true
+    },
+    {
+      kind: "text",
+      name: "fromName",
+      field: "fromName",
+      label: "From name",
+      placeholder: "Accounts",
+      maxlength: 100,
+      optional: true
+    }
+  ]
+];
+const sendingShows: ReadonlyArray<View.Field> = [
+  "smtpHost",
+  "smtpPort",
+  "smtpUsername",
+  "smtpPassword",
+  "from",
+  "fromName"
+];
+/** The copy is on until the form was sent without it. */
+const saveCopy = (submitted: Submitted) =>
+  checkbox({
+    name: "saveCopy",
+    value: "1",
+    label: "Save a copy in Sent",
+    checked: submitted.smtpHost === undefined || submitted.saveCopy === "1"
+  });
+const sendingForm = (
+  submitted: Submitted,
+  refusal: View.Notice | undefined,
+  look: { readonly own: boolean; readonly stored: boolean }
+) =>
+  `${Fields.renderAll(sendingFields(look.own, look.stored), submitted, refusal)}${saveCopy(submitted)}`;
+const enableSending = (submitted: Submitted, fields: string) =>
+  checkboxFields({
+    name: "send",
+    value: "1",
+    label: "Enable sending too",
+    checked: submitted.send === "1",
+    fields
+  });
+
 /** What the connect page asks for, in the shared frame. */
 export const connect: ConnectFrame.ConnectSpec = {
   getIt: {
@@ -168,12 +341,19 @@ export const connect: ConnectFrame.ConnectSpec = {
     list: requirements,
     note: "Accounts that need Google or Microsoft sign-in can't connect this way."
   },
-  paste: { title: "Fill in its login", fields: login },
+  paste: {
+    title: "Fill in its login",
+    fields: login,
+    after: (submitted, refusal) =>
+      enableSending(submitted, sendingForm(submitted, refusal, { own: true, stored: false })),
+    shows: sendingShows
+  },
   name: { example: "invoices", describe: "Supplier invoices and statements" },
   once: {
     reads: "the whole mailbox",
     devReads: true,
-    cannot: ["Nothing in the mailbox changes: Patchy only reads"],
+    also: ["If you enable sending, all of them can send from it too"],
+    cannot: ["Reading never changes anything in the mailbox"],
     caveat: "Use a shared or dedicated mailbox, not a person's own."
   }
 };
@@ -196,11 +376,24 @@ export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([
   ["imap_starttls_unavailable", "port"],
   ["imap_login_disabled", "username"],
   ["imap_no_inbox", "username"],
-  ["auth_failed", "password"]
+  ["auth_failed", "password"],
+  ["smtp_host_not_found", "smtpHost"],
+  ["smtp_private_address", "smtpHost"],
+  ["smtp_tls_failed", "smtpHost"],
+  ["smtp_certificate_untrusted", "smtpHost"],
+  ["smtp_certificate_mismatch", "smtpHost"],
+  ["smtp_unavailable", "smtpHost"],
+  ["smtp_timeout", "smtpHost"],
+  ["smtp_starttls_unavailable", "smtpPort"],
+  ["smtp_login_unsupported", "smtpUsername"],
+  ["smtp_auth_failed", "smtpPassword"],
+  ["smtp_password_needed", "smtpPassword"]
 ]);
 export const refusalTitles: ReadonlyMap<string, string> = new Map([
   ["imap_certificate_mismatch", "The certificate names another server"],
-  ["auth_failed", "The mail server refused the login"]
+  ["auth_failed", "The mail server refused the login"],
+  ["smtp_certificate_mismatch", "The certificate names another server"],
+  ["smtp_auth_failed", "The SMTP server refused the login"]
 ]);
 
 /** The password, as Replace password asks for it. */
@@ -223,6 +416,105 @@ export const rotate = {
   shows: ["password"]
 } as const;
 
+/**
+ * Enable sending, for a mailbox already connected, and Change sending, whose checkbox also turns
+ * it off. A stored SMTP password stays for the login it was given with; any other needs its own.
+ */
+export const access = {
+  title: (name: string, connection: ConnectionStore.Connection) =>
+    sendingOf(connection) === null ? `Enable sending for ${name}` : `Change sending for ${name}`,
+  consequence: (connection: ConnectionStore.Connection) =>
+    connection.blockGuests
+      ? "Patches that use this mailbox can send from it."
+      : "Patches that use this mailbox can send from it, and so can their guests.",
+  submit: "Test and save",
+  fields: (submitted: Submitted, refusal?: View.Notice) => {
+    const stored = submitted.sending === "1";
+    const fields = sendingForm(submitted, refusal, { own: false, stored });
+    return stored
+      ? `<input type="hidden" name="sending" value="1">${enableSending(submitted, fields)}`
+      : `<input type="hidden" name="send" value="1">${fields}`;
+  },
+  shows: sendingShows,
+  initial: (connection: ConnectionStore.Connection): Submitted => {
+    if (connection.integration !== "imap") return {};
+    const { sending, display } = connection;
+    if (sending === null)
+      return {
+        smtpUsername: display.username,
+        ...(isEmail(display.username) ? { from: display.username } : {})
+      };
+    return {
+      sending: "1",
+      send: "1",
+      smtpHost: sending.host,
+      smtpPort: String(sending.port),
+      smtpUsername: sending.username,
+      from: sending.address,
+      fromName: sending.name ?? "",
+      ...(sending.saveCopy ? { saveCopy: "1" } : {})
+    };
+  }
+} as const;
+
+const refusedSending = (field: View.Field, message: string): View.Notice => ({
+  message,
+  code: "invalid_credentials",
+  status: 422,
+  field
+});
+const isEmail = Schema.is(ImapEmail);
+const isName = Schema.is(Senders.Name);
+/** Gmail files what it sends itself: a copy of Patchy's would be a second one. */
+const filesItsOwn = (host: string) => host === "smtp.gmail.com";
+/**
+ * The submitted sending, or the refusal at the field that stops it. `login` is the mailbox's own,
+ * typed on the same form, which empty fields stand for; without one, an empty password asks to
+ * keep the one stored.
+ */
+const submittedSending = (
+  form: Submitted,
+  login?: { readonly username: string; readonly password: string }
+): Senders.Input | View.Notice => {
+  const host = (form.smtpHost ?? "").trim().toLowerCase().replace(/\.$/, "");
+  const choice = smtpPorts.find((item) => item.port === Number(form.smtpPort));
+  const username = (form.smtpUsername ?? "").trim() || (login?.username ?? "");
+  const typed = form.smtpPassword ?? "";
+  const password = typed || (username === login?.username ? login.password : undefined);
+  const address = (form.from ?? "").trim();
+  const name = (form.fromName ?? "").trim();
+  if (!isHost(host))
+    return refusedSending(
+      "smtpHost",
+      "Type the SMTP server's name, such as smtp.example.com, not its address."
+    );
+  if (choice === undefined)
+    return refusedSending(
+      "smtpPort",
+      "Patchy sends on port 465 with TLS, or on 587 with STARTTLS."
+    );
+  if (!isUsername(username))
+    return refusedSending("smtpUsername", "Type the username the SMTP server knows.");
+  if (password === undefined ? login !== undefined : !isPassword(password))
+    return refusedSending("smtpPassword", "Type the password for this SMTP login.");
+  if (!isEmail(address))
+    return refusedSending(
+      "from",
+      "Type the address the mail comes from, such as invoices@example.com."
+    );
+  if (name !== "" && !isName(name))
+    return refusedSending("fromName", "Use up to 100 characters on one line.");
+  return {
+    host,
+    port: choice.port,
+    username,
+    ...(password === undefined ? {} : { password }),
+    address,
+    name: name === "" ? null : name,
+    saveCopy: form.saveCopy === "1" && !filesItsOwn(host)
+  };
+};
+
 const refused = (field: Source.InvalidCredentials["field"]): View.Notice => ({
   message: new Source.InvalidCredentials({ field }).message,
   code: "invalid_credentials",
@@ -236,12 +528,17 @@ const isPassword = Schema.is(Source.Password);
 /**
  * The submitted login as one secret, or the refusal at the field that stops it. The form's one
  * port choice decides the security; a `security` sent beside it must agree. Replace password
- * keeps the connection's host, port, security and username, and takes only the new password.
+ * keeps the connection's host, port, security and username, and takes only the new password. A
+ * connected mailbox's form without one is Enable or Change sending, which the login isn't part of.
  */
 export const credentials = (
   form: Submitted,
   current?: ConnectionStore.Connection
 ): Redacted.Redacted<string> | View.Notice => {
+  if (current !== undefined && form.password === undefined) {
+    const sending = form.send === "1" ? submittedSending(form) : null;
+    return sending !== null && "message" in sending ? sending : Senders.submit({ sending });
+  }
   const kept = current?.integration === "imap" ? current.display : undefined;
   const host = kept?.host ?? (form.host ?? "").trim().toLowerCase().replace(/\.$/, "");
   const choice = ports.find((item) => item.port === (kept?.port ?? Number(form.port)));
@@ -258,13 +555,10 @@ export const credentials = (
     };
   if (!isUsername(username)) return refused("username");
   if (!isPassword(password)) return refused("password");
-  return Source.credentials({
-    host,
-    port: choice.port,
-    security: choice.security,
-    username,
-    password
-  });
+  const typed = { host, port: choice.port, security: choice.security, username, password };
+  if (current !== undefined || form.send !== "1") return Senders.submit(typed);
+  const sending = submittedSending(form, typed);
+  return "message" in sending ? sending : Senders.submit({ ...typed, sending });
 };
 
 /** The provider-owned content inside the shared connection page. */
@@ -276,5 +570,6 @@ export const connectionAbout = (
   source: source(connection),
   facts: facts(connection),
   credential: credential(connection),
+  access: allowed(connection),
   attention: attention(connection, people, now)
 });

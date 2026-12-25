@@ -16,6 +16,7 @@ import { escapeHtml } from "../escape.js";
 import {
   button,
   checkbox,
+  checkboxFields,
   choiceGroup,
   field,
   iconButton,
@@ -240,7 +241,7 @@ const fields = demo(
           ]
         })
     }
-  )}${choiceGroup({ id: "g-plan", legend: "Plan", error: "Pick a plan.", choices: (aria) => `${radio({ name: "plan", value: "team", label: "Team", aria })}${radio({ name: "plan", value: "company", label: "Company", aria })}` })}${field({ id: "g-note", label: "Emails", hint: "One per line.", control: (aria) => textarea(aria, { name: "emails", grow: true }) })}${choiceGroup({ id: "g-tell-kind", legend: "Request or feedback", hideLegend: true, choices: (aria) => `${radio({ name: "tell", value: "request", label: "Request", checked: true, aria })}${radio({ name: "tell", value: "feedback", label: "Feedback", aria })}` })}${field({ id: "g-tell", label: "What to tell Patchy", hideLabel: true, control: (aria) => textarea(aria, { name: "tell", rows: 3 }) })}${choiceGroup({ id: "g-access", legend: "Who can open it", choices: `${radio({ name: "access", value: "company", label: "People at Acme Co", checked: true })}${radio({ name: "access", value: "public", label: "Anyone on the internet" })}${checkbox({ name: "remember", value: "1", label: "Remember this computer", checked: true })}` })}${choiceGroup(
+  )}${choiceGroup({ id: "g-plan", legend: "Plan", error: "Pick a plan.", choices: (aria) => `${radio({ name: "plan", value: "team", label: "Team", aria })}${radio({ name: "plan", value: "company", label: "Company", aria })}` })}${field({ id: "g-note", label: "Emails", hint: "One per line.", control: (aria) => textarea(aria, { name: "emails", grow: true }) })}${choiceGroup({ id: "g-tell-kind", legend: "Request or feedback", hideLegend: true, choices: (aria) => `${radio({ name: "tell", value: "request", label: "Request", checked: true, aria })}${radio({ name: "tell", value: "feedback", label: "Feedback", aria })}` })}${field({ id: "g-tell", label: "What to tell Patchy", hideLabel: true, control: (aria) => textarea(aria, { name: "tell", rows: 3 }) })}${choiceGroup({ id: "g-access", legend: "Who can open it", choices: `${radio({ name: "access", value: "company", label: "People at Acme Co", checked: true })}${radio({ name: "access", value: "public", label: "Anyone on the internet" })}${checkbox({ name: "remember", value: "1", label: "Remember this computer", checked: true })}` })}${checkboxFields({ name: "send", value: "1", label: "Enable sending too", checked: true, fields: field({ id: "g-smtp", label: "SMTP server", control: (aria) => input(aria, { name: "smtp", placeholder: "smtp.example.com", mono: true }) }) })}${choiceGroup(
     {
       id: "g-mode",
       legend: "Patches may",
@@ -310,6 +311,7 @@ const choices = demo(
     ["Unchecked", "native radio or checkbox in ink, or a framed row or card"],
     ["Checked", "filled ink control; a row or card takes a 2px ink edge on pale yellow"],
     ["Disabled", "faded and not pressable, such as an address already connected"],
+    ["Asks for more", "a ticked checkbox shows its own fields, set in under it"],
     ["Focus", "the ring on the drawn row or card, the native control kept for keys and readers"]
   ])}${stateTable("Switch", [
     ["On", "ink track, yellow knob at the end; aria-checked true"],
