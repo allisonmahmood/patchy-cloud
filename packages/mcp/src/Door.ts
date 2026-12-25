@@ -15,7 +15,9 @@
  * naming its admins while it is off. `find_patches` and `open_patch` are the catalogue's;
  * `read_patch` runs a patch's read tool through the host's invocation, and `change_patch` a
  * change tool under its change key, each once the host's admission lets it in (`Admission`).
- * `tell_patchy` sends Feedback's service a request or feedback as the person (`Tell`).
+ * `tell_patchy` sends Feedback's service a request or feedback as the person (`Tell`). Where the
+ * company's Brain is on, two more tools search and keep its knowledge (`Knowledge`); where it is
+ * off, the door says nothing of them, and calling one is calling a tool that doesn't exist.
  *
  * The request's wide event, opened by the server around every route, gains the connection, the
  * revision and method, the door's tool, the patch's tool a call named, the `Origin` and each
@@ -50,22 +52,29 @@ import * as Admission from "./Admission.js";
 import * as Calls from "./Calls.js";
 import * as Catalogue from "./Catalogue.js";
 import type * as ChangeKeys from "./ChangeKeys.js";
+import * as Knowledge from "./Knowledge.js";
 import * as RequestTrust from "./RequestTrust.js";
 import * as Revisions from "./Revisions.js";
 import * as Tell from "./Tell.js";
 import * as Tools from "./Tools.js";
 import { Cryptography } from "@patchy/core";
 import type { Feedback } from "@patchy/feedback";
+import type { Brain } from "@patchy/brain";
 
 /** Who answers, on every revision. */
 const serverInfo = { name: "patchy", title: "Patchy", version: CURRENT_RELEASE };
 
-/** The door's capabilities: tools only, and the list never changes under a client. */
+/**
+ * The door's capabilities: tools only. It holds no stream to say the list changed, which it does
+ * when an admin turns the Brain on or off; clients find out within the list's hour.
+ */
 const capabilities = { tools: { listChanged: false } };
 
-/** Discovery names the person, so it is cached per token; the tool list is everyone's. */
-const DISCOVER_TTL_MS = 60 * 60 * 1000;
-const TOOLS_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * Discovery names the person and the tool list is their company's, so both are cached per token,
+ * and for an hour, so an agent finds the Brain's tools soon after an admin turns it on.
+ */
+const CACHE_TTL_MS = 60 * 60 * 1000;
 
 const MAX_BODY_BYTES = registry["mcp.body.bytes"].default;
 const decoder = new TextDecoder();
@@ -112,6 +121,7 @@ export const layer: Layer.Layer<
       | Companies.Companies
       | Users.Users
       | Feedback.Feedback
+      | Brain.Brain
     >
 > = HttpRouter.use((router) =>
   Effect.gen(function* () {
@@ -290,93 +300,98 @@ export const layer: Layer.Layer<
       });
     });
 
-    const callTool = (
+    /** Whether the company's Brain is on, which decides its tools and instructions. */
+    const brainOn = Effect.fn("Door.brainOn")(function* (identity: AgentConnections.AgentIdentity) {
+      const brain = yield* (yield* Companies.Companies)
+        .brain(identity.company.id)
+        .pipe(Effect.catchTags({ CompanyNotFound: Effect.die, SqlError: Effect.die }));
+      return brain.on;
+    });
+
+    const callTool = Effect.fn("Door.callTool")(function* (
       request: Extract<Revisions.Classified, { kind: "request" }>,
       identity: AgentConnections.AgentIdentity
-    ) => {
+    ) {
       const name = request.params["name"];
       if (typeof name !== "string")
-        return rpcError(
+        return yield* rpcError(
           200,
           request.id,
           { code: -32602, message: "tools/call needs params.name, the tool to call." },
           "invalid_params"
         );
-      if (!Tools.isName(name))
-        return rpcError(
+      const offered = Tools.isName(name) ? Tools.tools : Tools.toolsFor(yield* brainOn(identity));
+      const known = offered.find((tool) => tool.name === name)?.name;
+      if (known === undefined)
+        return yield* rpcError(
           200,
           request.id,
           {
             code: -32602,
-            message: `Patchy MCP has no tool ${name}; its tools are ${Tools.NAMES.join(", ")}.`
+            message: `Patchy MCP has no tool ${name}; its tools are ${offered.map((tool) => tool.name).join(", ")}.`
           },
           "unknown_tool"
         );
-      return Effect.gen(function* () {
-        yield* WideEvents.enrich({ mcpTool: name });
-        const args = request.params["arguments"];
-        const answered =
-          (yield* accessOff(identity)) ??
-          (name === "find_patches"
-            ? yield* Catalogue.find(identity, args, publicUrl)
-            : name === "open_patch"
-              ? yield* Catalogue.open(identity, args, publicUrl)
-              : name === "read_patch"
-                ? yield* Calls.read(identity, args, publicUrl, invocation, admit)
-                : name === "change_patch"
-                  ? yield* Calls.change(identity, args, publicUrl, invocation, admit)
-                  : yield* Tell.tell(identity, args, publicUrl));
-        // However a refusal came about, the agent reads it whole, so it keeps the read cap.
-        return yield* toolAnswer(request.era, request.id, fitRefusal(answered));
-      });
-    };
+      yield* WideEvents.enrich({ mcpTool: known });
+      const args = request.params["arguments"];
+      const run = {
+        find_patches: () => Catalogue.find(identity, args, publicUrl),
+        open_patch: () => Catalogue.open(identity, args, publicUrl),
+        read_patch: () => Calls.read(identity, args, publicUrl, invocation, admit),
+        change_patch: () => Calls.change(identity, args, publicUrl, invocation, admit),
+        tell_patchy: () => Tell.tell(identity, args, publicUrl),
+        search_company_knowledge: () => Knowledge.search(identity, args),
+        save_company_knowledge: () => Knowledge.save(identity, args)
+      };
+      const answered = (yield* accessOff(identity)) ?? (yield* run[known]());
+      // However a refusal came about, the agent reads it whole, so it keeps the read cap.
+      return yield* toolAnswer(request.era, request.id, fitRefusal(answered));
+    });
 
-    const answer = (
+    const answer = Effect.fn("Door.answer")(function* (
       request: Extract<Revisions.Classified, { kind: "request" }>,
       identity: AgentConnections.AgentIdentity
-    ) => {
+    ) {
       const { era, id, method } = request;
       switch (`${era} ${method}`) {
         case "legacy initialize":
-          return Effect.succeed(
-            result(era, id, {
-              protocolVersion: Revisions.negotiate(request.version),
-              capabilities,
-              serverInfo,
-              instructions: Tools.instructions(identity)
-            })
-          );
+          return result(era, id, {
+            protocolVersion: Revisions.negotiate(request.version),
+            capabilities,
+            serverInfo,
+            instructions: Tools.instructions(identity, yield* brainOn(identity))
+          });
         case "legacy ping":
-          return Effect.succeed(result(era, id, {}));
+          return result(era, id, {});
         case "modern server/discover":
-          return Effect.succeed(
-            result(era, id, {
-              supportedVersions: Revisions.SUPPORTED,
-              capabilities,
-              instructions: Tools.instructions(identity),
-              ttlMs: DISCOVER_TTL_MS,
-              cacheScope: "private"
-            })
-          );
+          return result(era, id, {
+            supportedVersions: Revisions.SUPPORTED,
+            capabilities,
+            instructions: Tools.instructions(identity, yield* brainOn(identity)),
+            ttlMs: CACHE_TTL_MS,
+            cacheScope: "private"
+          });
         case "legacy tools/list":
-          return Effect.succeed(result(era, id, { tools: Tools.tools }));
+          return result(era, id, { tools: Tools.toolsFor(yield* brainOn(identity)) });
         case "modern tools/list":
-          return Effect.succeed(
-            result(era, id, { tools: Tools.tools, ttlMs: TOOLS_TTL_MS, cacheScope: "public" })
-          );
+          return result(era, id, {
+            tools: Tools.toolsFor(yield* brainOn(identity)),
+            ttlMs: CACHE_TTL_MS,
+            cacheScope: "private"
+          });
         case "legacy tools/call":
         case "modern tools/call":
-          return callTool(request, identity);
+          return yield* callTool(request, identity);
         default:
           // A legacy 404 means the session ended, so a legacy client hears this over 200.
-          return rpcError(
+          return yield* rpcError(
             era === "modern" ? 404 : 200,
             id,
             { code: -32601, message: `Patchy MCP has no method ${method}.` },
             "method_not_found"
           );
       }
-    };
+    });
 
     const door = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
@@ -445,8 +460,8 @@ export const layer: Layer.Layer<
         const message = `You sent Patchy's MCP more than ${limited.value} requests in a minute; try again in ${limited.retryAfterSeconds} seconds.`;
         if (classified?.kind === "request" && classified.method === "tools/call") {
           const name = classified.params["name"];
-          if (typeof name === "string" && Tools.isName(name))
-            yield* WideEvents.enrich({ mcpTool: name });
+          const known = Tools.toolsFor(true).find((tool) => tool.name === name);
+          if (known !== undefined) yield* WideEvents.enrich({ mcpTool: known.name });
           return yield* toolAnswer(
             classified.era,
             classified.id,

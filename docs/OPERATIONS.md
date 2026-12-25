@@ -503,7 +503,10 @@ Patchy MCP's door adds the fields [Patchy MCP › Bounds](./product.md#bounds)
 lists under Events.
 A request that sends, links, unlinks or withdraws a request or feedback adds its
 `submissionId`, never its text; a send past `feedback.sends.perMinute` adds the
-limit's `limitId`.
+limit's `limitId`. One that searches or saves company knowledge adds
+`brainFound`, how many notes a search found, or `brainNoteId`, `brainDid`,
+`brainAudience` and, for a change, `brainAudienceWas`, never a word of the note
+or the query.
 
 No key is needed for stdout. `pnpm dev` captures these lines with the other
 server output; `pnpm dev logs` displays them.

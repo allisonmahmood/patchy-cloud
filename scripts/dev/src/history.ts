@@ -2,7 +2,7 @@
  * A scenario's history: what its company did before `up`, made true once its patches are
  * published. Patches get the dates of their first and latest versions, who opened them, the calls
  * in their logs and when they were retired or deleted; people their computers and apps, and
- * deactivation and what they sent Patchy; the company its invitations; Patchy's team its general
+ * deactivation and what they sent Patchy; the company its invitations and its Brain's notes; Patchy's team its general
  * requests; offline connections their states. Publishing tokens
  * `up` lent people other than the publisher end. Rows have stable ids, so a resumed `up` writes
  * the same history again, measured from its own now.
@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import { keptFigures } from "@patchy/brain";
 import { Companies, Users } from "@patchy/companies";
 import { Cryptography } from "@patchy/core";
 import { InvocationLog, RuntimeLog } from "@patchy/runtime";
@@ -41,10 +42,11 @@ const settled = {
 const HOUR = 3_600_000;
 
 /**
- * A stable id in the feedback store's shape, a prefix and 24 lowercase letters and digits: what
- * names it, cut to 21, then its place in its list, so a resumed `up` writes the same rows.
+ * A stable id in the feedback and Brain stores' shape, a prefix and 24 lowercase letters and
+ * digits: what names it, cut to 21, then its place in its list, so a resumed `up` writes the same
+ * rows.
  */
-const feedbackId = (prefix: "gen" | "req" | "fbk", name: string, index: number) =>
+const storedId = (prefix: "gen" | "req" | "fbk" | "note", name: string, index: number) =>
   `${prefix}_${`env${name}`
     .toLowerCase()
     .replace(/[^a-z0-9]/gu, "")
@@ -235,7 +237,7 @@ export const writeHistory = Effect.fn("writeHistory")(
     for (const [index, general] of (scenario.generalRequests ?? []).entries())
       yield* sql`
       INSERT INTO feedback.general_requests (id, title, status, note)
-      VALUES (${feedbackId("gen", scenario.company.handle, index)}, ${general.title},
+      VALUES (${storedId("gen", scenario.company.handle, index)}, ${general.title},
         ${general.status}, ${general.note ?? null})
       ON CONFLICT (id) DO NOTHING`;
     for (const someone of scenario.people) {
@@ -244,12 +246,26 @@ export const writeHistory = Effect.fn("writeHistory")(
         yield* sql`
         INSERT INTO feedback.submissions
           (id, kind, text, why, company_id, user_id, surface, agent, link_general_id, created_at)
-        VALUES (${feedbackId(sent.kind === "request" ? "req" : "fbk", `${scenario.company.handle}${someone.key}`, index)},
+        VALUES (${storedId(sent.kind === "request" ? "req" : "fbk", `${scenario.company.handle}${someone.key}`, index)},
           ${sent.kind}, ${sent.text}, ${sent.why ?? null}, ${theirs}, ${them}, ${sent.surface},
           ${sent.agent ?? null},
-          ${sent.sameAs === undefined ? null : feedbackId("gen", scenario.company.handle, sent.sameAs)},
+          ${sent.sameAs === undefined ? null : storedId("gen", scenario.company.handle, sent.sameAs)},
           ${at(sent.ago)})
         ON CONFLICT (id) DO NOTHING`;
+    }
+
+    for (const [index, note] of (scenario.notes ?? []).entries()) {
+      const { companyId: theirs, userId: creator } = ids(scenario, person(note.by));
+      const team = scenario.teams?.find((each) => each.key === note.audience);
+      yield* sql`
+      INSERT INTO brain.notes (id, company_id, audience, team_id, title, body, figures, created_by,
+        changed_by, changed_at)
+      VALUES (${storedId("note", scenario.company.handle, index)}, ${theirs},
+        ${team === undefined ? note.audience : "team"},
+        ${team === undefined ? null : `team_env_${scenario.company.handle}_${team.key}`},
+        ${note.title}, ${note.text}, ${keptFigures(`${note.title}\n${note.text}`)}::text[],
+        ${creator}, ${creator}, ${at(note.ago)})
+      ON CONFLICT (id) DO NOTHING`;
     }
 
     // The tokens `up` lent owners to publish with end, as a computer left unused would.

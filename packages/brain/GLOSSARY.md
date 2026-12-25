@@ -1,6 +1,6 @@
 # Company Brain
 
-What a company knows, kept by its people's agents: notes one agent saves for the person it acts for and the colleagues who need them, and any of their agents finds. Agents look after all of it; people tell their agents things and ask them. The company's switch and its teams are [Companies](../companies/GLOSSARY.md)'.
+What a company knows, kept by its people's agents: notes one agent saves for the person it acts for and the colleagues who need them, and any of their agents finds. Agents look after all of it; people tell their agents things and ask them. The company's switch and its teams are [Companies](../companies/GLOSSARY.md)', and the tools agents use are [Patchy MCP](../mcp/GLOSSARY.md)'s. Its product decisions live in [the product](../../docs/product.md#company-brain).
 
 ## Language
 

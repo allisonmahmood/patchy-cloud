@@ -5,7 +5,7 @@ What a company's agents remember for it. The words are in [`GLOSSARY.md`](./GLOS
 - `Brain` — the one service, over the `brain` schema in the platform database ([ADR-0009](../../docs/adr/ADR-0009-one-postgres-database-per-company.md)).
 - `migrations` — `0054_brain`: `brain.notes`, and `brain.past` for what each change replaced. The company's switch is Companies' (`Companies.brain`, `Companies.setBrain`).
 
-An adapter authenticates the person, checks that the company's Brain is on, and calls the service with a `Brain.Person`. Who can read a note is the service's one rule, `readable` in `src/Brain.ts`; every statement that reads notes starts from it.
+Patchy MCP's `Knowledge` is its adapter for agents ([the product](../../docs/product.md#company-brain)). An adapter authenticates the person, checks that the company's Brain is on, and calls the service with a `Brain.Person`. Who can read a note is the service's one rule, `readable` in `src/Brain.ts`; every statement that reads notes starts from it.
 
 ## Saving
 

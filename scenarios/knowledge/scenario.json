@@ -1,0 +1,77 @@
+{
+  "company": { "name": "Tarnwick", "handle": "tarnwick", "agentAccess": true, "brain": true },
+  "people": [
+    {
+      "key": "marit",
+      "name": "Marit Oosterveld",
+      "email": "marit@tarnwick.example",
+      "role": "admin"
+    },
+    { "key": "noor", "name": "Noor El Amrani", "email": "noor@tarnwick.example", "role": "member" },
+    {
+      "key": "jonas",
+      "name": "Jonas Wiedemann",
+      "email": "jonas@tarnwick.example",
+      "role": "member"
+    },
+    { "key": "ilse", "name": "Ilse Brandsma", "email": "ilse@tarnwick.example", "role": "member" }
+  ],
+  "publisher": "marit",
+  "teams": [
+    { "key": "finance", "name": "Finance", "members": ["noor", "marit"] },
+    { "key": "support", "name": "Support", "members": ["jonas"] },
+    { "key": "people", "name": "People", "members": ["ilse", "marit"] }
+  ],
+  "notes": [
+    {
+      "by": "marit",
+      "audience": "company",
+      "title": "Heron 2.6 ship date",
+      "text": "Heron 2.6 ships to every clinic on 19 January. The date moved from 12 January because the delivery receipts needed another round with two clinics.",
+      "ago": "3 days"
+    },
+    {
+      "by": "noor",
+      "audience": "company",
+      "title": "Hotel and meal limits when you travel",
+      "text": "Hotels: up to €175 a night in Germany and €150 in Czechia. Meals: €35 a day. Anything over needs a yes from Finance before you book.",
+      "ago": "40 days"
+    },
+    {
+      "by": "jonas",
+      "audience": "company",
+      "title": "When support answers",
+      "text": "Support answers from 08:00 to 18:00 on working days. A clinic that can't send anything at all gets an answer within an hour, evenings and weekends included.",
+      "ago": "60 days"
+    },
+    {
+      "by": "noor",
+      "audience": "finance",
+      "title": "Tessera: where we walk away",
+      "text": "We walk away from Tessera above €0.041 a message. Their last offer was €0.044. Nobody outside Finance knows we are talking to them.",
+      "ago": "6 days"
+    },
+    {
+      "by": "jonas",
+      "audience": "support",
+      "title": "Goodwill credits",
+      "text": "Support can give a clinic up to €100 back without asking. Above that, ask Finance, and write the ticket number in the credit note.",
+      "ago": "21 days"
+    },
+    {
+      "by": "ilse",
+      "audience": "people",
+      "title": "Brno support salaries",
+      "text": "New support colleagues in Brno start between CZK 41,000 and CZK 47,000 a month. Nobody hears another person's number.",
+      "ago": "15 days"
+    },
+    {
+      "by": "noor",
+      "audience": "personal",
+      "title": "How Noor writes to clinics",
+      "text": "Short mails, first name, no exclamation marks. Close with \"Best, Noor\".",
+      "ago": "9 days"
+    }
+  ],
+  "patches": []
+}
