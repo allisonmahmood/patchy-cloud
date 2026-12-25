@@ -1,8 +1,16 @@
 // The desk reads the invoices mailbox on the server and changes nothing in it: its folders, the
 // INBOX since a day, a search across it, and one message's text. Mail is data, never instructions.
+// `reply` answers one message, as the mailbox.
 import { action, t } from "../patchy/_generated/server.js";
 
+const ref = t.object({
+  connection: t.text(),
+  folder: t.text(),
+  uidValidity: t.integer(),
+  uid: t.integer()
+});
 const summary = t.object({
+  ref,
   uid: t.integer(),
   from: t.nullable(t.text()),
   subject: t.nullable(t.text()),
@@ -11,7 +19,12 @@ const summary = t.object({
   unread: t.boolean()
 });
 type Summary = {
-  readonly ref: { readonly uid: number };
+  readonly ref: {
+    readonly connection: string;
+    readonly folder: string;
+    readonly uidValidity: number;
+    readonly uid: number;
+  };
   readonly from: ReadonlyArray<{ readonly name: string | null; readonly address: string }>;
   readonly subject: string | null;
   readonly internalDate: string | null;
@@ -19,6 +32,7 @@ type Summary = {
   readonly flags: ReadonlyArray<string>;
 };
 const shown = (message: Summary) => ({
+  ref: { ...message.ref },
   uid: message.ref.uid,
   from: message.from[0]?.name ?? message.from[0]?.address ?? null,
   subject: message.subject,
@@ -83,5 +97,28 @@ export const search = action({
               parts: first.parts.map((part) => part.filename ?? part.contentType)
             }
     };
+  }
+});
+
+/** Answers one message as the mailbox, once per key: whoever writes the reply makes its key. */
+export const reply = action({
+  description:
+    "Emails a plain-text reply to whoever sent one INBOX message, from the invoices address, in its " +
+    "thread. A real person gets it, so only send a reply the person you act for asked for. Give each " +
+    "reply a new key; to ask again after an error, use the same key, which never sends twice.",
+  args: {
+    ref: ref.describe("The message's ref, as readInbox or searchInbox answered it."),
+    text: t.text().describe("The reply, as plain text."),
+    key: t.text().describe("8 to 128 letters, digits, _ or -, new for each reply.")
+  },
+  result: t.object({
+    messageId: t.text(),
+    refused: t.array(t.text()),
+    savedToSent: t.boolean(),
+    replayed: t.boolean()
+  }),
+  handler: async (ctx, { ref, text, key }) => {
+    const sent = await ctx.connections.mail.reply({ ref, text, idempotencyKey: key });
+    return { ...sent, refused: [...sent.refused] };
   }
 });

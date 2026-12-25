@@ -171,6 +171,7 @@ export const services = Layer.mergeAll(
               during: "call"
             }
           },
+          sending: null,
           credentialRevision: 1,
           metadataRevision: 1,
           lastTestedAt: null,

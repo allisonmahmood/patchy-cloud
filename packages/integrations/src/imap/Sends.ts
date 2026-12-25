@@ -435,8 +435,9 @@ export const rows = <R>() => ({
         const key = yield* ledgerKey("reply", input, context, held.connection.id);
         const prepare = Effect.gen(function* () {
           const original = yield* held.session.original(input.ref);
-          const { to, ...answer } = yield* Effect.fromResult(Compose.answering(original, isEmail));
-          return { ...answer, ...(yield* recipients([to], input.cc)) };
+          const own = held.connection.sending?.address ?? "";
+          const answer = yield* Effect.fromResult(Compose.answering(original, own, isEmail));
+          return { ...answer, ...(yield* recipients(answer.to, input.cc)) };
         });
         return yield* deliver(held, key, input.text, context.deadline, prepare);
       }),

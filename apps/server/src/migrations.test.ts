@@ -9,6 +9,7 @@ import {
   AttioSource,
   NotionSource,
   ImapNetwork,
+  ImapSmtp,
   ImapSource,
   SqlConnectionStore
 } from "@patchy/integrations";
@@ -78,7 +79,7 @@ const services = Layer.mergeAll(
   PidgeonSource.layer,
   AttioSource.layer,
   NotionSource.layer,
-  ImapSource.layer.pipe(Layer.provide(ImapNetwork.layer))
+  Layer.merge(ImapSource.layer, ImapSmtp.layer).pipe(Layer.provide(ImapNetwork.layer))
 ).pipe(Layer.provideMerge(NodeCryptography.layer));
 
 it.layer(Testing.emptyLayer(beforeIntegrations))(

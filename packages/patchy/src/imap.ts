@@ -212,7 +212,8 @@ export interface ImapSender extends ImapClient {
   }): Promise<ImapSent>;
   /**
    * Answers a message in its thread: Patchy reads the original and takes the recipient (its
-   * Reply-To, else its From), the subject and the threading from it.
+   * Reply-To, else its From; who it went to, for one this mailbox sent), the subject and the
+   * threading from it.
    */
   reply(email: {
     readonly ref: ImapRef;

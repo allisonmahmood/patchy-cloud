@@ -1299,8 +1299,16 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "refuses pauses the connection, and it and every later call fail `auth_failed` without contacting the server until " +
           "an admin's Test or Replace password succeeds. Calls wait for `imap.calls.concurrent` per mailbox, " +
           "`imap.server.concurrent` per mail server and `imap.host.concurrent` per process (`busy`); raw answers are bounded " +
-          "by `imap.call.bytes`, arguments by `runtime.imap.bytes`. Recent calls name the operation and a count, never a " +
+          "by `imap.call.bytes`, arguments by `runtime.imap.bytes`. Recent calls name a read's operation and a count, never a " +
           "subject, a body, an address or a search value. " +
+          "`imap.send { connection, to, cc?, subject, text, idempotencyKey }` and " +
+          "`imap.reply { connection, ref, text, cc?, idempotencyKey }` go out over SMTP as the connection's one address, " +
+          "where an admin enabled sending (else `access_denied`, `read_only_connection`), and answer " +
+          "`{ ok, messageId, refused, savedToSent, replayed }`. The same key again answers what became of its email; " +
+          "`idempotency_conflict` sends nothing more, with `details.reason` `in_progress`, `mismatch` or `unconfirmed` " +
+          "(the mail server never said, and the key never sends again). An email the server refuses fails " +
+          "`source_unavailable` with `details.reason` `refused` and frees its key; `imap.sends.daily` spent fails " +
+          "`source_rate_limited`. Recent calls keep a sent email's subject and first three recipients. " +
           "`github.listRepos { connection }`, `github.getRepo { connection, repo }`, " +
           "`github.listWorkflows { connection, repo }`, " +
           "`github.listRuns { connection, repo, branch?, sha?, workflow?, event?, status?, created?, limit?, cursor? }`, " +

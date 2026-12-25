@@ -260,8 +260,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
         })
     );
 
-    const sending = {
-      send: "1",
+    const unticked = {
       smtpHost,
       smtpPort: "465",
       smtpUsername: "",
@@ -270,6 +269,7 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
       fromName: "Accounts",
       saveCopy: "1"
     };
+    const sending = { ...unticked, send: "1" };
 
     it.effect("connects a mailbox that sends too, with the login just typed", () =>
       Effect.gen(function* () {
@@ -284,7 +284,6 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
         ])
           assert.include(page.html, part);
         // Unticked, whatever was typed under it is left alone: the mailbox only reads.
-        const { send: _, ...unticked } = sending;
         const reads = yield* follow(
           yield* send(connectPath, post(owner.user, fields("reads-only", unticked))),
           owner.user
@@ -370,7 +369,6 @@ it.layer(services(PidgeonTest.canned().layer, AttioSource.layer, imap))(
         assert.include(halted.html, "The SMTP server refused the login");
         assert.include(halted.html, "they still read it");
         assert.include(halted.html, `href="${path}/access">Change sending…</a>`);
-        const { send: _, ...unticked } = sending;
         const off = yield* follow(
           yield* send(`${path}/access`, post(owner.user, { ...unticked, sending: "1" })),
           owner.user

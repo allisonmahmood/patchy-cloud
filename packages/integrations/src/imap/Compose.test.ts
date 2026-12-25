@@ -7,25 +7,31 @@ import * as Compose from "./Compose.js";
 
 const original = {
   from: [{ name: "Ada", address: "ada@supplier.example" }],
+  to: [{ name: null, address: "invoices@example.test" }],
   replyTo: [],
-  recipientsTruncated: false,
   subject: "Invoice",
   messageId: "<1@supplier.example>",
   references: []
 };
 const isEmail = (value: string) => /^[\w.]+@[\w.]+$/.test(value);
 const answer = (over: Partial<Parameters<typeof Compose.answering>[0]>) =>
-  Compose.answering({ ...original, ...over }, isEmail);
+  Compose.answering({ ...original, ...over }, "invoices@example.test", isEmail);
 const to = (address: string) => ({ name: null, address });
 
 it("answers Reply-To before From, and only one address either names", () => {
-  assert.propertyVal(Result.getOrThrow(answer({})), "to", "ada@supplier.example");
-  assert.propertyVal(
-    Result.getOrThrow(
-      answer({ replyTo: [to("billing@supplier.example"), to("Billing@supplier.example")] })
-    ),
-    "to",
-    "billing@supplier.example"
+  const recipients = (over: Parameters<typeof answer>[0]) => Result.getOrThrow(answer(over)).to;
+  assert.deepStrictEqual(recipients({}), ["ada@supplier.example"]);
+  assert.deepStrictEqual(
+    recipients({ replyTo: [to("billing@supplier.example"), to("Billing@supplier.example")] }),
+    ["billing@supplier.example"]
+  );
+  // A message this mailbox sent is answered to everyone it went to.
+  assert.deepStrictEqual(
+    recipients({
+      from: [to("Invoices@example.test")],
+      to: [to("ada@supplier.example"), to("bo@supplier.example")]
+    }),
+    ["ada@supplier.example", "bo@supplier.example"]
   );
   const why = (over: Parameters<typeof answer>[0]) => {
     const refused = answer(over);

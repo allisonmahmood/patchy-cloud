@@ -56,16 +56,15 @@ const login = {
   username: "invoices@example.test",
   password: PASSWORD
 } as const;
-const sending: Senders.Input = {
+const unchanged: Senders.Input = {
   host: smtpHost,
   port: 465,
   username: login.username,
-  password: PASSWORD,
   address: "invoices@example.test",
   name: "Accounts",
   saveCopy: true
 };
-const { password: _typed, ...unchanged } = sending;
+const sending: Senders.Input = { ...unchanged, password: PASSWORD };
 
 const setup = Effect.gen(function* () {
   const certs = yield* Certs;

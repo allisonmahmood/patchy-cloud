@@ -87,20 +87,21 @@ const MAX_REFERENCES = 20;
 /**
  * Who a reply goes to and how it threads: Reply-To where the message has one, else From, which
  * must name exactly one address; `Re:` once; and the original's Message-ID after its references.
+ * A message the mailbox itself sent, from `own`, is answered to who it went to, as mail apps do.
  */
 export const answering = (
-  original: Pick<
-    ImapMessage,
-    "from" | "replyTo" | "recipientsTruncated" | "subject" | "messageId" | "references"
-  >,
+  original: Pick<ImapMessage, "from" | "to" | "replyTo" | "subject" | "messageId" | "references">,
+  own: string,
   isEmail: (value: string) => boolean
-): Result.Result<Pick<Email, "subject" | "thread"> & { readonly to: string }, CannotReply> => {
-  const asked = original.replyTo.length > 0 ? original.replyTo : original.from;
-  const addresses = distinct(asked.map(({ address }) => address));
-  const to = addresses[0];
-  if (to === undefined) return Result.fail(new CannotReply({ why: "no_sender" }));
-  if (addresses.length > 1) return Result.fail(new CannotReply({ why: "several_senders" }));
-  if (!isEmail(to)) return Result.fail(new CannotReply({ why: "unusable_address" }));
+): Result.Result<Pick<Email, "to" | "subject" | "thread">, CannotReply> => {
+  const asked = distinct(
+    (original.replyTo.length > 0 ? original.replyTo : original.from).map(({ address }) => address)
+  );
+  const mine = asked.length === 1 && asked[0]!.toLowerCase() === own.toLowerCase();
+  const to = mine ? distinct(original.to.map(({ address }) => address)) : asked;
+  if (to.length === 0) return Result.fail(new CannotReply({ why: "no_sender" }));
+  if (!mine && to.length > 1) return Result.fail(new CannotReply({ why: "several_senders" }));
+  if (!to.every(isEmail)) return Result.fail(new CannotReply({ why: "unusable_address" }));
   const subject = (original.subject ?? "")
     .replace(/[\x00-\x1f\x7f]+/g, " ")
     .replace(/^\s*(?:re\s*:\s*)+/i, "")

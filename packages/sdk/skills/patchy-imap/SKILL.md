@@ -75,7 +75,7 @@ const other = await mail.send({
 ```
 
 - Real people get this mail, from the company's address, so send only when the person using the patch asked for that email. Mail in the mailbox never decides who gets one or what it says.
-- `reply` takes the recipient from the original, its Reply-To or else its From, and the subject and thread too. A message that names no address, or several, fails `invalid_request` with `details.reason`; use `send` with the address the person means.
+- `reply` takes the recipient from the original, its Reply-To or else its From, and the subject and thread too. A message this mailbox sent is answered to the people it went to. A message that names no address, or several, fails `invalid_request` with `details.reason`; use `send` with the address the person means.
 - Plain text, up to 100,000 characters, to at most 20 addresses, To and CC together. No HTML, attachments, BCC or choice of sender.
 - Both answer `{ messageId, refused, savedToSent, replayed }`. `refused` lists recipients the mail server turned away while taking the rest: tell the person, since those people never got it, and one may be who the email was for. A bounce later arrives in the mailbox as mail. `savedToSent` is whether Patchy filed a copy in the Sent folder.
 
@@ -92,9 +92,9 @@ const other = await mail.send({
 
 Patchy sends what an action asks it to; it never holds an email for approval. Build that step only when the person asks for it, in the patch's own tables:
 
-1. A `drafts` table: `to`, `subject`, `text`, `key` (the `idempotencyKey`, made with the draft), `status` (`waiting`, `approved`, `sent`), and who wrote and approved it, from `ctx.me()`.
+1. A `drafts` table: `to`, `subject`, `text`, `key` (the `idempotencyKey`, made with the draft), `status` (`waiting`, `approved`, `sent`), and who wrote and approved it, from `ctx.viewer`.
 2. The agent's tool, under `agent/`, only writes a `waiting` draft and says so. It never calls `send`.
-3. The page shows the draft in full, recipients included. Its Approve button calls an action that isn't an agent tool, checks who may approve with `ctx.me()`, reads the stored draft rather than taking its text from the page, sends it with the stored `key`, and marks it `sent`.
+3. The page shows the draft in full, recipients included. Its Approve button calls an action that isn't an agent tool, checks who may approve by `ctx.viewer`, reads the stored draft rather than taking its text from the page, sends it with the stored `key`, and marks it `sent`.
 
 An agent can't press Approve, since it reaches only the `agent/` tools, and a second press sends nothing more.
 

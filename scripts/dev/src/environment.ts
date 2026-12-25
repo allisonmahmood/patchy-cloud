@@ -767,6 +767,13 @@ const connectImap = Effect.fn("connectImap")(function* (
         await page.locator("#connection-port").selectOption("993");
         await page.locator("#connection-username").fill(login.username);
         await page.locator("#connection-password").fill(login.password);
+        if (connection.sendsAs !== undefined) {
+          // The same login sends: its username and password stay "Same as above".
+          await page.getByLabel("Enable sending too").check();
+          await page.locator("#connection-smtpHost").fill(login.host);
+          await page.locator("#connection-from").fill(login.username);
+          await page.locator("#connection-fromName").fill(connection.sendsAs);
+        }
         step = "testing the login and listing folders";
         await Promise.all([
           page.waitForURL(/\/settings\/integrations\/conn_/, { timeout: 60_000 }),
@@ -995,6 +1002,8 @@ const materialize = Effect.fn("materialize")(function* (
       yield* Console.error(`  ${name}: connecting as ${publisher.name}`);
       const made = yield* connectImap(manifest.apiUrl, publisher.email, connection, login.value);
       if (!made) yield* Console.error(`  ${name}: already connected`);
+      if (connection.sendsAs !== undefined)
+        yield* Console.error(`  ${name}: what patches send lands at ${login.value.outbox}`);
       continue;
     }
     // GitHub's is read-only, and its sign-in can't run here: it's seeded from the developer's

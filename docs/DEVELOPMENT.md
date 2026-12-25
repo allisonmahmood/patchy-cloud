@@ -1083,13 +1083,16 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   the exact login-pause classifier, and the pause no second process logs in past.
   `pnpm test:imap` starts Dovecot (TLS on 993, STARTTLS on 143) and GreenMail (no
   SPECIAL-USE, BINARY or STARTTLS) in Docker on random loopback ports, connects,
-  tests, refreshes and deletes a mailbox on each, and removes them; set
+  tests, refreshes and deletes a mailbox on each, sends through Mailpit (TLS on
+  465, STARTTLS on 587) with the copy filed on Dovecot, and removes them; set
   `PATCHY_IMAP_LIVE_PREFIX` to name the containers on a shared machine. CI runs
   it in `IMAP live` on every pull request that touches IMAP, forks included.
   `pnpm dev up imap` starts the environment's own Dovecot mailbox under
   `mail.fernhill.test`, its certificate signed by a CA kept in the environment
   folder, puts `mail.json`'s folders and messages in it over IMAP, and lists it
-  in `.local/dev/mailboxes.json`. The dev instance's server runs from
+  in `.local/dev/mailboxes.json`. Beside it Mailpit answers SMTP on 465 under the
+  same host, taking whatever patches send and delivering none of it; `up` prints
+  the page that shows each email. The dev instance's server runs from
   `scripts/dev/src/server.ts`, which reaches the listed mailboxes on loopback;
   production's `start.ts` never includes that network. `up` skips the connection
   when Docker isn't answering, restarts a stopped mailbox, and `down` and `reset`
