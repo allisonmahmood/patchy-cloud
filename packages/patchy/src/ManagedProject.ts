@@ -2,7 +2,7 @@
 // Node's lstat is required here: Effect FileSystem.stat follows links, including dangling ones.
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isManagedOutputPath } from "@patchy/api";
+import { integrationCalled, isManagedOutputPath } from "@patchy/api";
 import * as Schema from "effect/Schema";
 import { birth, claim, release } from "./ownerLock.js";
 
@@ -86,8 +86,14 @@ export async function presentSkills(root: string): Promise<string[]> {
 export const omittedSkills = (present: readonly string[], files: readonly ManagedFile[]) =>
   present.filter((name) => !files.some(({ path }) => path === `.agents/skills/${name}/SKILL.md`));
 
-/** What refresh and dev start say for each skill folder they removed. */
-export const removedSkillNotice = (name: string) => `Removed the ${name} skill.`;
+/** What refresh and dev start say for each skill folder they removed, with its new name if it has one. */
+export const removedSkillNotice = (name: string) => {
+  const integration = name.replace(/^patchy-/, "");
+  const called = integrationCalled(integration);
+  return called === integration
+    ? `Removed the ${name} skill.`
+    : `Removed the ${name} skill, which is now patchy-${called}. Update AGENTS.md if it names the old one.`;
+};
 
 async function treeFiles(root: string, prefix = ""): Promise<Map<string, Buffer>> {
   const files = new Map<string, Buffer>();

@@ -1066,7 +1066,7 @@ export const add = Effect.fn("Project.add")(function* (
       });
     if (connections.length > 1)
       return yield* new LocalError({
-        message: `Choose a ${noun} from patchy list connections:\n${connections.map((connection) => `  patchy add ${connectionName(connection)} · ${connection.description}`).join("\n")}`
+        message: `Choose ${/^[AEIOU]/.test(noun) ? "an" : "a"} ${noun} from patchy list connections:\n${connections.map((connection) => `  patchy add ${connectionName(connection)} · ${connection.description}`).join("\n")}`
       });
     const chosen = connections[0]!.handle;
     declaration = { kind, handle: chosen };

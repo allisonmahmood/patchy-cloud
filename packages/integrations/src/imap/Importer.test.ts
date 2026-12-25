@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as ImapTest from "../test/imap.js";
 
 /**
- * The `patchy-imap` skill's reference importer is the one the `imap` scenario publishes and the
+ * The `patchy-email` skill's reference importer is the one the `imap` scenario publishes and the
  * live tier runs: its config and its action, word for word.
  */
 it("the skill's reference importer is the imap scenario's, word for word", () => {
