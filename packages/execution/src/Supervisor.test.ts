@@ -1756,6 +1756,80 @@ it.live(
   30_000
 );
 
+/** The workers' client, with each health check's answer handed over `late` ms after it arrives. */
+const lateHealthAnswers = Effect.fnUntraced(function* (late: number) {
+  let unanswered = 0;
+  const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+    HttpClient.transform((response, request) =>
+      request.url.endsWith("/healthz")
+        ? Effect.suspend(() => {
+            unanswered++;
+            return response.pipe(
+              Effect.delay(late),
+              Effect.ensuring(Effect.sync(() => unanswered--))
+            );
+          })
+        : response
+    )
+  );
+  return { workers, unanswered: () => unanswered };
+});
+/** Starts a call that works for `ms`, and returns it once the guest is running it. */
+const working = Effect.fnUntraced(function* (ms: number, late: number) {
+  const started = Promise.withResolvers<void>();
+  const host = yield* listener((request, response) => {
+    started.resolve();
+    idleHost(request, response);
+  });
+  const health = yield* lateHealthAnswers(late);
+  const supervisor = yield* Supervisor.make({
+    callbackUrls: [host.url],
+    operatingLimits: largeAggregate
+  }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, health.workers));
+  const loaded = yield* bind(supervisor, "ver_working");
+  const call = yield* supervisor
+    .invoke(invocation(loaded, host.url, "linger", { args: { until: Date.now() + ms } }))
+    .pipe(Effect.forkChild);
+  yield* Effect.promise(() => started.promise);
+  return { supervisor, call, health };
+});
+
+it.live(
+  "keeps a process whose health answers all come later than the next check is due",
+  () =>
+    Effect.gen(function* () {
+      const late = 4 * registry["execution.probe.interval"].default;
+      const { supervisor, call } = yield* working(
+        registry["execution.stall"].default + 1_500,
+        late
+      );
+      expect(yield* Fiber.join(call)).toMatchObject({ outcome: "returned", reply: { ok: true } });
+      expect((yield* supervisor.stats({ bindingEpoch: 1 })).reports).toEqual([]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
+);
+
+it.live(
+  "ends nothing for the time the supervisor itself was frozen",
+  () =>
+    Effect.gen(function* () {
+      const frozen = registry["execution.stall"].default + 500;
+      const { supervisor, call, health } = yield* working(frozen + 1_500, 0);
+      while (health.unanswered() !== 0) yield* Effect.sleep(5);
+      // Holds this thread, the supervisor's timers and sockets with it, past the stall bound.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, frozen);
+      expect(yield* Fiber.join(call)).toMatchObject({ outcome: "returned", reply: { ok: true } });
+      expect((yield* supervisor.stats({ bindingEpoch: 1 })).reports).toEqual([]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
+);
+
 it.live(
   "still ends a process that really stalls at the stall bound while a crowded sibling lives",
   () =>
