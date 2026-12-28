@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import type { Frame, Locator, Page } from "@playwright/test";
 import { frameDrawn } from "./drawn.js";
-import { test, expect, installSessionRefreshBoundary } from "./fixtures.js";
+import { test, expect, freezeClock, installSessionRefreshBoundary } from "./fixtures.js";
 import type { Instance } from "./instance.js";
 
 // Patchy's switcher on Mod+Shift+K: the menu over a running patch and on Patchy's own pages.
@@ -880,8 +880,7 @@ export default createGuest({ rows: { count: query({ args: {}, result: t.number()
   }) => {
     const tool = await publishTool(instance);
     instance.holdStreamFrames(true);
-    await page.clock.install();
-    await page.clock.pauseAt(new Date());
+    await freezeClock(page);
     await page.goto(tool.address, { waitUntil: "commit" });
     await expect.poll(() => instance.streamConnections.size).toBe(1);
     const cover = page.getByRole("dialog", { name: "Starting your tools" });
@@ -908,8 +907,7 @@ export default createGuest({ rows: { count: query({ args: {}, result: t.number()
   test("a cover due while the menu is open waits for it to close", async ({ page, instance }) => {
     const tool = await publishTool(instance);
     instance.holdStreamFrames(true);
-    await page.clock.install();
-    await page.clock.pauseAt(new Date());
+    await freezeClock(page);
     await page.goto(tool.address, { waitUntil: "commit" });
     await expect.poll(() => instance.streamConnections.size).toBe(1);
     await page.keyboard.press(chord);

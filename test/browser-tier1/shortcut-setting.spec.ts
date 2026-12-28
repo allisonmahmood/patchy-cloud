@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Frame, Page } from "@playwright/test";
 import type { FixtureWindow } from "./fixture-client.js";
-import { test, expect, open } from "./fixtures.js";
+import { test, expect, freezeClock, open } from "./fixtures.js";
 import type { Instance } from "./instance.js";
 
 // The viewer's single-key shortcut setting through Patchy's real shell and broker: the shell names
@@ -499,8 +499,7 @@ export default createGuest({ rows: { ping } });`,
       { server: server.outputFiles[0]!.text }
     );
     instance.holdStreamFrames(true);
-    await page.clock.install();
-    await page.clock.pauseAt(new Date());
+    await freezeClock(page);
     const frame = await open(page, patch);
     const cover = page.getByRole("dialog", { name: "Starting your tools" });
     await page.clock.fastForward(2_000);

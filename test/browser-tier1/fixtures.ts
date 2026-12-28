@@ -4,6 +4,17 @@ import { startCluster, startInstance } from "./instance.js";
 import type { Cluster, Instance, Published } from "./instance.js";
 import type { FixtureWindow } from "./fixture-client.js";
 
+/**
+ * Stops the page's clock at the present. Playwright refuses to pause at a moment the page's clock
+ * has passed, which it can do before the pause reaches the browser, so the clock starts a minute
+ * back and jumps to now.
+ */
+export async function freezeClock(page: Page) {
+  const now = Date.now();
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
+}
+
 export const test = base.extend<
   {
     instance: Instance;
