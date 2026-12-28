@@ -137,9 +137,7 @@ export const layer = (
       )
     ),
     Layer.provideMerge(seed.pipe(Layer.provideMerge(Testing.layer()))),
-    Layer.provide(
-      Layer.succeed(ContractLimits.overrides, { "runtime.calls.perMinute": 3, ...limits })
-    ),
+    Layer.provide(Layer.succeed(ContractLimits.overrides, limits)),
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(clerkEnv()))),
     Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeCryptography.layer))
   );

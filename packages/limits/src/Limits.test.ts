@@ -18,12 +18,14 @@ it.layer(Limits.layer)("Limits", (it) => {
       assert.deepStrictEqual(yield* consume("client"), {
         allowed: true,
         remaining: 0,
+        exhaustedUntil: 2_000,
         retryAfterSeconds: 0
       });
       assert.deepStrictEqual(yield* consume("client"), {
         allowed: false,
         reason: "rate",
         remaining: 0,
+        exhaustedUntil: 2_000,
         retryAfterSeconds: 1
       });
 
@@ -47,6 +49,7 @@ it.layer(Limits.layer)("Limits", (it) => {
       assert.deepStrictEqual(yield* consume("two", 1), {
         allowed: true,
         remaining: 0,
+        exhaustedUntil: 11_100,
         retryAfterSeconds: 0
       });
       assert.strictEqual((yield* consume("one", 1)).retryAfterSeconds, 1);
@@ -77,6 +80,7 @@ it.layer(Limits.layer)("Limits", (it) => {
         allowed: false,
         reason: "rate",
         remaining: 0,
+        exhaustedUntil: 101_000,
         retryAfterSeconds: 1
       });
 

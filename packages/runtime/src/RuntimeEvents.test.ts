@@ -11,7 +11,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { runtimeOperations, WIRE_VERSION } from "@patchy/api";
 import { DEV_SEED } from "@patchy/auth/seed";
-import { PUBLIC_BASE_URL, signedInCookies } from "@patchy/auth/testing";
+import { PUBLIC_BASE_URL, signedInCookies, signSession } from "@patchy/auth/testing";
 import * as Binding from "./Binding.js";
 import * as Fixtures from "./test/fixtures.js";
 import { me } from "./me.js";
@@ -222,6 +222,61 @@ it.effect(
             events.layer
           )
         )
+      );
+    })
+);
+
+it.effect(
+  "a refused loop spends the actual viewer's minute and then skips version and session attribution",
+  () =>
+    Effect.gen(function* () {
+      const events = yield* recordEvents;
+      yield* Effect.gen(function* () {
+        const api = yield* Fixtures.client;
+        const principal = { userId: "usr_member" };
+        const send = (cookie: string) =>
+          api.call({
+            payload: { ...payload(), principal },
+            headers: { ...Fixtures.headers(principal), cookie },
+            responseMode: "response-only"
+          });
+        const cookie = signedInCookies();
+        for (let peak = 1; peak <= 2; peak++) {
+          const refused = yield* send(cookie);
+          assert.include(yield* refused.json, { code: "principal_changed" });
+          const event = yield* events.next;
+          assert.include(event, { ...attribution, code: "principal_changed" });
+          assert.include(
+            event.limits?.find((limit) => limit.limitId === "runtime.calls.perMinute"),
+            { peak }
+          );
+          yield* TestClock.adjust("500 millis");
+        }
+        // Another browser behind the same address owns the id the first one claimed.
+        const member = signedInCookies(
+          signSession({ sub: "user_member", email: "member@patchy.local" })
+        );
+        assert.strictEqual((yield* send(member)).status, 200);
+        assert.include(yield* events.next, { viewerId: principal.userId });
+        const changed = yield* send(`${cookie}; extra=1`);
+        assert.strictEqual(changed.status, 429);
+        assert.include(yield* events.next, { ...attribution, code: "rate_limited" });
+        for (const wait of [59, 1]) {
+          const blocked = yield* send(`${cookie}; AWSALB=rotated-${wait}`);
+          assert.strictEqual(blocked.status, 429);
+          assert.strictEqual(blocked.headers["retry-after"], String(wait));
+          assert.include(yield* blocked.json, { code: "rate_limited", retryAfter: wait });
+          const event = yield* events.next;
+          assert.include(event, { outcome: "refused", limitId: "runtime.calls.perMinute" });
+          for (const field of ["companyId", "patchId", "versionId", "viewerId", "tier"])
+            assert.notProperty(event, field);
+          assert.notInclude(JSON.stringify(event), cookie);
+          yield* TestClock.adjust(wait === 59 ? "58 seconds" : "1 second");
+        }
+        assert.include(yield* (yield* send(cookie)).json, { code: "principal_changed" });
+        assert.include(yield* events.next, attribution);
+      }).pipe(
+        Effect.provide(Fixtures.layer(undefined, { "runtime.calls.perMinute": 2 }, events.layer))
       );
     })
 );

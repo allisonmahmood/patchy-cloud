@@ -34,7 +34,7 @@ export const registry = {
     unit: "calls/minute",
     scope: "viewer",
     measure:
-      "Calls per viewer per patch, excluding callbacks and subscription re-runs; patchy dev reads per person across every repo",
+      "Page calls per viewer per patch including refusals (by address without a verified viewer). Excludes callbacks and subscription re-runs. Dev reads count per person across every repo",
     refusal: "rate_limited",
     overridable: false
   },

@@ -328,8 +328,11 @@ also requires confirmed non-commit; unresolved cancellation or commit remains
 `unknown_outcome`. Closing the page does not cancel admitted work. Patchy
 settles it under its original deadline and records the actual outcome.
 
-Company call-rate admission returns `limit_exceeded`; connection or execution
-capacity returns `busy`. Respect the supplied `retryAfter` before a new attempt.
+Refused page calls count toward the viewer limit. Once it is spent, Patchy
+returns `rate_limited`. Company admission returns `limit_exceeded` and connection
+or execution capacity returns `busy`. For transient failures, back off and wait
+at least `retryAfter` seconds when supplied. Stop after a few tries, or immediately
+on access loss or a refusal that requires changing the call.
 Disable submit controls while a call is pending. For an action's lost reply,
 inspect the resulting state before deciding which remaining steps to perform.
 
@@ -497,7 +500,7 @@ PGlite dev has one connection. It does not reproduce production connection conte
 <!-- prettier-ignore -->
 | Limit id | Kind | Default | Unit | Scope | Measures | Refusal | Company override | Configuration |
 | --- | --- | ---: | --- | --- | --- | --- | --- | --- |
-| `runtime.calls.perMinute` | contract | 300 | calls/minute | viewer | Calls per viewer per patch, excluding callbacks and subscription re-runs; patchy dev reads per person across every repo | `rate_limited` | No | release |
+| `runtime.calls.perMinute` | contract | 300 | calls/minute | viewer | Page calls per viewer per patch including refusals (by address without a verified viewer). Excludes callbacks and subscription re-runs. Dev reads count per person across every repo | `rate_limited` | No | release |
 | `frame.outstanding` | contract | 32 | requests | viewer | Outstanding requests per document, including calls held while starting | `too_many_requests` | No | release |
 | `frame.heldBytes` | contract | 67108864 | bytes | viewer | Total bytes held by one frame | `too_large` | No | release |
 | `runtime.call.bytes` | contract | 65536 | bytes | viewer | Tier 1 operation envelope | `too_large` | No | release |
