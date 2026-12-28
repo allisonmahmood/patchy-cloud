@@ -121,22 +121,24 @@ async function describe(worker: Worker): Promise<GuestProtocol.InspectionReply> 
   return decodeInspectionReply(await response.json());
 }
 
+/**
+ * An inspected bundle's imports, for an early error; not a security boundary, since a lexer can
+ * miss some. import.meta is local metadata; workerd validates the remaining module syntax. Only
+ * inspection asks: a bound bundle's exact bytes passed it at publish, and scanning them again cost
+ * half of every load.
+ */
+const isClosed = (bundle: string) => parse(bundle)[0].every((entry) => entry.d === -2);
+
 function load(env: Environment, name: string | null, bundle: string): Worker {
-  return env.loader.get(name, () => {
-    // Early bundle validation, not a security boundary: a lexer can miss imports.
-    // import.meta is local metadata; workerd validates the remaining module syntax.
-    if (parse(bundle)[0].some((entry) => entry.d !== -2))
-      throw new Error("Server bundles must be closed modules.");
-    return {
-      compatibilityDate: GuestProtocol.compatibilityDate,
-      compatibilityFlags: GuestProtocol.compatibilityFlags,
-      mainModule: "server.js",
-      modules: { "server.js": bundle },
-      env: {},
-      // Remove the runtime network capability, including TCP and WebSocket transports.
-      globalOutbound: null
-    };
-  });
+  return env.loader.get(name, () => ({
+    compatibilityDate: GuestProtocol.compatibilityDate,
+    compatibilityFlags: GuestProtocol.compatibilityFlags,
+    mainModule: "server.js",
+    modules: { "server.js": bundle },
+    env: {},
+    // Remove the runtime network capability, including TCP and WebSocket transports.
+    globalOutbound: null
+  }));
 }
 
 async function bind(request: GuestProtocol.BindRequest, env: Environment): Promise<Response> {
@@ -286,6 +288,7 @@ export default {
         return json(refusal("invalid_request", "Malformed inspection request."), 400);
       }
       try {
+        if (!isClosed(input.bundle)) throw new Error("Server bundles must be closed modules.");
         // Unnamed Workers are request-owned; named entries remain cached by workerd.
         return json(await describe(load(env, null, input.bundle)));
       } catch {
