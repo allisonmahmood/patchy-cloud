@@ -91,6 +91,13 @@ it("rebuilds any result it tells as changes, exactly", () => {
   assert.isAbove(told, 500);
 });
 
+it("gives a repeated row an object of its own each time", () => {
+  const next = [...rows, row(1), row(1)];
+  const result = received(JSON.parse(JSON.stringify(rows)), next);
+  assert.deepStrictEqual(result, next);
+  assert.strictEqual(new Set(result as readonly unknown[]).size, next.length);
+});
+
 it("tells the whole of a list too long, or of items too small, to match one by one", () => {
   for (const list of [many(5_001, () => row(1)), many(5_000, () => 1.5)]) {
     const described = describeResult({ points: [...list, 1] }, sent({ points: list }), sha256);

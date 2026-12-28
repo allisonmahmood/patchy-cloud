@@ -47,9 +47,15 @@ export const describeResult = (
     if (listBytes < items.length * minimumItemBytes) continue;
     bytes += listBytes;
     const before = previous?.items.get(field) ?? "";
-    const held = new Map<string, number>();
-    for (let at = 0; at * digestLength < before.length; at++)
-      held.set(before.slice(at * digestLength, (at + 1) * digestLength), at);
+    // Where the last list had each item, first place last. Each is used once: an item the new
+    // list repeats would otherwise reach the patch as one object in two places.
+    const held = new Map<string, number[]>();
+    for (let at = before.length / digestLength - 1; at >= 0; at--) {
+      const digest = before.slice(at * digestLength, (at + 1) * digestLength);
+      const places = held.get(digest);
+      if (places === undefined) held.set(digest, [at]);
+      else places.push(at);
+    }
     const digests: string[] = [];
     const pieces: ListPiece[] = [];
     let run: [from: number, count: number] | undefined;
@@ -57,7 +63,7 @@ export const describeResult = (
     for (const [index, json] of encoded.entries()) {
       const digest = sha256(json).slice(0, digestLength);
       digests.push(digest);
-      const at = held.get(digest);
+      const at = held.get(digest)?.pop();
       if (at === undefined) {
         run = undefined;
         if (added === undefined) pieces.push({ items: (added = []) });
