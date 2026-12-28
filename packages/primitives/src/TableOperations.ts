@@ -148,6 +148,9 @@ const isTimestamp = Schema.is(IsoTimestamp);
 const decodeRows = Schema.decodeUnknownSync(Schema.Array(TableRow));
 const queryRows = (sql: SqlClient.SqlClient, query: string, values: ReadonlyArray<unknown>) =>
   sql.unsafe(query, values).pipe(Effect.map(decodeRows));
+const decodeFilled = Schema.decodeUnknownSync(
+  Schema.Tuple([Schema.Struct({ bytes: Schema.Int, uniqueTime: Schema.Boolean })])
+);
 const cursorSchema = Schema.Struct({
   version: Schema.Literal(1),
   binding: Schema.String,
@@ -445,6 +448,9 @@ export const make = Effect.gen(function* () {
    * Lists run in creation order, so the rows are created a microsecond apart in the order given,
    * whichever statement each is in, and so is any time they default to. Writing a row takes
    * longer than that, so later rows still sort later.
+   *
+   * Where a time the database fills in must be unique, each row has its own statement and that
+   * statement's time: rows sharing one would collide, and so would stamps of two imports at once.
    */
   const insert = Effect.fn("TableOperations.insert")(function* (
     sql: SqlClient.SqlClient,
@@ -452,10 +458,24 @@ export const make = Effect.gen(function* () {
     qualified: string,
     rows: readonly Row[]
   ) {
-    // What defaults may add to each row, so a statement's reply stays near its share.
-    const defaults = jsonBytes(
-      Object.values(table.columns).map((column) => column.default ?? null)
-    );
+    // Asked of the table itself, which keeps the columns and unique indexes an older version of
+    // the patch defined: what defaults may add to each row, so a statement's reply stays near its
+    // share, and whether a time it fills in must be unique.
+    const [filled = { bytes: 0, uniqueTime: false }] =
+      rows.length === 1
+        ? []
+        : yield* queryRows(
+            sql,
+            `SELECT COALESCE(sum(octet_length(pg_get_expr(d.adbin, d.adrelid))), 0)::integer AS bytes,
+              COALESCE(bool_or(a.atttypid = 'timestamptz'::regtype AND EXISTS (
+                SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisunique
+                  AND a.attnum = ANY(i.indkey)
+              )), false) AS "uniqueTime"
+            FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            WHERE a.attrelid = $1::regclass AND NOT a.attisdropped`,
+            [qualified]
+          ).pipe(Effect.map((rows) => decodeFilled(rows)));
+    const alone = rows.length === 1 || filled.uniqueTime;
     const batches: Array<{
       readonly names: readonly string[];
       readonly rows: Row[];
@@ -469,9 +489,9 @@ export const make = Effect.gen(function* () {
       ids.push(id);
       const names = Object.keys(row).sort();
       const key = names.join();
-      const bytes = jsonBytes(row) + defaults;
+      const bytes = jsonBytes(row) + filled.bytes;
       let batch = open.get(key);
-      if (batch === undefined || batch.bytes + bytes > maxStatementBytes) {
+      if (alone || batch === undefined || batch.bytes + bytes > maxStatementBytes) {
         batch = { names: ["id", ...names], rows: [], order: [], bytes: 0 };
         batches.push(batch);
         open.set(key, batch);
@@ -484,16 +504,20 @@ export const make = Effect.gen(function* () {
     let bytes = 2;
     for (const batch of batches) {
       const columns = batch.names.map(Inventory.quoteIdentifier);
-      const stamped = [
-        "createdAt",
-        "updatedAt",
-        ...Object.keys(table.columns).filter(
-          (name) =>
-            table.columns[name]!.kind === "timestamp" &&
-            table.columns[name]!.default === "now" &&
-            !batch.names.includes(name)
-        )
-      ].map(Inventory.quoteIdentifier);
+      const stamped = (
+        alone
+          ? []
+          : [
+              "createdAt",
+              "updatedAt",
+              ...Object.keys(table.columns).filter(
+                (name) =>
+                  table.columns[name]!.kind === "timestamp" &&
+                  table.columns[name]!.default === "now" &&
+                  !batch.names.includes(name)
+              )
+            ]
+      ).map(Inventory.quoteIdentifier);
       // Later statements count from the first row's time, not their own.
       const first = inserted.get(ids[0])?.createdAt ?? null;
       const stored = yield* queryRows(

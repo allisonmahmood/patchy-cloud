@@ -1312,3 +1312,81 @@ export const batchContract = Effect.fn("test.batchContract")(function* (companyI
   for (const row of rows.slice(0, values.length))
     assert.deepStrictEqual(yield* call("tables.get", { table: "notes", id: row.id }), row);
 });
+
+/**
+ * A table keeps the columns and unique indexes an older version of its patch defined, and their
+ * defaults still apply to rows a newer version adds without knowing of them.
+ */
+export const batchDefaultsContract = Effect.fn("test.batchDefaultsContract")(function* (
+  companyId: string
+) {
+  const wide = "wide ".repeat(13_000);
+  const version = (known: boolean): typeof Manifest.Type => ({
+    ...manifest,
+    tables: {
+      visits: {
+        description: "One visit at a time.",
+        columns: {
+          label: { kind: "text" },
+          ...(known
+            ? ({
+                at: { kind: "timestamp", default: "now" },
+                note: { kind: "text", default: wide }
+              } as const)
+            : {})
+        },
+        indexes: known ? { byTime: { columns: ["at"], unique: true } } : {}
+      }
+    }
+  });
+  const rows = Array.from({ length: 40 }, (_, index) => ({ label: `Visit ${index}` }));
+  const older = yield* setup(companyId, "defaults00001", version(true));
+  const newer = yield* setup(companyId, "defaults00001", version(false));
+  for (const { call } of [older, newer]) {
+    const inserted = yield* call("tables.insertMany", { table: "visits", rows }).pipe(
+      Effect.flatMap(decodeRows)
+    );
+    assert.deepStrictEqual(
+      inserted.map((row) => row.label),
+      rows.map((row) => row.label)
+    );
+  }
+  const seen = yield* older
+    .call("tables.list", { table: "visits", limit: 100 })
+    .pipe(Effect.flatMap(decodePage));
+  assert.strictEqual(new Set(seen.rows.map((row) => row.at)).size, 80);
+  assert.isTrue(seen.rows.every((row) => row.note === wide));
+});
+
+/** Without a unique time, a default the writer can't see still counts toward a statement's size. */
+export const batchSizeContract = Effect.fn("test.batchSizeContract")(function* (companyId: string) {
+  const version = (known: boolean): typeof Manifest.Type => ({
+    ...manifest,
+    tables: {
+      visits: {
+        description: "Wide by default.",
+        columns: {
+          label: { kind: "text" },
+          ...(known ? ({ note: { kind: "text", default: "wide ".repeat(13_000) } } as const) : {})
+        },
+        indexes: {}
+      }
+    }
+  });
+  yield* setup(companyId, "defaults00002", version(true));
+  const { call } = yield* setup(companyId, "defaults00002", version(false));
+  let inserts = 0;
+  yield* call("tables.insertMany", {
+    table: "visits",
+    rows: Array.from({ length: 40 }, (_, index) => ({ label: `Visit ${index}` }))
+  }).pipe(
+    Effect.provideService(Statement.CurrentTransformer, (statement) =>
+      Effect.sync(() => {
+        if (statement.compile()[0].startsWith("INSERT")) inserts++;
+        return statement;
+      })
+    )
+  );
+  // 64 KiB each, a MiB a statement.
+  assert.strictEqual(inserts, 3);
+});
