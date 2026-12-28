@@ -918,7 +918,8 @@ it.layer(services)("host fleet controller", (it) => {
       const held = yield* Scope.make();
       const prewarmed = yield* left.lifecycle.prewarm(companyId).pipe(Scope.provide(held));
       assert.strictEqual(prewarmed.found, "bound");
-      yield* TestClock.adjust(2 * 60_000);
+      // Past the window from where it started, and short of one a prewarm had restarted.
+      yield* TestClock.adjust(90_000);
       yield* left.housekeeping();
       assert.strictEqual(yield* state, "running");
       yield* Scope.close(held, Exit.void);
