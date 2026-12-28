@@ -3,9 +3,11 @@ import {
   executions,
   newFlakyTests,
   render,
+  runsToRead,
   summarize,
   type Annotation,
-  type Job
+  type Job,
+  type Run
 } from "./flake-report.js";
 
 // Recorded from CI, trimmed to the fields the report reads. Run 37646514779
@@ -143,6 +145,18 @@ const loginDoor: Annotation = {
 };
 
 describe("flake report", () => {
+  it("skips a run that passed at once unless another run of its commit might hold a failure", () => {
+    const passed: Run = { id: 1, run_attempt: 1, conclusion: "success", head_sha: "a" };
+    const rerun: Run = { ...passed, id: 2, run_attempt: 2, head_sha: "b" };
+    const failed: Run = { ...passed, id: 3, conclusion: "failure", head_sha: "c" };
+    const passedBeside: Run = { ...passed, id: 4, head_sha: "c" };
+    expect(runsToRead([passed, rerun, failed, passedBeside])).toEqual([
+      rerun,
+      failed,
+      passedBeside
+    ]);
+  });
+
   it("counts carried-forward successes once and fails only cancelled jobs a later attempt reran", () => {
     const { all, failed } = executions([...docsRun, ...lifecycleRun, superseded]);
     expect(all.map((job) => job.id)).toEqual([
