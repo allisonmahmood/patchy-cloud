@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Frame } from "@playwright/test";
 import { registry } from "../../packages/limits/src/registry.js";
 import type { FixtureWindow } from "./fixture-client.js";
-import { test, expect, open } from "./fixtures.js";
+import { test, expect, freezeClock, open } from "./fixtures.js";
 import type { Instance } from "./instance.js";
 
 // Real server artifacts, Runtime streams and workerd calls. Ingress only delays or drops bytes.
@@ -101,8 +101,7 @@ test("a tier 2 page opens its stream, which starts its tools, before its frame l
       generations.push(request.headers()["x-patchy-generation"]);
   });
   instance.holdStreamFrames(true);
-  await page.clock.install();
-  await page.clock.pauseAt(new Date());
+  await freezeClock(page);
   await page.goto(patch.address, { waitUntil: "commit" });
   await expect.poll(() => instance.streamConnections.size).toBe(1);
   // A first stream names no earlier generation, so its host warms the version once it is ready.
@@ -132,8 +131,7 @@ test("starting holds calls before stream bytes, covers first open and resume, an
 }) => {
   const patch = await publish(instance);
   instance.holdStreamFrames(true);
-  await page.clock.install();
-  await page.clock.pauseAt(new Date());
+  await freezeClock(page);
   const frame = await open(page, patch);
   await frame.locator("#pasted-copy").fill("Keep this draft");
   await add(frame, instance.wire, "first-open");
@@ -216,8 +214,7 @@ test("hiding during the initial starting delay keeps the cover closed until two 
 }) => {
   const patch = await publish(instance);
   instance.holdStreamFrames(true);
-  await page.clock.install();
-  await page.clock.pauseAt(new Date());
+  await freezeClock(page);
   const frame = await open(page, patch);
   await add(frame, instance.wire, "held-across-hidden-start");
   const cover = page.getByRole("dialog", { name: "Starting your tools" });
@@ -386,7 +383,7 @@ test.describe("fleet bind retry", () => {
     await expect(retry).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(retry).toBeFocused();
-    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 100)));
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1_000)));
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));
@@ -486,7 +483,7 @@ test.describe("idle documents", () => {
       ).rows[0]!.released;
     await expect.poll(released, { timeout: 30_000 }).toBe(1);
     expect(instance.streamConnections.size).toBe(1);
-    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 100)));
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1_000)));
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));

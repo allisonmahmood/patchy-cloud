@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Frame, Locator, Page } from "@playwright/test";
 import { generateClient } from "../../packages/sdk/src/generateClient.js";
 import type { FixtureWindow } from "./fixture-client.js";
-import { test, expect, open } from "./fixtures.js";
+import { test, expect, freezeClock, open } from "./fixtures.js";
 
 // Keys go to the focused document, so a patch hears them only once the shell hands it focus.
 // Nothing here clicks the patch: a click would focus its frame on its own.
@@ -99,8 +99,7 @@ test("a tier 2 patch hears the keyboard on load and again once its starting cove
     { server: server.outputFiles[0]!.text }
   );
   instance.holdStreamFrames(true);
-  await page.clock.install();
-  await page.clock.pauseAt(new Date());
+  await freezeClock(page);
   await page.goto(patch.address);
   await page.keyboard.press("ArrowDown");
   await expect(keys(page)).toHaveText("1");
