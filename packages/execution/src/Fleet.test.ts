@@ -193,6 +193,54 @@ const phase = <A, E>(
           )
         ])
   ]);
+/**
+ * A host whose launches never finish, alone on the current revision. A pass another host still has
+ * running warms only its own revision, so no spare of its can reach this host's calls.
+ */
+const stalledHost = Effect.fn("FleetTest.stalledHost")(function* (
+  revision: string,
+  provider: TaskProvider.TaskProvider["Service"]
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const host = yield* Fleet.make({
+    replicaId: revision,
+    deploymentRevision: revision,
+    automaticHousekeeping: false
+  }).pipe(
+    Effect.provideService(
+      TaskProvider.TaskProvider,
+      TaskProvider.TaskProvider.of({ ...provider, start: () => Effect.never })
+    )
+  );
+  yield* sql`UPDATE execution_rollout SET current_revision = ${revision}, staged_revision = NULL`;
+  return host;
+});
+// Forks `work` and moves the clock until its second claim begins: its first has missed by then,
+// so it is waiting for a launch.
+const untilLaunchWait = Effect.fn("FleetTest.untilLaunchWait")(function* <A, E, R>(
+  work: Effect.Effect<A, E, R>
+) {
+  let claims = 0;
+  const watch: Statement.Transformer = (statement) =>
+    Effect.sync(() => {
+      if (/pg_advisory_xact_lock/.test(statement.compile()[0])) claims++;
+      return statement;
+    });
+  const waiting = yield* work.pipe(
+    Effect.provideService(Statement.CurrentTransformer, watch),
+    Effect.forkChild
+  );
+  yield* phase(
+    "launch wait",
+    Effect.gen(function* () {
+      while (claims < 2) {
+        yield* TestClock.adjust(50);
+        yield* TestClock.withLive(Effect.sleep(5));
+      }
+    })
+  );
+  return waiting;
+});
 // Records each statement `work` sends through the platform client and whether a transaction
 // held it. The activity session's lock and unlock bypass the client and are not recorded.
 const recordStatements = <A, E, R>(work: Effect.Effect<A, E, R>) =>
@@ -963,16 +1011,7 @@ it.layer(services)("host fleet controller", (it) => {
         yield* sql`INSERT INTO companies(id, handle, name) VALUES (${other}, ${other}, 'Fleet found')`;
         assert.include(yield* call(other), { found: "spare", refused: false });
         // A host whose launch never comes refuses the next cold call at the end of the bind wait.
-        const stalled = yield* Fleet.make({
-          replicaId: "found-stalled",
-          deploymentRevision: "found",
-          automaticHousekeeping: false
-        }).pipe(
-          Effect.provideService(
-            TaskProvider.TaskProvider,
-            TaskProvider.TaskProvider.of({ ...provider, start: () => Effect.never })
-          )
-        );
+        const stalled = yield* stalledHost("found-stalled", provider);
         const cold = "cmp_fleet_found_cold";
         yield* sql`INSERT INTO companies(id, handle, name) VALUES (${cold}, ${cold}, 'Fleet cold')`;
         const refused = yield* call(cold, stalled).pipe(Effect.forkChild);
@@ -992,18 +1031,18 @@ it.layer(services)("host fleet controller", (it) => {
         // A call whose agent goes away while it waits says so too.
         const gone = "cmp_fleet_found_gone";
         yield* sql`INSERT INTO companies(id, handle, name) VALUES (${gone}, ${gone}, 'Fleet gone')`;
-        const abandoned = yield* captured.events
-          .withEvent({ type: "request" }, stalled.lifecycle.acquire(gone, bundle.patchId, "agent"))
-          .pipe(Effect.forkChild);
-        for (let step = 0; step < 10; step++) {
-          yield* TestClock.adjust(500);
-          yield* TestClock.withLive(Effect.sleep(5));
-        }
+        const abandoned = yield* untilLaunchWait(
+          captured.events.withEvent(
+            { type: "request" },
+            stalled.lifecycle.acquire(gone, bundle.patchId, "agent")
+          )
+        );
+        yield* TestClock.adjust(1_500);
         yield* Fiber.interrupt(abandoned);
         const event = yield* captured.take;
         if (event.type !== "request") return assert.fail(`a ${event.type} event`);
         assert.include(event, { outcome: "interrupted", companyBind: "launch" });
-        assert.isAbove(event.bindWaitMs ?? 0, 0);
+        assert.isAtLeast(event.bindWaitMs ?? 0, 1_500);
       }).pipe(Effect.scoped),
     30_000
   );
@@ -1045,16 +1084,7 @@ it.layer(services)("host fleet controller", (it) => {
         assert.include(spare, { found: "spare" });
         assert.isTrue(Exit.isSuccess(spare.exit));
         // A host whose launch never arrives refuses the next cold open at execution.pool.wait.
-        const stalled = yield* Fleet.make({
-          replicaId: "connect-found-stalled",
-          deploymentRevision: "connect-found",
-          automaticHousekeeping: false
-        }).pipe(
-          Effect.provideService(
-            TaskProvider.TaskProvider,
-            TaskProvider.TaskProvider.of({ ...provider, start: () => Effect.never })
-          )
-        );
+        const stalled = yield* stalledHost("connect-found-stalled", provider);
         const cold = "cmp_fleet_connect_found_cold";
         yield* sql`INSERT INTO companies(id, handle, name) VALUES (${cold}, ${cold}, 'Fleet connect cold')`;
         const refused = yield* connect(cold, stalled).pipe(Effect.forkChild);
@@ -1073,35 +1103,11 @@ it.layer(services)("host fleet controller", (it) => {
         // An interrupted wait after missing a claim (launch phase) still records companyBind and bindWaitMs.
         const gone = "cmp_fleet_connect_found_gone";
         yield* sql`INSERT INTO companies(id, handle, name) VALUES (${gone}, ${gone}, 'Fleet connect gone')`;
-        let claimAttempts = 0;
-        const secondAttempt = yield* Deferred.make<void>();
-        const watchClaim: Statement.Transformer = (statement) =>
-          /pg_advisory_xact_lock/.test(statement.compile()[0])
-            ? Effect.suspend(() => {
-                claimAttempts++;
-                return claimAttempts >= 2
-                  ? Deferred.succeed(secondAttempt, undefined).pipe(Effect.as(statement))
-                  : Effect.succeed(statement);
-              })
-            : Effect.succeed(statement);
-        const abandoned = yield* captured.events
-          .withEvent(
+        const abandoned = yield* untilLaunchWait(
+          captured.events.withEvent(
             { type: "stream", tier: 2 },
-            stalled.lifecycle
-              .connect(gone)
-              .pipe(Effect.provideService(Statement.CurrentTransformer, watchClaim), Effect.scoped)
+            stalled.lifecycle.connect(gone).pipe(Effect.scoped)
           )
-          .pipe(Effect.forkChild);
-        // Wait until the first claim misses (marking `launch`) and the second poll begins.
-        yield* phase(
-          "connect enters launch wait",
-          Effect.gen(function* () {
-            while (claimAttempts < 2) {
-              yield* TestClock.adjust(50);
-              yield* TestClock.withLive(Effect.sleep(5));
-            }
-            yield* Deferred.await(secondAttempt);
-          })
         );
         yield* TestClock.adjust(1_500);
         yield* Fiber.interrupt(abandoned);
@@ -1503,7 +1509,16 @@ it.layer(services)("host fleet controller", (it) => {
         }).pipe(Effect.provideService(TaskProvider.TaskProvider, blocked));
         const pass = yield* owner.housekeeping().pipe(Effect.forkChild);
         yield* phase("stats call blocks", Deferred.await(observed), pass);
-        // The pass's first replenishment launches two spares, and the second launch succeeds.
+        // The pass's first replenishment launches two spares, and the second launch succeeds. A
+        // company waiting before it counts its deficit would add a third, just as old.
+        yield* phase(
+          "first replenishment",
+          Effect.gen(function* () {
+            while ((yield* sql`SELECT 1 FROM execution_tasks WHERE state = 'spare'`).length === 0)
+              yield* TestClock.withLive(Effect.sleep(5));
+          }),
+          pass
+        );
         const third = yield* phase("third company claims", owner.ensureBinding(thirdCompany), pass);
         assert.strictEqual(third.taskId, launched[1]);
         // The interval replenishment, armed when the pass began, launches fresh spare(s) past the failed start.
