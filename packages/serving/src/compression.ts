@@ -97,7 +97,9 @@ const effortOf = (contentType: string) =>
  * would grow past the size a page may receive. So does a body whose route already chose its coding,
  * which its `Vary` says. Private pages are safe to compress: none
  * carries a token an attacker could guess at from its length, and another site's requests for one
- * go without the session's cookie, apart from a visible navigation.
+ * go without the session's cookie, apart from a visible navigation. What is left is someone who can
+ * watch the encrypted traffic and also write into a tool's rows, guessing at the rows beside them
+ * from the size of one answer after another.
  */
 export const compressed = HttpMiddleware.make((httpEffect) =>
   Effect.gen(function* () {
