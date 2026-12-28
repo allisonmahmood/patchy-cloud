@@ -75,7 +75,17 @@ export const make = (
         reauthorize: Effect.gen(function* () {
           if ((yield* Clock.currentTimeMillis) >= claims.exp * 1_000 && !(yield* activeAfterExpiry))
             return yield* new Runtime.SessionExpired({});
-          const current = yield* resolveViewer;
+          // Asked at once, since a call waits on this before each thing it does. The patch is
+          // asked about the person admitted, so the account must still be theirs.
+          const [current, rechecked] = yield* Effect.all(
+            [
+              resolveViewer,
+              GrantedGuests.recheck(loaded, viewer.value, person).pipe(
+                Effect.provideContext(guestContext)
+              )
+            ],
+            { concurrency: 2 }
+          );
           if (
             current === null ||
             HttpServerResponse.isHttpServerResponse(current) ||
@@ -83,11 +93,8 @@ export const make = (
             current.company.id !== person.company.id
           )
             return yield* new Runtime.AccessDenied({});
-          const rechecked = yield* GrantedGuests.recheck(loaded, viewer.value, current).pipe(
-            Effect.provideContext(guestContext)
-          );
           if (Option.isNone(rechecked)) return yield* new Runtime.AccessDenied({});
-          return rechecked.value;
+          return GrantedGuests.refreshed(rechecked.value, current);
         })
       };
     });

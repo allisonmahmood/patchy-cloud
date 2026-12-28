@@ -1372,6 +1372,14 @@ export const make = Effect.gen(function* () {
     const people = yield* teamService.people(companyId, userIds);
     return new Map(people.map((person) => [person.id, person]));
   });
+  const admitsPerson = (
+    patch: Pick<Patch, "companyId" | "audience" | "disabledAt">,
+    companyId: string,
+    person: Parameters<typeof Audiences.admits>[1]
+  ) =>
+    patch.disabledAt === null &&
+    patch.companyId === companyId &&
+    Audiences.admits(patch.audience, person);
   /** Whether this member can open a patch of their company in service or not, by its audience. */
   const admits = Effect.fn("Patches.admits")(function* (
     patch: Pick<Patch, "companyId" | "audience" | "disabledAt">,
@@ -1379,7 +1387,7 @@ export const make = Effect.gen(function* () {
     userId: string
   ) {
     if (patch.disabledAt !== null || patch.companyId !== companyId) return false;
-    return Audiences.admits(patch.audience, (yield* peopleOf(companyId, [userId])).get(userId));
+    return admitsPerson(patch, companyId, (yield* peopleOf(companyId, [userId])).get(userId));
   });
   const teamNameRows = SqlSchema.findAll({
     Request: Schema.Struct({ companyId: Schema.String, teamIds: Schema.Array(Schema.String) }),
@@ -1864,13 +1872,14 @@ export const make = Effect.gen(function* () {
     patchId: string,
     viewer: { readonly companyId: string; readonly userId: string }
   ) {
-    const found = yield* find(patchId);
-    if (
-      Option.isSome(found) &&
-      !(yield* admits(found.value.patch, viewer.companyId, viewer.userId))
-    )
-      return Option.none();
-    return found;
+    // Neither read needs the other's answer, and a call waits on this at every recheck.
+    const [found, people] = yield* Effect.all(
+      [find(patchId), peopleOf(viewer.companyId, [viewer.userId])],
+      { concurrency: 2 }
+    );
+    return Option.filter(found, ({ patch }) =>
+      admitsPerson(patch, viewer.companyId, people.get(viewer.userId))
+    );
   });
   const admitsMember = Effect.fn("Patches.admitsMember")(function* (
     patchId: string,
