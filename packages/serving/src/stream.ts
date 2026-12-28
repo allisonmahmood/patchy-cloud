@@ -27,7 +27,7 @@ interface Desired {
   readonly bytes: number;
   /** The result at `subscription.revision`, while the host may tell changes against it. */
   result?: RuntimeSnapshot["result"];
-  /** The whole result was asked for and is on its way. */
+  /** The whole result was asked for and nothing has answered since. */
   asked: boolean;
 }
 
@@ -407,8 +407,10 @@ export function openDocumentStream(options: {
             if (!entry) continue;
             if (frame.permanent) forget(frame.id);
             else {
-              // A refusal answers this fence. Keep its last data and let the server retry.
+              // A refusal answers this fence. Keep its last data and let the server retry. The
+              // request for a whole result may have been lost, so the next frame may ask again.
               entry.answered = admitted >= entry.fenceSequence;
+              entry.asked = false;
             }
             reconciled();
           }

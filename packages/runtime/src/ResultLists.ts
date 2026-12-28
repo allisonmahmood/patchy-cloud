@@ -15,7 +15,7 @@ export type SentLists = ReadonlyMap<string, string>;
 
 /** 132 bits of a SHA-256 in base64, so two different items never pass for the same one. */
 const digestLength = 22;
-/** A result's lists are matched item by item up to this many in all, so none holds the host up. */
+/** A result's lists are looked at up to this many items in all, so none holds the host up. */
 const maximumItems = 5_000;
 /** And from this length an item on average: smaller ones cost more to digest than to send. */
 const minimumItemLength = 64;
@@ -40,10 +40,10 @@ export const compareLists = (
   for (const [field, items] of listsOf(result)) {
     // An object can't take `__proto__` as a field by assignment, so that one stays whole.
     if (items.length === 0 || items.length > room || field === "__proto__") continue;
+    room -= items.length;
     const encoded = items.map((item) => JSON.stringify(item));
     const length = encoded.reduce((sum, json) => sum + json.length, 0);
     if (length < items.length * minimumItemLength) continue;
-    room -= items.length;
     const before = previous?.get(field) ?? "";
     // Where the last list had each item, first place last. Each is used once: an item the new
     // list repeats would otherwise reach the patch as one object in two places.

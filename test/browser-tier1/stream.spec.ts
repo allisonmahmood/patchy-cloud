@@ -737,15 +737,16 @@ test("a lost admitted frame repairs the desired set without replacing the live c
   }
 });
 
+type Loss = "silently" | "as received" | "refused";
 test("an open page is told what changed, and gets it whole again after losing an update", async ({
   page,
   instance
 }) => {
   // Reads the shell's own stream as it arrives, and can lose changes on the way: without a
-  // trace, or behind a frame saying the page already has them.
+  // trace, behind a frame saying the page already has them, or behind a passing refusal.
   await page.addInitScript(() => {
     const updates: string[] = [];
-    const state = { updates, how: "silently", lose: 0 };
+    const state = { updates, how: "silently" as Loss, lose: 0 };
     Object.assign(window, { stream: state });
     const { fetch } = window;
     window.fetch = async (...input) => {
@@ -765,8 +766,13 @@ test("an open page is told what changed, and gets it whole again after losing an
               if (type !== "changes" || state.lose === 0) passed += event;
               else {
                 state.lose--;
-                if (state.how === "as received")
-                  passed += `data: ${JSON.stringify({ type: "up-to-date", id, revision, vector })}\n\n`;
+                const error = { ok: false, source: "patchy", code: "busy", error: "Busy." };
+                const instead = {
+                  silently: undefined,
+                  "as received": { type: "up-to-date", id, revision, vector },
+                  refused: { type: "error", id, permanent: false, error }
+                }[state.how];
+                if (instead) passed += `data: ${JSON.stringify(instead)}\n\n`;
               }
             }
             if (passed) controller.enqueue(passed);
@@ -787,7 +793,7 @@ test("an open page is told what changed, and gets it whole again after losing an
     page.evaluate(() =>
       (window as unknown as { stream: { updates: string[] } }).stream.updates.splice(0)
     );
-  const lose = (how: "silently" | "as received", count: number) =>
+  const lose = (how: Loss, count: number) =>
     page.evaluate(
       ([how, lose]) => {
         Object.assign((window as unknown as { stream: object }).stream, { how, lose });
@@ -860,6 +866,31 @@ test("an open page is told what changed, and gets it whole again after losing an
     '["ten","nine","eight","missed","seven","six","five","lost","four","three","two","one"]'
   );
   expect(asked().length).toBeLessThanOrEqual(2);
+
+  // The request itself is lost, a later one is admitted in its place, and a refusal then answers
+  // the query. The next change still gets the page to ask again.
+  let dropped = false;
+  await page.route("**/api/runtime/subscriptions", async (route) => {
+    const command = decodeSubscriptionRequest(route.request().postDataJSON());
+    if (command.type !== "replace" || dropped) return route.continue();
+    dropped = true;
+    await frame.evaluate(() => {
+      const { rows } = (window as unknown as FixtureWindow).harness.client.tables;
+      rows!.list.subscribe({ limit: 1 }, () => {});
+    });
+    await route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' });
+  });
+  await lose("silently", 2);
+  await insert("eleven");
+  await expect.poll(updates).toContain("changes");
+  await insert("twelve");
+  await expect.poll(() => dropped).toBe(true);
+  await lose("refused", 2);
+  await insert("thirteen");
+  await expect(frame.getByRole("alert")).toHaveText("busy");
+  await insert("fourteen");
+  await expect(rows).toContainText('["fourteen","thirteen","twelve","eleven","ten"');
+  await page.unroute("**/api/runtime/subscriptions");
 });
 
 // One live query per limit, each rendering its row count into #rows-<limit>.

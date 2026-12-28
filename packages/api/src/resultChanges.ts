@@ -5,8 +5,8 @@ type Json = Schema.Json;
 type Fields = { readonly [field: string]: Json };
 
 /**
- * The largest result changes are told for or against, as JSON. A shell keeps no larger one, so
- * its 64 subscriptions hold at most 64 MiB of it.
+ * The largest result changes are told for or against, in bytes of JSON. It also bounds what a
+ * shell keeps for each of its 64 subscriptions, by the length of the text it arrived as.
  */
 export const maximumChangedBytes = 1_048_576;
 
