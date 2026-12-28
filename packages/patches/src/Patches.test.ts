@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import * as Patches from "./Patches.js";
 import * as Fixtures from "./test/fixtures.js";
@@ -141,6 +142,32 @@ it.layer(
       run: (service, id, actor) => service.reassign(id, actor, reader.user.id)
     }
   ];
+
+  it.effect("reads a version's manifest once, shares it, and forgets a version that is gone", () =>
+    Effect.gen(function* () {
+      const service = yield* Patches.Patches;
+      const input = Fixtures.recordInput(uploader);
+      yield* Fixtures.record(input);
+      const reads: string[] = [];
+      const find = service.find(input.patchId).pipe(
+        Effect.map(Option.map(({ version }) => version.manifest)),
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            const text = statement.compile()[0];
+            if (text.startsWith("SELECT manifest")) reads.push(text);
+            return statement;
+          })
+        )
+      );
+      const first = Option.getOrThrow(yield* find);
+      assert.strictEqual(Option.getOrThrow(yield* find), first);
+      assert.strictEqual(reads.length, 1);
+      yield* service.delete(input.patchId, owner);
+      yield* TestClock.adjust(30 * DAY);
+      yield* service.purgeDeleted(input.patchId);
+      assert.isTrue(Option.isNone(yield* find));
+    })
+  );
 
   it.effect("refuses a stale recolor when a publish changed the custom drawing", () =>
     Effect.gen(function* () {
