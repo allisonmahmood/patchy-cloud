@@ -1,6 +1,7 @@
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { brotliDecompressSync, constants, gunzipSync } from "node:zlib";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { compressed, negotiate } from "./compression.js";
@@ -67,12 +68,53 @@ describe("compressed", () => {
     })
   );
 
-  it.effect("leaves short bodies, files, streams and encoded bodies alone", () =>
+  it.effect("sends each event of a stream compressed and whole, without waiting for the next", () =>
+    Effect.gen(function* () {
+      const events = [
+        `data: {"type":"hello"}\n\n`,
+        `data: ${page}\n\n`,
+        ": still here\n\n",
+        "é🙂\n\n"
+      ];
+      const response = HttpServerResponse.stream(
+        Stream.fromIterable(events.map((event) => new TextEncoder().encode(event))),
+        { contentType: "text/event-stream" }
+      );
+      const sent = yield* send(response, "gzip, deflate, br, zstd");
+      expect(sent.headers["content-encoding"]).toBe("gzip");
+      if (sent.body._tag !== "Stream") return expect.fail("The stream became a fixed body.");
+      const chunks = yield* Stream.runCollect(sent.body.stream);
+      const decoded = (count: number) =>
+        gunzipSync(Buffer.concat(chunks.slice(0, count)), {
+          finishFlush: constants.Z_SYNC_FLUSH
+        }).toString();
+      events.forEach((_, index) => {
+        // The header, then this event and those before it.
+        expect(decoded(index + 2)).toBe(events.slice(0, index + 1).join(""));
+      });
+      const whole = Buffer.concat(chunks);
+      expect(gunzipSync(whole).toString()).toBe(events.join(""));
+      expect(whole.byteLength).toBeLessThan(page.length / 10);
+      // What a browser decodes with, given it chunk by chunk as it arrives.
+      const browser = new Blob(chunks.map((chunk) => new Uint8Array(chunk)))
+        .stream()
+        .pipeThrough(new DecompressionStream("gzip"));
+      expect(yield* Effect.promise(() => new Response(browser).text())).toBe(events.join(""));
+      for (const accept of [undefined, "br", "gzip;q=0, br"]) {
+        const plain = yield* send(response, accept);
+        expect(plain.body).toBe(response.body);
+        expect(plain.headers).not.toHaveProperty("content-encoding");
+        expect(plain.headers.vary).toBe("Accept-Encoding");
+      }
+    })
+  );
+
+  it.effect("leaves short bodies, files, other streams and encoded bodies alone", () =>
     Effect.gen(function* () {
       for (const response of [
         HttpServerResponse.text("<p>Short.</p>", { contentType: "text/html" }),
         HttpServerResponse.uint8Array(new Uint8Array(4096), { contentType: "font/woff2" }),
-        HttpServerResponse.text(page, { contentType: "text/event-stream" }),
+        HttpServerResponse.stream(Stream.make(new Uint8Array(4096)), { contentType: "video/mp4" }),
         HttpServerResponse.text(page, {
           contentType: "text/html",
           headers: { "content-encoding": "br" }

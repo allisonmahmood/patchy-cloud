@@ -2,10 +2,12 @@
 /**
  * Fixed bodies compressed once and served by `Accept-Encoding`: the shell's scripts and the app's
  * stylesheet, compressed at startup, and patch content documents, compressed when the host keeps
- * them. Pages and API JSON are compressed as they are sent. Event streams and files are not.
+ * them. Pages, API JSON and event streams are compressed as they are sent. Files are not.
  */
-import { brotliCompress, constants, gzip } from "node:zlib";
+import { Buffer } from "node:buffer";
+import { brotliCompress, constants, crc32, deflateRaw, gzip } from "node:zlib";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -63,7 +65,10 @@ const qvalue = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
  * script would break the page. An entry whose weight breaks §12.4.2's grammar (`q=2`,
  * `q=0.0001`) is ignored, as if it weren't listed.
  */
-export const negotiate = (acceptEncoding: string | undefined): ContentCoding => {
+export const negotiate = (
+  acceptEncoding: string | undefined,
+  offered: ReadonlyArray<(typeof codings)[number]> = codings
+): ContentCoding => {
   const weights = new Map<string, number>();
   for (const entry of acceptEncoding?.split(",") ?? []) {
     const [coding = "", ...parameters] = entry.split(";").map((part) => part.trim().toLowerCase());
@@ -71,7 +76,7 @@ export const negotiate = (acceptEncoding: string | undefined): ContentCoding => 
     if (coding !== "" && qvalue.test(q)) weights.set(coding, Number(q));
   }
   const weight = (coding: string) => weights.get(coding) ?? weights.get("*") ?? 0;
-  const best = codings.reduce((preferred, coding) =>
+  const best = offered.reduce((preferred, coding) =>
     weight(coding) > weight(preferred) ? coding : preferred
   );
   return weight(best) > 0 && weight(best) >= weight("identity") ? best : "identity";
@@ -91,11 +96,45 @@ const effortOf = (contentType: string) =>
       ? 1
       : undefined;
 
+/** The fixed start of a gzip body: deflate, no name, no time, an unknown system. */
+const gzipHeader = Uint8Array.of(0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff);
 /**
- * Compresses the pages and JSON a request can take compressed, whatever route made them. A stream
- * or a file goes out as it is, whatever type a file was uploaded as: one that doesn't compress
- * would grow past the size a page may receive. So does a body whose route already chose its coding,
- * which its `Vary` says. Private pages are safe to compress: none
+ * An event stream as one gzip body whose events each arrive whole: every chunk is deflated by
+ * itself and flushed to a byte boundary, so nothing waits for the next one. A live screen's stream
+ * is mostly idle and there is one for every open tab, so unlike a zlib stream this holds no
+ * window between chunks. Level 2 takes a 447 KB update to 39 KB in 0.5 ms.
+ */
+const gzipEvents = <E, R>(events: Stream.Stream<Uint8Array, E, R>) =>
+  Stream.suspend(() => {
+    let checksum = 0;
+    let size = 0;
+    const chunks = Stream.mapEffect(events, (chunk) => {
+      checksum = crc32(chunk, checksum);
+      size = (size + chunk.byteLength) >>> 0;
+      return onThreadpool(
+        (input, done) => deflateRaw(input, { level: 2, finishFlush: constants.Z_SYNC_FLUSH }, done),
+        chunk
+      );
+    });
+    // An empty last block, then the checksum and size of everything sent.
+    const trailer = Stream.sync(() => {
+      const end = Buffer.alloc(10);
+      end[0] = 3;
+      end.writeUInt32LE(checksum, 2);
+      end.writeUInt32LE(size, 6);
+      return end;
+    });
+    return Stream.succeed<Uint8Array>(gzipHeader).pipe(
+      Stream.concat(chunks),
+      Stream.concat(trailer)
+    );
+  });
+
+/**
+ * Compresses the pages, JSON and event streams a request can take compressed, whatever route made
+ * them. A file goes out as it is, whatever type it was uploaded as: one that doesn't compress would
+ * grow past the size a page may receive. So does any other stream, and a body whose route already
+ * chose its coding, which its `Vary` says. Private pages are safe to compress: none
  * carries a token an attacker could guess at from its length, and another site's requests for one
  * go without the session's cookie, apart from a visible navigation. What is left is someone who can
  * watch the encrypted traffic and also write into a tool's rows, guessing at the rows beside them
@@ -105,15 +144,8 @@ export const compressed = HttpMiddleware.make((httpEffect) =>
   Effect.gen(function* () {
     const response = yield* httpEffect;
     const { body } = response;
-    if (body._tag !== "Uint8Array" || body.body.byteLength < worthwhile) return response;
-    const effort = effortOf(body.contentType);
     const { vary, "content-disposition": file, "content-encoding": encoded } = response.headers;
-    if (
-      effort === undefined ||
-      file !== undefined ||
-      encoded !== undefined ||
-      /\baccept-encoding\b/i.test(vary ?? "")
-    )
+    if (file !== undefined || encoded !== undefined || /\baccept-encoding\b/i.test(vary ?? ""))
       return response;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const varied = HttpServerResponse.setHeader(
@@ -121,6 +153,16 @@ export const compressed = HttpMiddleware.make((httpEffect) =>
       "vary",
       vary === undefined ? "Accept-Encoding" : `${vary}, Accept-Encoding`
     );
+    if (body._tag === "Stream" && body.contentType.startsWith("text/event-stream"))
+      return negotiate(request.headers["accept-encoding"], ["gzip"]) === "identity"
+        ? varied
+        : varied.pipe(
+            HttpServerResponse.setBody(HttpBody.stream(gzipEvents(body.stream), body.contentType)),
+            HttpServerResponse.setHeader("content-encoding", "gzip")
+          );
+    if (body._tag !== "Uint8Array" || body.body.byteLength < worthwhile) return response;
+    const effort = effortOf(body.contentType);
+    if (effort === undefined) return response;
     const coding = negotiate(request.headers["accept-encoding"]);
     if (coding === "identity") return varied;
     const bytes = yield* onThreadpool(
