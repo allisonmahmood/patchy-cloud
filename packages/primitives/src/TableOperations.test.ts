@@ -252,6 +252,7 @@ it.layer(
           yield* boundsContract("local-company");
           yield* expandedResultsContract("local-company");
           yield* indexKeyContract("local-company");
+          yield* pageTextContract("local-company");
         }).pipe(Effect.provide(local));
       }).pipe(Effect.scoped),
     60_000

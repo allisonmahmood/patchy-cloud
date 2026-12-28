@@ -49,7 +49,8 @@ const fields =
 /**
  * `handlerValueSchema` as a plain check, for the JSON that is fine, which is nearly all of it: a
  * page of a thousand rows held the host's thread for 4.6 ms in the schema. It says yes only where
- * the schema, refusing excess keys, would. A no is for the schema to judge and explain.
+ * the schema, refusing excess keys, would. A no is for the schema to judge and explain. The value
+ * must already be JSON, decoded as such: this looks for no empty slots, symbols or hidden keys.
  */
 export const handlerValueCheck = (descriptor: HandlerSchema, tables: Tables): Check => {
   switch (descriptor.kind) {
