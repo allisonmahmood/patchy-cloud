@@ -11,7 +11,7 @@
  *
  * `bun dist/fleet.js small-boxes on|off|status` turns small boxes on or off for
  * the whole fleet, or only reads them (docs/OPERATIONS.md › Small boxes). On, a
- * company with exactly one active member claims a half-vCPU box; off, every
+ * company with exactly one active member claims a quarter-vCPU box; off, every
  * claim is full. Both print the status afterwards: the switch, ready small
  * tasks by state, and every row never admitted at readiness and not stopped
  * that asked for a small box or was seen running at one, all from one database

@@ -67,8 +67,8 @@ const cloud = Effect.gen(function* () {
       revision.taskDefinition,
       {
         taskDefinitionArn: revision.taskDefinition,
-        cpu: "1024",
-        memory: "2048",
+        cpu: String(TaskProvider.full.cpu),
+        memory: String(TaskProvider.full.memory),
         networkMode: "awsvpc",
         requiresCompatibilities: ["FARGATE"],
         containerDefinitions: [{ name: "exec", user: "0" }]
@@ -601,7 +601,7 @@ it.effect("a replica discovering a task does not rescan retired tasks", () =>
     assert.strictEqual(aws.described() - before, 3);
     const listed = aws.described();
     yield* replica.list;
-    // At one vCPU, even a new lease holder has at most two small boxes to remember.
+    // With room for one full box, even a new lease holder has at most two small boxes to remember.
     assert.strictEqual(aws.described() - listed, 2);
   }).pipe(Effect.provide(budget(1)))
 );
@@ -1107,6 +1107,7 @@ it.effect(
               name: "exec",
               environment: [
                 { name: "EXECUTION_TASK_ID", value: "full-box" },
+                { name: "EXECUTION_TASK_MEMORY", value: "1024" },
                 { name: "EXECUTION_DEPLOYMENT_REVISION", value: "current" },
                 { name: "EXECUTION_MANAGEMENT_SECRET", value: "current-test-secret" },
                 { name: "EXECUTION_MANAGEMENT_PREVIOUS_SECRET", value: "previous-test-secret" },
@@ -1133,14 +1134,14 @@ it.effect(
       // The retry carries the same token and the same size, so ECS answers with the one task.
       assert.strictEqual(aws.launches.length, 3);
       for (const launch of aws.launches.slice(1))
-        assert.include(launch.overrides, { cpu: "512", memory: "2048" });
+        assert.include(launch.overrides, { cpu: "256", memory: "1024" });
       assert.strictEqual(aws.launches[1]!.clientToken, aws.launches[2]!.clientToken);
       assert.strictEqual(aws.tasks.size, 2);
       assert.deepStrictEqual(
         (yield* provider.list).map((task) => [task.taskId, task.size?.cpu]),
         [
-          ["full-box", 1024],
-          ["small-box", 512]
+          ["full-box", TaskProvider.full.cpu],
+          ["small-box", TaskProvider.small.cpu]
         ]
       );
       // A task Fargate ran at its definition's size, whatever the launch asked, says so.
@@ -1152,6 +1153,25 @@ it.effect(
       });
       assert.deepStrictEqual(ignored.size, TaskProvider.full);
     })
+);
+
+it.effect("repeats a launch the previous release reserved without naming its size", () =>
+  Effect.gen(function* () {
+    const aws = yield* cloud;
+    const previous = aws.definitions.get(options.previous!.taskDefinition)!;
+    aws.definitions.set(previous.taskDefinitionArn!, { ...previous, cpu: "1024", memory: "2048" });
+    const provider = yield* EcsTaskProvider.make(options).pipe(
+      Effect.provide([aws.layer, NodeCryptography.layer])
+    );
+    // Its row holds that release's full box; its own hosts asked for it with no size at all.
+    const started = yield* provider.start({
+      taskId: "from-before",
+      deploymentRevision: "previous",
+      size: { cpu: 1024, memory: 2048 }
+    });
+    assert.notProperty(aws.launches[0]!.overrides, "cpu");
+    assert.deepStrictEqual(started.size, { cpu: 1024, memory: 2048 });
+  })
 );
 
 it.effect(
@@ -1213,11 +1233,12 @@ const setupFleet = Effect.fn("EcsFleetTest.setup")(function* () {
   yield* first.controller.housekeeping();
   return { aws, sql, host, ...first };
 });
-const budget = (size: number, spares = 2) =>
+/** A fleet budget that holds `boxes` full boxes. */
+const budget = (boxes: number, spares = 2) =>
   ConfigProvider.layer(
     ConfigProvider.fromUnknown({
       PATCHY_LIMITS_JSON: JSON.stringify({
-        "execution.fleet.budget": size,
+        "execution.fleet.budget": (boxes * TaskProvider.full.cpu) / TaskProvider.vcpu,
         "execution.pool.spares": spares,
         "execution.pool.wakeWindow": 100_000
       })

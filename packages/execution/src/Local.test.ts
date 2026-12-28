@@ -65,9 +65,7 @@ it.live(
     Effect.gen(function* () {
       const ceiling = 256 * 1024 ** 2;
       yield* Effect.acquireRelease(
-        Effect.sync(() => [
-          Buffer.alloc(Math.max(0, ceiling - process.memoryUsage.rss()) + 16 * 1024 ** 2, 165)
-        ]),
+        Effect.sync(() => [Buffer.alloc(ceiling, 165)]),
         (pressure) =>
           Effect.sync(() => {
             pressure.length = 0;

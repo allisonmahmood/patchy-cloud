@@ -213,10 +213,11 @@ export const make = Effect.gen(function* () {
     WHERE t.task_id = execution_bindings.task_id) AS cpu`);
   // The CPU units every live task is charged: its own once its size was verified at readiness,
   // a full box's while it was never verified, whether still starting or already stopping.
-  const liveCpu = sql.literal(`(SELECT COALESCE(sum(CASE WHEN ready_at IS NULL THEN ${full.cpu}
+  const liveCpu =
+    sql.literal(`(SELECT COALESCE(sum(CASE WHEN ready_at IS NULL THEN GREATEST(cpu, ${full.cpu})
     ELSE cpu END), 0) FROM execution_tasks WHERE state <> 'stopped')`);
   // Room for one more reservation within `budget` vCPU: the new starting row is charged as full.
-  const room = (budget: number) => sql`${liveCpu} + ${full.cpu} <= ${budget * full.cpu}`;
+  const room = (budget: number) => sql`${liveCpu} + ${full.cpu} <= ${budget * TaskProvider.vcpu}`;
   const bindings = SqlSchema.findAll({
     Request: Schema.Void,
     Result: SizedBinding,

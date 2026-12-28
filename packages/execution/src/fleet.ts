@@ -101,7 +101,13 @@ const prewarmReserve = 1;
 
 /** A revision promotes once this many of its full spares are ready. */
 const minimumSparesOf = (config: Effect.Success<typeof DeploymentConfig.load>) =>
-  Math.max(1, Math.min(config.get("execution.pool.spares"), config.get("execution.fleet.budget")));
+  Math.max(
+    1,
+    Math.min(
+      config.get("execution.pool.spares"),
+      Math.floor((config.get("execution.fleet.budget") * TaskProvider.vcpu) / TaskProvider.full.cpu)
+    )
+  );
 
 /**
  * Turns small boxes on or off for the whole fleet, as the operator command does: one-member
@@ -448,7 +454,11 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
             store.launchRefused(task.taskId).pipe(Effect.andThen(Effect.fail(refused)))
         })
       );
-    if (started.size?.cpu !== size.cpu || started.size.memory !== size.memory)
+    // The previous release's full box is its own definition's size, not this release's.
+    if (
+      task.deploymentRevision === options.deploymentRevision &&
+      (started.size?.cpu !== size.cpu || started.size.memory !== size.memory)
+    )
       yield* Effect.logError("Execution task started at a size other than it asked for", {
         taskId: task.taskId,
         requested: size,

@@ -9,13 +9,12 @@ export interface Size {
   readonly cpu: number;
   readonly memory: number;
 }
-/** Today's box, the exec task definition's own size; a full launch asks for nothing else. */
-export const full: Size = { cpu: 1024, memory: 2048 };
-/**
- * A one-member company's box: half a vCPU with the same memory, so the supervisor's memory lines
- * and process cap hold unchanged.
- */
-export const small: Size = { cpu: 512, memory: 2048 };
+/** CPU units in one vCPU, which the fleet budget counts in. */
+export const vcpu = 1024;
+/** A team's box, the exec task definition's own size; a full launch asks for nothing else. */
+export const full: Size = { cpu: 512, memory: 1024 };
+/** A one-member company's box: half the CPU with the same memory, so it holds as many tools. */
+export const small: Size = { cpu: 256, memory: 1024 };
 /** Whether a box of this size serves only a one-member company: anything less than full. */
 export const isSmall = (size: Pick<Size, "cpu">) => size.cpu < full.cpu;
 

@@ -131,14 +131,19 @@ it("rolls hosts out beside the promoted release, back if they cannot start, and 
   });
 });
 
-it("gives hosts and full company boxes a vCPU, and the fleet 24 vCPU with three full spares", () => {
+it("gives hosts a vCPU and full company boxes half, and the fleet 24 vCPU with three full spares", () => {
   // The account's Fargate vCPU quota must cover these (docs/OPERATIONS.md, Production).
-  for (const family of ["patchy-production-host", "patchy-production-exec"])
-    template.hasResourceProperties("AWS::ECS::TaskDefinition", {
-      Family: family,
-      Cpu: "1024",
-      Memory: "2048"
-    });
+  template.hasResourceProperties("AWS::ECS::TaskDefinition", {
+    Family: "patchy-production-host",
+    Cpu: "1024",
+    Memory: "2048"
+  });
+  // The size the fleet calls a full box and launches without naming: `TaskProvider.full`.
+  template.hasResourceProperties("AWS::ECS::TaskDefinition", {
+    Family: "patchy-production-exec",
+    Cpu: "512",
+    Memory: "1024"
+  });
   // A small box overrides the task's size at launch, which a container-level size would refuse.
   template.hasResourceProperties("AWS::ECS::TaskDefinition", {
     Family: "patchy-production-exec",

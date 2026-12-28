@@ -8,6 +8,7 @@ import * as DeploymentConfig from "@patchy/limits/deployment-config";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as PrivateInterface from "./PrivateInterface.js";
@@ -23,11 +24,13 @@ NodeRuntime.runMain(
     );
     const deploymentRevision = yield* Config.String("EXECUTION_DEPLOYMENT_REVISION");
     const taskId = yield* Config.String("EXECUTION_TASK_ID");
+    const memory = yield* Config.option(Config.Int("EXECUTION_TASK_MEMORY"));
     const limits = yield* DeploymentConfig.load;
     const supervisor = yield* Supervisor.make({
       callbackUrls,
       deploymentRevision,
       taskId,
+      ...(Option.isSome(memory) ? { memoryBytes: memory.value * 2 ** 20 } : {}),
       standby: true,
       configRevision: { deploymentRevision: yield* limits.revision, overrideRevision: "0" },
       operatingLimits: {

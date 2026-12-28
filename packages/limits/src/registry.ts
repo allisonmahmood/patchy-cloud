@@ -1632,7 +1632,7 @@ export const registry = {
     unit: "bytes",
     scope: "company",
     measure:
-      "Company task memory, 2048 MiB. Not read: every box has the exec task definition's memory; the id stays so existing configuration loads",
+      "Company task memory, 1024 MiB. Not read: every box has the exec task definition's memory; the id stays so existing configuration loads",
     refusal: null,
     overridable: true
   },
@@ -1650,7 +1650,8 @@ export const registry = {
     default: 1610612736,
     unit: "bytes",
     scope: "company",
-    measure: "Aggregate RSS including supervisor, bundles and overlapping versions",
+    measure:
+      "Aggregate private memory including supervisor, bundles and overlapping versions, and at most three quarters of the box's memory",
     refusal: "busy",
     overridable: true
   },

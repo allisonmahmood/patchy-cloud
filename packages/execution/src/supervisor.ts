@@ -29,7 +29,13 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Engine from "./engine.js";
 import * as WorkerHttp from "./workerHttp.js";
-import { sampleProcess, startWorkerd, type WorkerdError, type WorkerdProcess } from "./process.js";
+import {
+  ownPrivateBytes,
+  sampleProcess,
+  startWorkerd,
+  type WorkerdError,
+  type WorkerdProcess
+} from "./process.js";
 import { Cryptography } from "@patchy/core";
 
 export class SupervisorError extends Schema.TaggedError<SupervisorError>()("SupervisorError", {
@@ -187,6 +193,8 @@ export interface Options {
   readonly residencyAccounting?: "host-and-workerd" | "workerd-only";
   readonly deploymentRevision?: string;
   readonly taskId?: string;
+  /** The box's memory. Residency stays within three quarters of it, whatever limit a host sends. */
+  readonly memoryBytes?: number;
   readonly configRevision?: {
     readonly deploymentRevision: string;
     readonly overrideRevision: string;
@@ -228,6 +236,7 @@ interface Standby {
   probing: boolean;
   lastHealthy: number;
   rssBytes: number;
+  privateBytes: number;
 }
 
 interface Invocation {
@@ -278,6 +287,7 @@ interface Resident {
   lastHealthy: number;
   idleSince: number;
   rssBytes: number;
+  privateBytes: number;
   peakRssBytes: number;
   peakProcesses: number;
   peakAggregateRssBytes: number;
@@ -360,7 +370,12 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       (cause) => new SupervisorError({ operation: "bind", reason: "load_failed", cause })
     )
   );
-  const limit = (id: SupervisorLimitId): number => operatingLimits[id] ?? registry[id].default;
+  // The rest of the box's memory is the kernel's, and room for a process to pass its next sample.
+  const residencyCeiling = ((options.memoryBytes ?? Number.POSITIVE_INFINITY) * 3) / 4;
+  const limit = (id: SupervisorLimitId): number => {
+    const value = operatingLimits[id] ?? registry[id].default;
+    return id === "execution.residency.bytes" ? Math.min(value, residencyCeiling) : value;
+  };
   const deploymentRevision = options.deploymentRevision ?? "local";
   let configRevision = options.configRevision ?? {
     deploymentRevision: yield* cryptography.sha256(
@@ -385,18 +400,22 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
   let generation = 0;
   let stopped = false;
   let standby: Standby | undefined;
-  /** The last standby's RSS, the headroom a replacement needs; 0 until one has started. */
+  /** The last standby's memory, the headroom a replacement needs; 0 until one has started. */
   let standbyBytes = 0;
   /** When the last standby failed or was discarded: its replacement waits `standbyRetry`. */
   let standbyLostAt = Number.NEGATIVE_INFINITY;
 
-  const aggregateRss = () => {
-    let bytes = options.residencyAccounting === "workerd-only" ? 0 : process.memoryUsage.rss();
-    for (const resident of residents.values()) bytes += resident.rssBytes;
-    return bytes + (standby?.rssBytes ?? 0);
+  /**
+   * Memory the box holds for this supervisor and its processes, each counted without the binary
+   * they share: RSS would charge workerd's pages once for every loaded version.
+   */
+  const aggregateBytes = () => {
+    let bytes = options.residencyAccounting === "workerd-only" ? 0 : ownPrivateBytes();
+    for (const resident of residents.values()) bytes += resident.privateBytes;
+    return bytes + (standby?.privateBytes ?? 0);
   };
   const stampPeaks = () => {
-    const bytes = aggregateRss();
+    const bytes = aggregateBytes();
     for (const resident of residents.values()) {
       resident.peakProcesses = Math.max(resident.peakProcesses, residents.size);
       resident.peakAggregateRssBytes = Math.max(resident.peakAggregateRssBytes, bytes);
@@ -417,6 +436,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     const sampled = yield* sampleProcess(resident.process.child.pid);
     if (sampled !== undefined) {
       resident.rssBytes = sampled.rssBytes;
+      resident.privateBytes = sampled.privateBytes;
       resident.peakRssBytes = Math.max(
         resident.peakRssBytes,
         sampled.peakRssBytes,
@@ -565,14 +585,14 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
 
   /** The residency limit `reserve` more processes would leave exceeded, if any. */
   const exceeded = (reserve: number) =>
-    aggregateRss() >= limit("execution.residency.bytes")
+    aggregateBytes() >= limit("execution.residency.bytes")
       ? ("execution.residency.bytes" as const)
       : residents.size + reserve > limit("execution.residency.processes")
         ? ("execution.residency.processes" as const)
         : undefined;
   const evict = Effect.fnUntraced(function* (reserve: number, protectedResident?: Resident) {
     while (exceeded(reserve) !== undefined) {
-      const memoryPressure = aggregateRss() >= limit("execution.residency.bytes");
+      const memoryPressure = aggregateBytes() >= limit("execution.residency.bytes");
       // A standby is the cheapest memory to give back: no version is loaded in it.
       if (memoryPressure && standby !== undefined) {
         yield* discardStandby;
@@ -592,7 +612,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           (resident.speculative !== victim.speculative
             ? resident.speculative
             : memoryPressure
-              ? resident.rssBytes > victim.rssBytes
+              ? resident.privateBytes > victim.privateBytes
               : resident.idleSince < victim.idleSince)
         )
           victim = resident;
@@ -886,7 +906,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       alive: true,
       probing: false,
       lastHealthy: Date.now(),
-      rssBytes: 0
+      rssBytes: 0,
+      privateBytes: 0
     };
     standby = entry;
     // Forked into its own scope: discarding the standby, or reaping the resident that adopted it,
@@ -903,8 +924,10 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           entry.process = child;
           entry.lastHealthy = Date.now();
           if (child.child.pid === undefined) return;
-          entry.rssBytes = (yield* sampleProcess(child.child.pid))?.rssBytes ?? 0;
-          standbyBytes = entry.rssBytes;
+          const sampled = yield* sampleProcess(child.child.pid);
+          entry.rssBytes = sampled?.rssBytes ?? 0;
+          entry.privateBytes = sampled?.privateBytes ?? 0;
+          standbyBytes = entry.privateBytes;
         })
       ),
       Effect.exit,
@@ -953,7 +976,10 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     const sampled = yield* sampleProcess(entry.process.child.pid).pipe(
       Effect.catchTags({ WorkerdError: () => Effect.succeed(undefined) })
     );
-    if (sampled !== undefined) entry.rssBytes = sampled.rssBytes;
+    if (sampled !== undefined) {
+      entry.rssBytes = sampled.rssBytes;
+      entry.privateBytes = sampled.privateBytes;
+    }
     const { child } = entry.process;
     if (
       sampled === undefined ||
@@ -974,7 +1000,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     standby === undefined &&
     !stopped &&
     at - standbyLostAt >= standbyRetry &&
-    aggregateRss() + standbyBytes < limit("execution.residency.bytes") &&
+    aggregateBytes() + standbyBytes < limit("execution.residency.bytes") &&
     [...residents.values()].every(
       (resident) =>
         !resident.loading &&
@@ -1138,7 +1164,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
               {
                 limitId: blockedBy,
                 value: limit(blockedBy),
-                peak: blockedBy === "execution.residency.bytes" ? aggregateRss() : residents.size,
+                peak: blockedBy === "execution.residency.bytes" ? aggregateBytes() : residents.size,
                 configRevision
               }
             ]
@@ -1174,6 +1200,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           lastHealthy: now,
           idleSince: now,
           rssBytes: 0,
+          privateBytes: 0,
           peakRssBytes: 0,
           peakProcesses: 0,
           peakAggregateRssBytes: 0,
@@ -1318,7 +1345,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
                 {
                   limitId: blockedBy,
                   value: limit(blockedBy),
-                  peak: blockedBy === "execution.residency.bytes" ? aggregateRss() : residents.size,
+                  peak:
+                    blockedBy === "execution.residency.bytes" ? aggregateBytes() : residents.size,
                   configRevision
                 }
               ]
@@ -1458,7 +1486,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
         companyId,
         bindingEpoch,
         stopped,
-        aggregateRssBytes: aggregateRss(),
+        aggregateRssBytes: aggregateBytes(),
         processes: [...residents.values()].flatMap((resident) =>
           resident.process?.child.pid === undefined
             ? []

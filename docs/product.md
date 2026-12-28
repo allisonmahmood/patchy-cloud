@@ -571,8 +571,8 @@ the supervisor and all loaded processes. Process separation does not promise
 unchanged sibling latency under CPU contention.
 
 A company task is a box of one of two sizes, decided each time the company claims
-one. A full box has one vCPU and 2 GiB. A small box has half a vCPU and the same
-2 GiB, so every memory and process limit holds unchanged; it is for a company with
+one. A full box has half a vCPU and 1 GiB. A small box has a quarter vCPU and the same
+1 GiB, so every memory and process limit holds unchanged; it is for a company with
 exactly one active member, so a person using Patchy alone is cheap to run, and
 inviting a second person makes the company's next box full. Guests never count.
 Nobody chooses a size or converts anything. A team is never put on a small box,
@@ -580,7 +580,7 @@ and a one-member company never waits while a full spare is ready: it takes the
 full one. Small boxes sit behind one fleet-wide switch that an operator turns on
 and off; it is on in production, and turning it off makes every company's next box
 full. Starting a version takes
-about twice as long at half a vCPU, and the fleet's budget counts vCPU, so two
+about twice as long on a small box, and the fleet's budget counts vCPU, so two
 small boxes take the room of one full box. The local task provider exercises
 the controller with separate supervisor processes; it does not prove Fargate
 containment. [ADR-0012](./adr/ADR-0012-credential-free-execution-service.md)
@@ -2562,7 +2562,7 @@ Calls already admitted finish, and each company callback inside them rechecks th
 
 Limits are starting values in the limits registry. Every per-person and per-company operating row takes a company override and is tuned from PostHog.
 
-**The cost promise.** An agent's call starts its company's server if needed and keeps it for a minute after the call settles, nested work and cleanup included (`execution.company.agentIdle`, 60 s). A person's tab keeps it while they use it and for two minutes after, and agent work never touches that clock. The task is released when no document holds it, no admitted work is in flight and both clocks have run out. An agent calling less than once a minute pays about a second to start each time; one calling more often keeps the server running, like a tab someone is using. No polling interval is imposed. With nobody's tab open, a company whose agents call every five minutes costs about $10 a month in task time, every fifteen minutes about $3.40 and hourly about $0.85; calling every minute or more often keeps it running, about $36. These figures are for a full box; a small box has half its CPU. Agents take spares like anyone. A person landing on Home or All patches readies their company's server and the three tier 2 tools they open most, in the background, so the first open is quick: it holds the server for three minutes (`execution.prewarm.window`) without starting either clock, and takes a spare only while another stays ready. A server it started that nobody used in that time is released at once.
+**The cost promise.** An agent's call starts its company's server if needed and keeps it for a minute after the call settles, nested work and cleanup included (`execution.company.agentIdle`, 60 s). A person's tab keeps it while they use it and for two minutes after, and agent work never touches that clock. The task is released when no document holds it, no admitted work is in flight and both clocks have run out. An agent calling less than once a minute pays about a second to start each time; one calling more often keeps the server running, like a tab someone is using. No polling interval is imposed. With nobody's tab open, a company whose agents call every five minutes costs about $5 a month in task time, every fifteen minutes about $1.70 and hourly about $0.43; calling every minute or more often keeps it running, about $18. These figures are for a full box; a small box has half its CPU. Agents take spares like anyone. A person landing on Home or All patches readies their company's server and the three tier 2 tools they open most, in the background, so the first open is quick: it holds the server for three minutes (`execution.prewarm.window`) without starting either clock, and takes a spare only while another stays ready. A server it started that nobody used in that time is released at once.
 
 Tier 2's admission rule is: **Patchy admits new work while a viewer has the patch open or their agent is calling it.** Already-admitted work finishes after departure.
 

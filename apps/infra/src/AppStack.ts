@@ -193,13 +193,13 @@ export class AppStack extends Stack {
 
     // CfnTaskDefinition, because the L2 always adds a task role. The host
     // launches each task with its identity and secrets as overrides. A full
-    // company box is this definition's own vCPU and 2 GiB; a small one, for a
-    // one-member company while small boxes are on, overrides only the task's
+    // company box is this definition's own half vCPU and 1 GiB; a small one, for
+    // a one-member company while small boxes are on, overrides only the task's
     // CPU. The container sets no size of its own, so a smaller task fits it.
     const execDefinition = new ecs.CfnTaskDefinition(this, "ExecDefinition", {
       family: name.execFamily,
-      cpu: "1024",
-      memory: "2048",
+      cpu: "512",
+      memory: "1024",
       networkMode: "awsvpc",
       requiresCompatibilities: ["FARGATE"],
       runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },

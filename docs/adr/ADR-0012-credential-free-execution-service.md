@@ -185,7 +185,11 @@ costs: eviction below takes idle processes first. A touch names a version and it
 hash at the current epoch and restarts only a ready process's idle clock; it never
 loads, reserves, evicts or changes the epoch, and a loading process keeps its
 initialization deadline from its bind. Residency allows 12 loaded-version processes
-and 1.5 GiB aggregate RSS, including the supervisor's retained bundles and reports.
+and 1.5 GiB of aggregate memory, including the supervisor's retained bundles and
+reports, and never more than three quarters of the box's own memory, whatever limit
+a host sends: 768 MiB on a 1 GiB box. Each process counts by its private memory.
+RSS would charge the pages of workerd's binary, which every process shares, once for
+each of them: 1.3 GiB for twelve versions using 0.5. The kill line stays on RSS.
 Under memory pressure the largest idle process goes first; otherwise eviction
 selects the process idle longest since its last call or touch. Both bind and
 invoke can evict idle residents;
@@ -198,7 +202,7 @@ displaces them instead of being refused; a demanded bind or a call makes one an
 ordinary process. A supervisor from before speculative binds refuses the field
 before any effect, and a speculative bind is never sent again without it.
 
-Linux metering reads process CPU and RSS from `/proc`; macOS uses `ps`.
+Linux metering reads process CPU, RSS and private memory from `/proc`; macOS uses `ps`.
 Unsupported platforms refuse supervisor construction rather than return fake
 metering. An unexpected sampling failure kills only the affected resident and
 records `metering_failed`; the watchdog continues supervising other residents.
@@ -598,7 +602,7 @@ The **app stack** is one release, pinned to an image digest:
   100/200 percent with circuit-breaker rollback, as user 1000 with a 120-second
   stop timeout. Settings come from the host secret by key. The host task role is
   the fleet policy in [Operations](../OPERATIONS.md#ecs-provider-configuration).
-- **Exec.** A task definition at 1 vCPU and 2 GiB, a full box, with no service
+- **Exec.** A task definition at half a vCPU and 1 GiB, a full box, with no service
   and no task role, as user 0 with the spike's capability drops, and an execution
   role that only pulls the image and ships logs. A small box is the same
   definition launched with a task-level size override; the container sets no
@@ -629,11 +633,12 @@ both slots readable.
 
 1. **One company per task, then stop.** An ECS Fargate task in `us-east-1` serves
    one company and is stopped on release, never wiped and returned to the pool.
-   No other company's code has run in that task's kernel. A full task is 1 vCPU
-   and 2 GiB, up from the starting 0.5 vCPU because a responsive patch matters more
-   than its task-hour cost. A company with exactly one active member, counted
-   under its claim lock each time it claims, may run on a small task of 0.5 vCPU
-   and the same 2 GiB, so the memory and process limits hold, while the fleet's
+   No other company's code has run in that task's kernel. A full task is 0.5 vCPU
+   and 1 GiB. It was 1 vCPU and 2 GiB while loading a version cost about 900 million
+   instructions; at a fifth of that, half a vCPU opens a tool sooner than a whole one
+   did. A company with exactly one active member, counted
+   under its claim lock each time it claims, may run on a small task of 0.25 vCPU
+   and the same 1 GiB, so the memory and process limits hold, while the fleet's
    small-boxes switch is on; it is off by default. A team never gets a small task,
    and a one-member company takes a ready full spare rather than wait. A distinct unprivileged uid per workerd process is the
    inexpensive hardening; the task remains the security boundary.
@@ -642,7 +647,7 @@ both slots readable.
    by measured cold-start time, rounded up, plus distinct companies currently
    waiting on an empty pool, per box size, under a fleet budget in vCPU. An empty pool waits at most
    40 seconds behind the shell's starting state, then returns `busy`. Residency
-   is separate: at most 12 loaded-version processes and 1.5 GiB aggregate,
+   is separate: at most 12 loaded-version processes and three quarters of the box's memory,
    including supervisor, bundles and overlapping versions. Evict idle processes
    first; refuse `busy` if none is idle. Reap at ten minutes idle, where an
    active document's touch counts as use, and kill a process at 512 MiB RSS.

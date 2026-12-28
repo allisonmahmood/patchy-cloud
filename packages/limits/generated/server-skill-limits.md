@@ -153,9 +153,9 @@ PGlite dev has one connection. It does not reproduce production connection conte
 | `execution.breaker.window` | operating | 600000 | milliseconds | patch | Window counting process kills; breaker is off in dev | None | Yes | deployment |
 | `execution.breaker.pause` | operating | 600000 | milliseconds | patch | Pause after repeated kills; a publish clears it | `patch_paused` | Yes | deployment |
 | `execution.task.cpu` | operating | 1 | vCPU | company | Company task CPU. Not read: a full box is the exec task definition's size and a small box half its CPU; the id stays so existing configuration loads | None | Yes | deployment |
-| `execution.task.memory` | operating | 2147483648 | bytes | company | Company task memory, 2048 MiB. Not read: every box has the exec task definition's memory; the id stays so existing configuration loads | None | Yes | deployment |
+| `execution.task.memory` | operating | 2147483648 | bytes | company | Company task memory, 1024 MiB. Not read: every box has the exec task definition's memory; the id stays so existing configuration loads | None | Yes | deployment |
 | `execution.residency.processes` | operating | 12 | processes | company | Loaded version processes; idle processes evicted first | `busy` | Yes | deployment |
-| `execution.residency.bytes` | operating | 1610612736 | bytes | company | Aggregate RSS including supervisor, bundles and overlapping versions | `busy` | Yes | deployment |
+| `execution.residency.bytes` | operating | 1610612736 | bytes | company | Aggregate private memory including supervisor, bundles and overlapping versions, and at most three quarters of the box's memory | `busy` | Yes | deployment |
 | `execution.process.idle` | operating | 600000 | milliseconds | company | Ready process idle window before reap, since its last call or touch; residency still evicts idle processes first | None | Yes | deployment |
 | `execution.process.load` | operating | 60000 | milliseconds | patch | Maximum unfinished initialization lifetime from spawn, even while health probes succeed | None | No | deployment |
 | `execution.fleet.budget` | operating | 100 | vCPU | host | Maximum vCPU of live tasks across bound companies, draining tasks and spares; a task whose size was never verified counts as a full box | `busy` | No | deployment |

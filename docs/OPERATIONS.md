@@ -685,7 +685,7 @@ emits process events on ECS and the local fleet, and the default no-pool dev exe
 emits them within a second of the process ending, so `pnpm dev logs` shows them. A
 patch repo's `patchy dev` keeps them to its `--json` log.
 
-The fleet adds the box's `cpu` to each process event (1024 for a full box, 512 for
+The fleet adds the box's `cpu` to each process event (512 for a full box, 256 for
 a small one), so starts compare by box size:
 
 ```
@@ -1198,7 +1198,8 @@ It enforces `execution.probe.interval`, `execution.process.rss`,
 `execution.process.idle`, `execution.process.load`, `execution.residency.processes`
 and `execution.residency.bytes`; its report configuration hash covers these values.
 The probe interval must be less than the six-second stall contract.
-Defaults are 12 resident processes, 1.5 GiB aggregate RSS, a 512 MiB per-process
+Defaults are 12 resident processes, 1.5 GiB of aggregate private memory or three
+quarters of the box's (`EXECUTION_TASK_MEMORY`, MiB) if less, a 512 MiB per-process RSS
 kill, ten minutes idle and a 250 ms probe. Each workerd runs V8 with its old
 generation capped 192 MiB below the per-process kill (`--max-old-space-size`, 320
 MiB at the default), and a process V8 aborts for heap ends as `memory`. A process
@@ -1427,12 +1428,12 @@ use 326 of the Neon compute's 446 non-superuser connections. The rest covers
 operator sessions and draining or stopping hosts, which may still hold
 connections. Raise it together with the compute's connection ceiling.
 
-Hosts and full company boxes each run at 1 vCPU and 2 GiB, and the hosts'
+Hosts run at 1 vCPU and 2 GiB, full company boxes at half a vCPU and 1 GiB. The hosts'
 `PATCHY_LIMITS_JSON` gives the fleet a budget of 24 vCPU with a floor of three warm
-full spares. [Small boxes](#small-boxes), half a vCPU for a one-member company, are
+full spares. [Small boxes](#small-boxes), a quarter vCPU for a one-member company, are
 on, with their default floor of two small spares beside the three full ones.
-With both pools at their floors, 20 vCPU are left for bound boxes: 20 companies on
-full boxes, 40 on small boxes or a mix. The account's Fargate On-Demand vCPU quota
+With both pools at their floors, 22 vCPU are left for bound boxes: 44 companies on
+full boxes, 88 on small boxes or a mix. The account's Fargate On-Demand vCPU quota
 must cover the whole fleet budget, the four hosts of a rolling deploy and the
 promote task: 24 + 4 + 1 = 29 vCPUs, inside the account's current 30. Fargate
 refuses a launch past the quota, so raising the budget or a task's size needs the
@@ -1725,25 +1726,23 @@ target. The run's promote step
 fails after five minutes, and the promote task's log says `Deployment revision
 <sha> did not reach <n> ready spares in time; it stays staged.` The budget counts
 vCPU in CPU units, 1024 to a vCPU: each task its own `cpu`, and one never verified
-at readiness (`ready_at` null) a full 1024. The floor counts full spares only. With
-every box full, as it is once small boxes are off and their tasks have stopped,
-vCPU and tasks are the same count, so this also serves a rollback to a release
-from before box sizes, whose budget counts tasks. Count on the platform database,
+at readiness (`ready_at` null) at least a full 512. The floor counts full spares only. A
+release from before box sizes counts tasks instead. Count on the platform database,
 with the staged release's budget and floor for `<budget>` and `<floor>`:
 
 ```sql
 SELECT r.current_revision, r.staged_revision,
-  COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN 1024 ELSE t.cpu END)
+  COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN GREATEST(t.cpu, 512) ELSE t.cpu END)
     FILTER (WHERE t.state <> 'stopped'), 0) / 1024.0 AS charged_vcpu,
   count(*) FILTER (WHERE t.state = 'stopping') AS stopping,
   count(*) FILTER (WHERE t.state = 'spare'
     AND t.deployment_revision = r.current_revision) AS current_spares,
-  count(*) FILTER (WHERE t.state IN ('starting', 'spare') AND t.cpu >= 1024
+  count(*) FILTER (WHERE t.state IN ('starting', 'spare') AND t.cpu >= 512
     AND t.deployment_revision = r.staged_revision) AS staged_spares,
-  greatest(0, COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN 1024 ELSE t.cpu END)
+  greatest(0, COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN GREATEST(t.cpu, 512) ELSE t.cpu END)
       FILTER (WHERE t.state <> 'stopped'), 0) / 1024.0
-    + greatest(0, <floor> - count(*) FILTER (WHERE t.state IN ('starting', 'spare')
-      AND t.cpu >= 1024 AND t.deployment_revision = r.staged_revision))
+    + 0.5 * greatest(0, <floor> - count(*) FILTER (WHERE t.state IN ('starting', 'spare')
+      AND t.cpu >= 512 AND t.deployment_revision = r.staged_revision))
     - <budget>) AS stops_vcpu
 FROM execution_rollout r LEFT JOIN execution_tasks t ON true
 GROUP BY r.current_revision, r.staged_revision;
@@ -1753,14 +1752,14 @@ GROUP BY r.current_revision, r.staged_revision;
 floor. It counts every task not yet `stopped`, of either revision and `stopping`
 ones included, as the budget does, so it covers a fleet already over the staged
 budget, and it credits the staged revision's full spares, starting ones included,
-each of which needs a full vCPU. A `stopping` task stays charged until ECS confirms
+each of which needs half a vCPU. A `stopping` task stays charged until ECS confirms
 its stop; when `stopping` is above zero, let a pass or two confirm those stops and
 count again before fencing more. When `stops_vcpu` is zero, the next housekeeping
 passes warm the staged spares on their own.
 
 Otherwise fence the current revision's spares, newest first, since a company's
 first open claims the oldest, until their CPU covers `stops_vcpu`. A small spare
-frees half a vCPU, a full one a whole vCPU. The running sum orders by request time
+frees a quarter vCPU, a full one half a vCPU. The running sum orders by request time
 and then task id, one row at a time, so spares requested at the same moment are
 still taken one by one:
 
@@ -1903,7 +1902,7 @@ keep the new slot.
 ### Small boxes
 
 A company with exactly one active member can run on a small box: the exec task
-definition launched at half a vCPU (512 CPU units) with the same 2 GiB. Its idle window is a
+definition launched at a quarter vCPU (256 CPU units) with the same 1 GiB. Its idle window is a
 limit of its own (`execution.company.smallIdle`), two minutes like the full box's. A full launch sends the request it always has; a small one adds only the
 task-level `cpu` and `memory` overrides. One switch, the `small_boxes` flag on the
 platform database's `execution_rollout` row, turns this on for every host at once,
@@ -1970,7 +1969,7 @@ of an attempt, such as a lost reply, leaves the row uncertain for good, and so d
 ECS showing its task: a task ECS lists is stopped through ECS whatever the row says.
 A full box's drain completes only when ECS reports its task stopped.
 
-A drain ECS cannot resolve stays `stopping` and keeps a full vCPU of the budget,
+A drain ECS cannot resolve stays `stopping` and keeps a full box of the budget,
 pass after pass, and status lists it. It completes when ECS reports the task
 stopped. An operator who finds its ECS task by the `patchy:execution-task` tag
 stops it there, and the next pass marks the row `stopped`. A row that never
