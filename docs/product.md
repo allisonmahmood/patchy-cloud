@@ -971,8 +971,9 @@ keyset cursor survives inserts ahead of it but is not a snapshot. The default
 index orders by creation time and id, newest first. Pages default to 100 rows,
 at most 1,000. Rows are bounded to 1 MiB; batches to 1,000 items and 8 MiB,
 and list/getMany results to 8 MiB. Reads bound PostgreSQL's JSON transport
-representation before decoding, then check the final wire representation;
-transport whitespace can make that first check more conservative.
+representation before decoding, then check the final wire representation of a
+result near the limit; whitespace inside a `json` value can make that first
+check more conservative.
 PostgreSQL's own B-tree limit governs indexed writes: native oversized-key
 failures return `too_large`. Publishing a non-unique index adds no separate
 size CHECK constraint, so an older bundle may still write wide values that
