@@ -145,6 +145,42 @@ const descriptorKeys = new Set([
   "result",
   "errors"
 ]);
+/**
+ * A copy of what the schemas read from an object: its own entries, and any of `keys` it inherits.
+ * Never through `toJSON`, which could say something else.
+ */
+const readKeys = (value: Fields, keys: Iterable<string>): Record<string, unknown> => {
+  const copy: Record<string, unknown> = Object.fromEntries(Object.entries(value));
+  for (const key of keys) if (!present(copy, key) && key in value) copy[key] = value[key];
+  return copy;
+};
+const copyList = (value: unknown) => (Array.isArray(value) ? Array.from(value) : value);
+const copyFields = (value: unknown): unknown =>
+  isFields(value)
+    ? Object.fromEntries(Object.entries(value).map(([name, field]) => [name, copyNode(field)]))
+    : value;
+const copyNode = (value: unknown): unknown => {
+  if (!isFields(value)) return value;
+  const own = typeof value.kind === "string" ? ownKeys[value.kind] : undefined;
+  const copy = readKeys(value, ["kind", "optional", "description", ...(own ? [own] : [])]);
+  if (own === undefined || !present(copy, own)) return copy;
+  if (own === "fields") copy[own] = copyFields(copy[own]);
+  else if (own === "values") copy[own] = copyList(copy[own]);
+  else if (own !== "table") copy[own] = copyNode(copy[own]);
+  return copy;
+};
+/**
+ * One handler's contract as a value of its own, to check and to keep: the lists and fields a
+ * builder was given stay the author's to change. Throws for one that refers to itself.
+ */
+export const copyDescriptor = (value: unknown): unknown => {
+  if (!isFields(value)) return value;
+  const copy = readKeys(value, descriptorKeys);
+  if (present(copy, "args")) copy.args = copyFields(copy.args);
+  if (present(copy, "result")) copy.result = copyNode(copy.result);
+  if (present(copy, "errors")) copy.errors = copyList(copy.errors);
+  return copy;
+};
 /** Why a value isn't one handler's contract, or undefined when it is. */
 export const descriptorProblem = (value: unknown): string | undefined => {
   if (!isFields(value)) return "Expected a handler descriptor.";

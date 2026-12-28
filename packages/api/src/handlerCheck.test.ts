@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { descriptorProblem } from "./handlerCheck.js";
+import { copyDescriptor, descriptorProblem } from "./handlerCheck.js";
 import { HandlerDescriptor } from "./handlers.js";
 
 const decode = Schema.decodeUnknownExit(HandlerDescriptor, { onExcessProperty: "error" });
@@ -26,6 +26,9 @@ const nodes: readonly unknown[] = [
   { kind: "row", table: "leads" },
   { kind: "row", table: "Leads" },
   { kind: "row" },
+  Object.create({ kind: "text", optional: true }),
+  Object.assign(Object.create({ optional: true, description: "Inherited." }), { kind: "text" }),
+  { kind: "enum", values: Object.assign(["a", "b"], { toJSON: () => ["c"] }) },
   { kind: "text", fields: {} },
   { kind: "__proto__" },
   { kind: "toString" },
@@ -54,7 +57,7 @@ const wrapped = (node: unknown): readonly unknown[] => [
   { kind: "array", element: { kind: "object", fields: { a: { kind: "nullable", value: node } } } }
 ];
 
-it("a handler's plain check agrees with its schema", () => {
+it("a handler's plain check agrees with its schema, and keeps the same contract", () => {
   const every = nodes.flatMap((node) =>
     marks.flatMap((mark) =>
       wrapped(
@@ -124,11 +127,14 @@ it("a handler's plain check agrees with its schema", () => {
   ];
   const seen = { yes: 0, no: 0 };
   for (const value of values) {
-    const expected = Exit.isSuccess(decode(value));
+    const decoded = decode(value);
+    const expected = Exit.isSuccess(decoded);
     seen[expected ? "yes" : "no"]++;
-    const problem = descriptorProblem(value);
+    const copy = copyDescriptor(value);
+    const problem = descriptorProblem(copy);
     if ((problem === undefined) !== expected)
       expect.fail(`${JSON.stringify(value)}: schema ${expected}, check ${problem}`);
+    if (Exit.isSuccess(decoded)) expect(copy).toEqual(decoded.value);
   }
   expect(Math.min(seen.yes, seen.no)).toBeGreaterThan(500);
 });

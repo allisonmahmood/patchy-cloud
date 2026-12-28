@@ -1,4 +1,5 @@
 import {
+  copyDescriptor,
   descriptorProblem,
   isHandlerName,
   isModuleName,
@@ -14,16 +15,18 @@ export const serverAgentModule = `server/agent.ts: ${serverAgentModuleFix}`;
 export const duplicateAgentTool = (name: string, first: string, second: string) =>
   `${name} is exported by agent/${first}.ts and agent/${second}.ts; each tool needs its own name.`;
 
+/** One handler's contract, copied before it is checked, so what was checked is what is kept. */
 export function decodeHandlerDescriptor(value: unknown): HandlerDescriptor {
+  let descriptor: unknown;
   let problem: string | undefined;
   try {
-    problem = descriptorProblem(value);
+    descriptor = copyDescriptor(value);
+    problem = descriptorProblem(descriptor);
   } catch {
     problem = "A value schema refers to itself, or nests too deeply.";
   }
   if (problem !== undefined) throw new InvalidManifestError(problem);
-  // A copy: the lists and fields a builder was given stay the author's to change.
-  return JSON.parse(JSON.stringify(value)) as HandlerDescriptor;
+  return descriptor as HandlerDescriptor;
 }
 
 const isExports = (value: unknown): value is Readonly<Record<string, unknown>> =>
