@@ -94,7 +94,10 @@ const killGrace = 1_000;
 const overdueWatch = 25;
 /** How far ahead a host's clock may run: it can give a call up this long before it is late here. */
 const clockMargin = 250;
-const idleWatch = 1_000;
+/** How often a process nobody is calling is checked: no code of the tool's runs in it meanwhile. */
+const idleWatch = 10_000;
+/** The standby is checked more often: a bind adopts it only if it answered just now. */
+const standbyWatch = 1_000;
 const standbyQuiet = 1_000;
 const standbyRetry = 10_000;
 
@@ -949,7 +952,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       (child.exitCode !== null ||
         child.signalCode !== null ||
         entry.rssBytes >= entry.rssLimit.bytes ||
-        now - entry.lastHealthy >= 2 * idleWatch + 2 * limit("execution.probe.interval"))
+        now - entry.lastHealthy >= 2 * standbyWatch + 2 * limit("execution.probe.interval"))
     );
   };
   /** The standby for a bind to adopt, unless it has exited or stopped answering. Admission only. */
@@ -970,7 +973,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
   });
   // Watched like an idle resident. Failing, it goes without a report: no version ran in it.
   const watchStandby = Effect.fnUntraced(function* (entry: Standby, now: number) {
-    if (entry.process?.child.pid === undefined || now - entry.lastHealthy < idleWatch) return;
+    if (entry.process?.child.pid === undefined || now - entry.lastHealthy < standbyWatch) return;
     const sampled = yield* sampleProcess(entry.process.child.pid).pipe(
       Effect.catchTags({ WorkerdError: () => Effect.succeed(undefined) })
     );
@@ -1007,8 +1010,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     for (const resident of residents.values()) {
       if (!resident.alive) continue;
       // A ready process with no call in flight is sampled and probed once its last good probe is
-      // a second old, not every tick: a long idle window stays cheap, and a process that stops
-      // answering is watched every tick again, toward the same stall kill.
+      // ten seconds old, not every tick: an idle box stays cheap, and a process that stops
+      // answering, or takes a call, is watched every tick again, toward the same stall kill.
       const watched =
         resident.loading ||
         resident.invocations.size !== 0 ||

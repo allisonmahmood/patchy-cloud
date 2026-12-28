@@ -1444,7 +1444,7 @@ it.live(
 );
 
 it.live(
-  "probes an idle process about once a second and a process with a call in flight every tick",
+  "leaves an idle process be for seconds and probes one with a call in flight every tick",
   () =>
     Effect.gen(function* () {
       const reached = Promise.withResolvers<void>();
@@ -1480,9 +1480,8 @@ it.live(
       held!.setHeader("content-type", "application/json");
       held!.end(JSON.stringify({ ok: true, value: "released" }));
       yield* Fiber.join(running);
-      // A probe a second over 120 idle ticks; nearly one a tick over 80 busy ones.
-      expect(idle).toBeGreaterThanOrEqual(2);
-      expect(idle).toBeLessThanOrEqual(4);
+      // At most one over 120 idle ticks; nearly one a tick over 80 busy ones.
+      expect(idle).toBeLessThanOrEqual(1);
       expect(busy).toBeGreaterThan(40);
     }).pipe(
       Effect.scoped,
