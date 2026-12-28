@@ -260,6 +260,10 @@ _Avoid_: snapshot, durable event
 A subscription's whole read result with the dependency revisions observed by that read. A missing `get` is a result and still depends on its table.
 _Avoid_: row diff, cached response
 
+**Changes**:
+A snapshot told against the last one sent on the same stream: the list items it adds, and positions for those the document already has. The shell rebuilds the snapshot from it, so patch code never sees one.
+_Avoid_: row-level invalidation (every update is still a whole re-run), event log
+
 **Dependency set**:
 The canonical owner resources observed by a subscription's host, including attempts refused for access. Successful runs replace this set even when their result is unchanged; failed runs retain previous and attempted resources. A wake received during a run applies to the resulting set.
 _Avoid_: declared resources (the permitted capabilities), row locks

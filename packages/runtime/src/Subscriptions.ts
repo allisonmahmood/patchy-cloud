@@ -18,6 +18,7 @@ import * as WideEvents from "@patchy/analytics/wide-events";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
 import type * as Binding from "./Binding.js";
+import { compareLists, type SentLists } from "./ResultLists.js";
 import * as Runtime from "./Runtime.js";
 import * as StreamLimits from "./StreamLimits.js";
 import * as SubscriptionReads from "./SubscriptionReads.js";
@@ -70,6 +71,8 @@ interface Subscription {
   vector: RevisionVector | undefined;
   /** The digest of the last result sent, to tell an unchanged one by without keeping it. */
   resultDigest: string | undefined;
+  /** That result's lists, which changes are told against. Kept and dropped with its digest. */
+  resultLists: SentLists | undefined;
   revision: bigint;
   /** A rebind advances it, so a run it overtakes is thrown away. */
   epoch: number;
@@ -109,6 +112,8 @@ interface Document {
   readonly checkOperation?: (op: string) => Effect.Effect<void, Runtime.RuntimeError>;
   readonly scope: Scope.Scope;
   readonly ready?: () => boolean;
+  /** The document's shell can rebuild a result from what changed. */
+  readonly changes?: boolean;
   readonly desired: Desired;
   /** This generation has admitted a set, so its own subscriptions are the logical set. */
   applied: boolean;
@@ -177,6 +182,7 @@ export class Subscriptions extends Context.Service<
         | "send"
         | "scope"
         | "ready"
+        | "changes"
       > & { readonly desired?: Desired }
     ) => DocumentSubscriptions;
     /** Invalidates snapshots, including reads already in flight, after a dev binding swap. */
@@ -534,15 +540,25 @@ export const make = Effect.gen(function* () {
           });
           yield* WideEvents.enrich({ disposition: "unchanged" });
         } else {
+          // In one step with sending, so nothing can take back what the document has meanwhile.
+          const { lists, changes } = doc.changes
+            ? compareLists(result, size, sub.resultLists, (data) =>
+                cryptography.sha256Unsafe(data, "base64")
+              )
+            : {};
           sub.resultDigest = resultDigest;
-          sub.revision++;
-          answer({
-            type: "snapshot",
+          sub.resultLists = lists;
+          const from = String(sub.revision++);
+          const next = {
             id: sub.input.id,
             revision: String(sub.revision),
-            result,
             vector: snapshot.vector
-          });
+          };
+          answer(
+            changes === undefined
+              ? { type: "snapshot", ...next, result }
+              : { type: "changes", ...next, from, ...changes }
+          );
           yield* WideEvents.enrich({ disposition: "delivered" });
         }
       }).pipe(Effect.catch(failed))
@@ -631,6 +647,7 @@ export const make = Effect.gen(function* () {
       | "send"
       | "scope"
       | "ready"
+      | "changes"
     > & { readonly desired?: Desired }
   ): DocumentSubscriptions => {
     const doc: Document = {
@@ -730,8 +747,15 @@ export const make = Effect.gen(function* () {
             if (previous?.signature === signature) {
               // Replacements acknowledge received data, not the last frame we sent.
               previous.vector = input.vector;
-              if (input.revision === undefined || BigInt(input.revision) !== previous.revision)
+              // Without a vector the document asks for the result itself.
+              if (
+                input.vector === undefined ||
+                input.revision === undefined ||
+                BigInt(input.revision) !== previous.revision
+              ) {
                 previous.resultDigest = undefined;
+                previous.resultLists = undefined;
+              }
               // A running read keeps its work; the run answers this replace or ends dirty.
               previous.replaces++;
               if (previous.running) previous.replacedAt ??= now;
@@ -770,6 +794,7 @@ export const make = Effect.gen(function* () {
               duringRun: new Map(),
               vector: input.vector,
               resultDigest: undefined,
+              resultLists: undefined,
               revision: BigInt(input.revision ?? "0"),
               dirty: true,
               dirtyAt: now,

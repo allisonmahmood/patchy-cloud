@@ -4,7 +4,9 @@
 import {
   RuntimeFailure,
   RuntimeStreamFrame,
+  applyChanges,
   limitRefusal,
+  maximumChangedBytes,
   type RuntimePrincipal,
   type RuntimeSubscription,
   type RuntimeSubscriptionRequest
@@ -16,6 +18,21 @@ import { createStreamStatus } from "./stream-status.js";
 
 const decodeFrame = Schema.decodeUnknownSync(RuntimeStreamFrame);
 const decodeFailure = Schema.decodeUnknownSync(RuntimeFailure);
+type RuntimeSnapshot = Extract<RuntimeStreamFrame, { readonly type: "snapshot" }>;
+
+interface Desired {
+  subscription: RuntimeSubscription;
+  answered: boolean;
+  fenceSequence: number;
+  readonly bytes: number;
+  /** The result at `subscription.revision`, while the host may tell changes against it. */
+  result?: RuntimeSnapshot["result"];
+  /** The whole result was asked for and nothing has answered since. */
+  asked: boolean;
+}
+
+/** The longest frame whose result is kept: the largest one changes are told for, and its vector. */
+const keptFrameLength = maximumChangedBytes + 65_536;
 
 export interface DocumentStream {
   replay(): void;
@@ -86,10 +103,7 @@ export function openDocumentStream(options: {
   let sequence = 0;
   let admitted = -1;
   let generation: string | undefined;
-  const desired = new Map<
-    string,
-    { subscription: RuntimeSubscription; answered: boolean; fenceSequence: number; bytes: number }
-  >();
+  const desired = new Map<string, Desired>();
   const reconciliation = createReconciliation(() => replace());
   // Tells the reconciliation timer where the desired set stands after any change to it.
   const reconciled = () => {
@@ -194,6 +208,43 @@ export function openDocumentStream(options: {
     });
     reconciled();
   };
+  let asking = false;
+  /**
+   * Asks for a result again, whole, after a frame that builds on one this document doesn't
+   * have. The revision it does have starts another host's answers past what the page has seen;
+   * without a vector no host answers that it's up to date. One request asks for every result
+   * missed at once, and the reconciliation timer repeats it if it's lost.
+   */
+  const askWhole = (entry: Desired) => {
+    if (entry.asked) return;
+    entry.asked = true;
+    const { id, op, args, revision } = entry.subscription;
+    entry.subscription = { id, op, args, ...(revision === undefined ? {} : { revision }) };
+    delete entry.result;
+    if (asking) return;
+    asking = true;
+    queueMicrotask(() => {
+      asking = false;
+      replace();
+    });
+  };
+  /** The whole result a `changes` frame describes, since patches only ever get whole ones. */
+  const rebuild = ({
+    from,
+    result,
+    lists,
+    ...frame
+  }: Extract<RuntimeStreamFrame, { readonly type: "changes" }>): RuntimeSnapshot | undefined => {
+    const entry = desired.get(frame.id);
+    if (!entry) return undefined;
+    const next =
+      entry.result === undefined || entry.subscription.revision !== from
+        ? undefined
+        : applyChanges(entry.result, { result, lists });
+    if (next !== undefined) return { ...frame, type: "snapshot", result: next };
+    askWhole(entry);
+    return undefined;
+  };
   const startExecution = () => {
     if (options.tier !== 2) return;
     const failed = execution === "failed";
@@ -227,7 +278,9 @@ export function openDocumentStream(options: {
       const headers = new Headers({
         Accept: "text/event-stream",
         "X-Patchy-Wire": String(options.wire),
-        "X-Patchy-Principal": JSON.stringify(options.principal)
+        "X-Patchy-Principal": JSON.stringify(options.principal),
+        // This shell rebuilds a result from what changed; without this the host sends it whole.
+        "X-Patchy-Changes": "1"
       });
       if (hello) headers.set("X-Patchy-Generation", hello.generation);
       const response = await fetch(url, {
@@ -281,8 +334,10 @@ export function openDocumentStream(options: {
             .map((line) => line.slice(5).replace(/^ /, ""))
             .join("\n");
           if (!data) continue;
-          const frame = decodeFrame(JSON.parse(data));
+          const received = decodeFrame(JSON.parse(data));
           if (closed || current.signal.aborted) return;
+          const frame = received.type === "changes" ? rebuild(received) : received;
+          if (frame === undefined) continue;
           if (frame.type === "hello") {
             hello = frame;
             helloAt = performance.now();
@@ -331,11 +386,20 @@ export function openDocumentStream(options: {
               BigInt(frame.revision) < BigInt(entry.subscription.revision)
             )
               continue;
+            if (frame.type === "up-to-date" && frame.revision !== entry.subscription.revision) {
+              askWhole(entry);
+              continue;
+            }
             entry.subscription = {
               ...entry.subscription,
               revision: frame.revision,
               vector: frame.vector
             };
+            entry.asked = false;
+            if (frame.type === "snapshot") {
+              if (data.length <= keptFrameLength) entry.result = frame.result;
+              else delete entry.result;
+            }
             entry.answered = admitted >= entry.fenceSequence;
             reconciled();
           } else if (frame.type === "error") {
@@ -343,8 +407,10 @@ export function openDocumentStream(options: {
             if (!entry) continue;
             if (frame.permanent) forget(frame.id);
             else {
-              // A refusal answers this fence. Keep its last data and let the server retry.
+              // A refusal answers this fence. Keep its last data and let the server retry. The
+              // request for a whole result may have been lost, so the next frame may ask again.
               entry.answered = admitted >= entry.fenceSequence;
+              entry.asked = false;
             }
             reconciled();
           }
@@ -377,7 +443,11 @@ export function openDocumentStream(options: {
         generation = undefined;
         admitted = -1;
         reconciliation.stop();
-        for (const entry of desired.values()) entry.answered = false;
+        for (const entry of desired.values()) {
+          entry.answered = false;
+          // The next generation's first change comes whole.
+          delete entry.result;
+        }
         if (!closed && !suspended) {
           status.connecting();
           // A successful refresh is not a failure: it reconnects at once unless a bind
@@ -453,6 +523,7 @@ export function openDocumentStream(options: {
       desired.set(subscription.id, {
         subscription,
         answered: false,
+        asked: false,
         fenceSequence: generation === undefined ? 0 : sequence + 1,
         bytes
       });

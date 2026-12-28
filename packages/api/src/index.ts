@@ -11,6 +11,7 @@ export * from "./limits.js";
 export * from "./handlers.js";
 export * from "./agentTools.js";
 export * from "./canonicalArgs.js";
+export * from "./resultChanges.js";
 export * as GuestProtocol from "./guest.js";
 export * from "./install.js";
 export * from "./cli.js";

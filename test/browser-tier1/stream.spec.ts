@@ -737,6 +737,162 @@ test("a lost admitted frame repairs the desired set without replacing the live c
   }
 });
 
+type Loss = "silently" | "as received" | "refused";
+test("an open page is told what changed, and gets it whole again after losing an update", async ({
+  page,
+  instance
+}) => {
+  // Reads the shell's own stream as it arrives, and can lose changes on the way: without a
+  // trace, behind a frame saying the page already has them, or behind a passing refusal.
+  await page.addInitScript(() => {
+    const updates: string[] = [];
+    const state = { updates, how: "silently" as Loss, lose: 0 };
+    Object.assign(window, { stream: state });
+    const { fetch } = window;
+    window.fetch = async (...input) => {
+      const response = await fetch(...input);
+      if (!response.body || !response.url.includes("/api/runtime/stream")) return response;
+      let text = "";
+      const events = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(
+        new TransformStream<string, string>({
+          transform(chunk, controller) {
+            text += chunk;
+            let passed = "";
+            for (let end = text.indexOf("\n\n"); end !== -1; end = text.indexOf("\n\n")) {
+              const event = text.slice(0, end + 2);
+              text = text.slice(end + 2);
+              const { type, id, revision, vector } = JSON.parse(event.slice("data: ".length));
+              if (type === "snapshot" || type === "changes") updates.push(type);
+              if (type !== "changes" || state.lose === 0) passed += event;
+              else {
+                state.lose--;
+                const error = { ok: false, source: "patchy", code: "busy", error: "Busy." };
+                const instead = {
+                  silently: undefined,
+                  "as received": { type: "up-to-date", id, revision, vector },
+                  refused: { type: "error", id, permanent: false, error }
+                }[state.how];
+                if (instead) passed += `data: ${JSON.stringify(instead)}\n\n`;
+              }
+            }
+            if (passed) controller.enqueue(passed);
+          }
+        })
+      );
+      const { status, headers } = response;
+      return new Response(events.pipeThrough(new TextEncoderStream()), { status, headers });
+    };
+  });
+  const frame = await open(page, await instance.publish());
+  const insert = (...labels: readonly string[]) =>
+    frame.evaluate(async (labels) => {
+      const { rows } = (window as unknown as FixtureWindow).harness.client.tables;
+      for (const label of labels) await rows!.insert({ label });
+    }, labels);
+  const updates = () =>
+    page.evaluate(() =>
+      (window as unknown as { stream: { updates: string[] } }).stream.updates.splice(0)
+    );
+  const lose = (how: Loss, count: number) =>
+    page.evaluate(
+      ([how, lose]) => {
+        Object.assign((window as unknown as { stream: object }).stream, { how, lose });
+      },
+      [how, count] as const
+    );
+  const commands: RuntimeSubscriptionRequest[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/runtime/subscriptions")
+      commands.push(decodeSubscriptionRequest(request.postDataJSON()));
+  });
+  // What the page said it has each time it asked. It keeps its revision, or a host that takes
+  // over would number the whole result below what the page has seen, and the page would ignore it.
+  const asked = () =>
+    commands
+      .splice(0)
+      .flatMap((command) =>
+        command.type === "replace"
+          ? [command.subscriptions.map(({ revision, vector }) => ({ revision, vector }))]
+          : []
+      );
+  await insert("one", "two", "three");
+  await frame.evaluate(() => (window as unknown as FixtureWindow).harness.subscribeRows());
+  const rows = frame.locator("#subscription-rows");
+  await expect(rows).toHaveText('["three","two","one"]');
+  expect(await updates()).toEqual(["snapshot"]);
+  await insert("four");
+  await expect(rows).toHaveText('["four","three","two","one"]');
+  expect(await updates()).toEqual(["changes"]);
+  commands.length = 0;
+
+  await lose("silently", 1);
+  await insert("lost");
+  await expect.poll(updates).toEqual(["changes"]);
+  await expect(rows).toHaveText('["four","three","two","one"]');
+  await insert("five");
+  await expect(rows).toHaveText('["five","lost","four","three","two","one"]');
+  expect(await updates()).toEqual(["changes", "snapshot"]);
+  expect(asked()).toEqual([[{ revision: "2", vector: undefined }]]);
+
+  await lose("as received", 1);
+  await insert("six");
+  await expect(rows).toHaveText('["six","five","lost","four","three","two","one"]');
+  expect(await updates()).toEqual(["changes", "snapshot"]);
+  expect(asked()).toEqual([[{ revision: "5", vector: undefined }]]);
+  await insert("seven");
+  await expect(rows).toHaveText('["seven","six","five","lost","four","three","two","one"]');
+  expect(await updates()).toEqual(["changes"]);
+
+  // Two live queries miss the same write, and writes keep coming: one request asks for both.
+  await frame.evaluate(() => {
+    const output = Object.assign(document.createElement("p"), { id: "latest" });
+    document.body.append(output);
+    (window as unknown as FixtureWindow).harness.client.tables.rows!.list.subscribe(
+      { limit: 5 },
+      (snapshot) => {
+        output.textContent = JSON.stringify(snapshot.data?.rows.map((row) => row.label));
+      }
+    );
+  });
+  const latest = frame.locator("#latest");
+  await expect(latest).toHaveText('["seven","six","five","lost","four"]');
+  commands.length = 0;
+  await lose("silently", 2);
+  await insert("missed");
+  await expect.poll(async () => (await updates()).length).toBeGreaterThan(0);
+  await insert("eight", "nine", "ten");
+  await expect(latest).toHaveText('["ten","nine","eight","missed","seven"]');
+  await expect(rows).toHaveText(
+    '["ten","nine","eight","missed","seven","six","five","lost","four","three","two","one"]'
+  );
+  expect(asked().length).toBeLessThanOrEqual(2);
+
+  // The request itself is lost, a later one is admitted in its place, and a refusal then answers
+  // the query. The next change still gets the page to ask again.
+  let dropped = false;
+  await page.route("**/api/runtime/subscriptions", async (route) => {
+    const command = decodeSubscriptionRequest(route.request().postDataJSON());
+    if (command.type !== "replace" || dropped) return route.continue();
+    dropped = true;
+    await frame.evaluate(() => {
+      const { rows } = (window as unknown as FixtureWindow).harness.client.tables;
+      rows!.list.subscribe({ limit: 1 }, () => {});
+    });
+    await route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' });
+  });
+  await lose("silently", 2);
+  await insert("eleven");
+  await expect.poll(updates).toContain("changes");
+  await insert("twelve");
+  await expect.poll(() => dropped).toBe(true);
+  await lose("refused", 2);
+  await insert("thirteen");
+  await expect(frame.getByRole("alert")).toHaveText("busy");
+  await insert("fourteen");
+  await expect(rows).toContainText('["fourteen","thirteen","twelve","eleven","ten"');
+  await page.unroute("**/api/runtime/subscriptions");
+});
+
 // One live query per limit, each rendering its row count into #rows-<limit>.
 const subscribeLimit = (frame: Frame, limit: number) =>
   frame.evaluate((limit) => {

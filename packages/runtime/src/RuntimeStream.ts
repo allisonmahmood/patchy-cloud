@@ -509,6 +509,7 @@ export const make: Effect.Effect<RuntimeStream["Service"], never, Dependencies |
         binding: () => binding,
         scope,
         ready: () => executionReady,
+        changes: request.headers["x-patchy-changes"] === "1",
         desired,
         send: (frame: RuntimeStreamFrame) => entry.send(frame),
         check,

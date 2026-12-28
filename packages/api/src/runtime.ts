@@ -222,6 +222,25 @@ export const RuntimeSubscriptionRequest = Schema.Union([
 export type RuntimeSubscriptionRequest = typeof RuntimeSubscriptionRequest.Type;
 export const RuntimeSubscriptionAccepted = Schema.Struct({ ok: Schema.Literal(true) });
 
+/** Part of a list: items the last result's list had, as `[from, count]`, or ones it didn't. */
+export const ListPiece = Schema.Union([
+  Schema.Tuple([
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    Schema.Int.check(Schema.isGreaterThan(0))
+  ]),
+  Schema.Struct({ items: Schema.Array(Schema.Json) })
+]);
+export type ListPiece = typeof ListPiece.Type;
+/**
+ * A result as what changed since the last one: itself with some of its lists left empty, and
+ * the pieces that make up each of those, by field, or under "" when the result is a list.
+ */
+export const ResultChanges = Schema.Struct({
+  result: Schema.Json,
+  lists: Schema.Record(Schema.String, Schema.Array(ListPiece))
+});
+export type ResultChanges = typeof ResultChanges.Type;
+
 export const RuntimeStreamFrame = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("hello"),
@@ -242,6 +261,16 @@ export const RuntimeStreamFrame = Schema.Union([
     id: RuntimeSubscriptionId,
     revision: QueryRevision,
     result: Schema.Json,
+    vector: RevisionVector
+  }),
+  // A snapshot told as what changed since the subscription's revision `from`. Only a shell that
+  // asked for changes gets them, and a patch always gets the whole result.
+  Schema.Struct({
+    type: Schema.Literal("changes"),
+    id: RuntimeSubscriptionId,
+    from: QueryRevision,
+    revision: QueryRevision,
+    ...ResultChanges.fields,
     vector: RevisionVector
   }),
   Schema.Struct({

@@ -191,6 +191,15 @@ The shell sends ordered subscribe/unsubscribe changes or replaces the complete
 desired set on reconnect. Generation and sequence fences discard obsolete work;
 a persistent sequence gap requests a resync. Equal vectors receive up-to-date
 without a read, and unchanged results advance their vectors without sending data.
+Every update is still a re-run as the viewer, and only its telling is shorter: a shell
+that asks for changes gets the list items its last result lacks and positions for the
+rest, taken against the last result sent on this stream, and rebuilds the whole snapshot
+for the frame. The host keeps digests of that result's items, never the result. An
+answer goes whole when the stream has none before it, when the shell sends no vector or
+names another revision, when the result passes 1 MiB, and when the items already held
+make up less than half of it. A shell that can't place a change asks for the whole
+result again, once for everything it missed. Older shells don't ask for changes, so
+they get whole snapshots.
 A replace that names a running subscription unchanged keeps its read. The result
 answers the replace only if its revisions still match a fence taken after the
 replace; otherwise the subscription runs again, so a replace recovering a write
