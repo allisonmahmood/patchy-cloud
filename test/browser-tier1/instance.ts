@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Transform, pipeline } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { constants, createGunzip, createGzip } from "node:zlib";
 import { build } from "esbuild";
 import { Client, escapeIdentifier } from "pg";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -590,7 +591,18 @@ export async function startInstance(options: {
               });
               // Like an ingress, a host that dies mid-stream resets the browser's stream;
               // `pipe` would leave it open and silent forever.
-              pipeline(incoming, streamTransform, response, () => {});
+              if (incoming.headers["content-encoding"] !== "gzip")
+                pipeline(incoming, streamTransform, response, () => {});
+              // Read as text here and compressed again, so the browser still unpacks each event.
+              else
+                pipeline(
+                  incoming,
+                  createGunzip(),
+                  streamTransform,
+                  createGzip({ flush: constants.Z_SYNC_FLUSH }),
+                  response,
+                  () => {}
+                );
               return;
             }
             pipeline(incoming, response, () => {});
