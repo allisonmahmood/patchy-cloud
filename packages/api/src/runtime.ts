@@ -13,6 +13,8 @@ import {
 } from "./schemas.js";
 import { modelsOperations } from "./models.js";
 import { limitRefusalFields } from "./limits.js";
+import { integrationBoundaryCodes, runtimeCodes } from "./runtimeCodes.js";
+import { isFileName } from "./text.js";
 import { HandlerKind, HandlerName } from "./handlers.js";
 import {
   integrationLimitGroups,
@@ -95,11 +97,7 @@ export const runtimeBodyBounds = (
 export const FileName = PostgresText.check(
   Schema.makeFilter(
     (value) =>
-      (textEncoder.encode(value).byteLength <= 512 &&
-        value
-          .split("/")
-          .every((segment) => segment !== "" && segment !== "." && segment !== "..")) ||
-      "File names must be 1–512 bytes with no empty, . or .. segments."
+      isFileName(value) || "File names must be 1–512 bytes with no empty, . or .. segments."
   )
 );
 const fileHandle = Schema.String.check(
@@ -595,56 +593,10 @@ export const RuntimeCall = Schema.Union(
 ).annotate({ identifier: "RuntimeCall" });
 export type RuntimeCall = typeof RuntimeCall.Type;
 
-/** Failures shared by every integration operation, independent of its source. */
-export const IntegrationBoundaryCode = Schema.Literals([
-  "connection_not_declared",
-  "access_denied",
-  "invalid_request",
-  "timeout",
-  "too_large",
-  "source_unavailable"
-]);
+export const IntegrationBoundaryCode = Schema.Literals(integrationBoundaryCodes);
 export type IntegrationBoundaryCode = typeof IntegrationBoundaryCode.Type;
 
-/** Every code in the stable runtime wire, including shell-local and future-operation failures. */
-export const RuntimeCode = Schema.Literals([
-  ...IntegrationBoundaryCode.literals,
-  "table_not_declared",
-  "row_not_found",
-  "not_found",
-  "invalid_row",
-  "unique_violation",
-  "invalid_cursor",
-  "not_additive",
-  "relation_unknown",
-  "invalid_query",
-  "shape_mismatch",
-  "session_expired",
-  "session_refresh_required",
-  "principal_changed",
-  "not_available_on_public",
-  "shell_outdated",
-  "unknown_outcome",
-  "rate_limited",
-  "too_many_requests",
-  "busy",
-  "handler_failed",
-  "handler_timeout",
-  "write_conflict",
-  "patch_paused",
-  "server_required",
-  "tier2_not_public",
-  "limit_exceeded",
-  "offset_exhausted",
-  "source_rate_limited",
-  "idempotency_conflict",
-  "auth_failed",
-  "mailbox_reset",
-  // A text call's model reached its maxOutputTokens before it finished, and a model declined to
-  // answer a call; every other way a model call refuses reuses a code above.
-  "output_truncated",
-  "model_refused"
-]).annotate({ identifier: "RuntimeCode" });
+export const RuntimeCode = Schema.Literals(runtimeCodes).annotate({ identifier: "RuntimeCode" });
 export type RuntimeCode = typeof RuntimeCode.Type;
 
 /** Logged failures carry their row's correlation id; read and shell-local failures do not. */

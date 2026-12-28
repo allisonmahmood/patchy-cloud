@@ -324,16 +324,13 @@ it.live(
         .pipe(Effect.result);
       expect(missing).toMatchObject({ _tag: "Failure", failure: { reason: "bundle_required" } });
       const http = yield* HttpClient.HttpClient;
-      for (const bad of [
-        { wire: 2, ...first },
-        { wire: 1, ...first, extra: true }
-      ]) {
-        const response = yield* http.execute(
-          HttpClientRequest.post(`${process.url}/bind`).pipe(HttpClientRequest.bodyJsonUnsafe(bad))
-        );
-        expect(response.status).toBe(400);
-        expect(yield* response.json).toEqual({ ok: false, code: "invalid_request" });
-      }
+      const response = yield* http.execute(
+        HttpClientRequest.post(`${process.url}/bind`).pipe(
+          HttpClientRequest.bodyJsonUnsafe({ wire: 2, ...first })
+        )
+      );
+      expect(response.status).toBe(400);
+      expect(yield* response.json).toEqual({ ok: false, code: "invalid_request" });
     }).pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer)),
   30_000
 );

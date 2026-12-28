@@ -188,7 +188,10 @@ function config(callbackUrls: readonly string[], oldSpaceMiB: number): string {
     callbackBinding += `, (name = "${name}", service = "${name}")`;
   }
   if (callbackUrls.length !== 0)
-    callbackBinding += `, (name = "callbackUrls", json = ${JSON.stringify(JSON.stringify(targets))})`;
+    callbackBinding +=
+      `, (name = "callbackUrls", json = ${JSON.stringify(JSON.stringify(targets))})` +
+      // The loader holds no schemas, so it is told which operations write.
+      `, (name = "writeOperations", json = ${JSON.stringify(JSON.stringify(GuestProtocol.writeOperations))})`;
   return `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   v8Flags = ["--max-old-space-size=${oldSpaceMiB}"],

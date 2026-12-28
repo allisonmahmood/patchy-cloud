@@ -1,7 +1,7 @@
 // @effect-diagnostics globalDate:off globalJsonInEffect:off -- workerd request time and JSON HTTP framing are native Worker APIs.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import * as GuestProtocol from "@patchy/api/guest";
-import * as Schema from "effect/Schema";
+import type * as GuestProtocol from "@patchy/api/guest";
+import * as GuestWire from "@patchy/api/guest-wire";
 import { parse } from "es-module-lexer/minimal/js";
 
 interface Fetcher {
@@ -25,6 +25,8 @@ interface Environment {
     ): Worker;
   };
   readonly callbackUrls?: Readonly<Record<string, string>>;
+  /** Every integration operation that writes, from the supervisor's catalog. */
+  readonly writeOperations?: readonly string[];
   readonly [binding: string]: unknown;
 }
 interface AttemptReference extends GuestProtocol.Attempt {
@@ -49,14 +51,15 @@ interface LiveAttempt {
   /** The task's own model and write refusals, returned with the attempt's reply. */
   readonly refusals: Map<string, GuestProtocol.ExecutionRefusal>;
 }
-const strict = { onExcessProperty: "error" } as const;
-const decodeBind = Schema.decodeUnknownSync(GuestProtocol.BindRequest, strict);
-const decodeInvoke = Schema.decodeUnknownSync(GuestProtocol.Invoke, strict);
-const decodeInspect = Schema.decodeUnknownSync(GuestProtocol.InspectRequest, strict);
-const decodeInspectionReply = Schema.decodeUnknownSync(GuestProtocol.InspectionReply, strict);
-const decodeGuestReply = Schema.decodeUnknownSync(GuestProtocol.GuestReply, strict);
-const decodeCallback = Schema.decodeUnknownSync(GuestProtocol.Callback, strict);
-const decodeCallbackReply = Schema.decodeUnknownSync(GuestProtocol.CallbackReply, strict);
+/**
+ * The supervisor's own requests, which it decoded strictly before sending. Everything a guest
+ * writes is checked field by field instead: `GuestWire.isReply` and `GuestWire.isCallback`.
+ */
+const isRequest = (body: unknown): body is { readonly wire: typeof GuestWire.wireVersion } =>
+  typeof body === "object" &&
+  body !== null &&
+  "wire" in body &&
+  body.wire === GuestWire.wireVersion;
 const bound = new Map<string, BoundWorker>();
 const attempts = new Map<number, LiveAttempt>();
 const activeAttempts = new Set<string>();
@@ -77,8 +80,6 @@ const endedCallback = (reference: AttemptReference) =>
  * once the call has gone to the proxy says nothing, which reads as unknown.
  */
 const isModelCall = (op: unknown) => op === "models.decide" || op === "models.generate";
-const writes = new Set<string>(GuestProtocol.writeOperations);
-const isWriteCall = (op: unknown): op is string => typeof op === "string" && writes.has(op);
 const applied = (
   write: boolean,
   reply: GuestProtocol.CallbackReply,
@@ -101,24 +102,33 @@ const recorded = (
   reply: GuestProtocol.CallbackReply
 ): GuestProtocol.CallbackReply => {
   if (operation === undefined || reply.ok || reply.source !== "patchy") return reply;
-  const given = { failure: reply, status: GuestProtocol.refusalStatus(reply.code), operation };
-  const key = GuestProtocol.refusalKey(given);
-  if (!live.refusals.has(key) && live.refusals.size < GuestProtocol.executionRefusalLimit)
+  const given = { failure: reply, status: GuestWire.refusalStatus(reply.code), operation };
+  const key = GuestWire.refusalKey(given);
+  if (!live.refusals.has(key) && live.refusals.size < GuestWire.executionRefusalLimit)
     live.refusals.set(key, given);
   return reply;
 };
 const identity = (binding: GuestProtocol.BundleBinding) =>
   JSON.stringify([binding.companyId, binding.patchId, binding.versionId]);
 
-async function describe(worker: Worker): Promise<GuestProtocol.InspectionReply> {
+/** The guest's own answer, unchecked past `ok`: inspection decodes it strictly. */
+async function describe(worker: Worker): Promise<{ readonly ok: boolean }> {
   const response = await worker.getEntrypoint(undefined, { props: {} }).fetch("http://guest/", {
     method: "POST",
     body: JSON.stringify({
-      wire: GuestProtocol.wireVersion,
+      wire: GuestWire.wireVersion,
       type: "describe"
     } satisfies GuestProtocol.GuestRequest)
   });
-  return decodeInspectionReply(await response.json());
+  const reply: unknown = await response.json();
+  if (
+    typeof reply !== "object" ||
+    reply === null ||
+    !("ok" in reply) ||
+    typeof reply.ok !== "boolean"
+  )
+    throw new Error("The guest did not describe itself.");
+  return { ...reply, ok: reply.ok };
 }
 
 /**
@@ -131,8 +141,8 @@ const isClosed = (bundle: string) => parse(bundle)[0].every((entry) => entry.d =
 
 function load(env: Environment, name: string | null, bundle: string): Worker {
   return env.loader.get(name, () => ({
-    compatibilityDate: GuestProtocol.compatibilityDate,
-    compatibilityFlags: GuestProtocol.compatibilityFlags,
+    compatibilityDate: GuestWire.compatibilityDate,
+    compatibilityFlags: GuestWire.compatibilityFlags,
     mainModule: "server.js",
     modules: { "server.js": bundle },
     env: {},
@@ -225,7 +235,7 @@ async function invoke(
       .fetch("http://guest/", {
         method: "POST",
         body: JSON.stringify({
-          wire: GuestProtocol.wireVersion,
+          wire: GuestWire.wireVersion,
           type: "invoke",
           handler: request.handler,
           args: request.args,
@@ -234,7 +244,8 @@ async function invoke(
           ...(request.agent === undefined ? {} : { agent: request.agent })
         } satisfies GuestProtocol.GuestRequest)
       });
-    const reply = decodeGuestReply(await response.json());
+    const reply: unknown = await response.json();
+    if (!GuestWire.isReply(reply)) throw new Error("The guest's reply is malformed.");
     // Even a late return remains guest data. Only the host knows whether effects committed. The
     // refusals beside it are the loader's own, which the guest never writes.
     return json({
@@ -262,35 +273,15 @@ export default {
     } catch {
       return json({ ok: false, code: "invalid_request" }, 400);
     }
-    if (path === "/bind") {
-      let input: GuestProtocol.BindRequest;
-      try {
-        input = decodeBind(body);
-      } catch {
-        return json({ ok: false, code: "invalid_request" }, 400);
-      }
-      return bind(input, env);
-    }
-    if (path === "/invoke") {
-      let input: GuestProtocol.Invoke;
-      try {
-        input = decodeInvoke(body);
-      } catch {
-        return json({ ok: false, code: "invalid_request" }, 400);
-      }
-      return invoke(input, env, ctx);
-    }
+    if (!isRequest(body)) return json({ ok: false, code: "invalid_request" }, 400);
+    if (path === "/bind") return bind(body as GuestProtocol.BindRequest, env);
+    if (path === "/invoke") return invoke(body as GuestProtocol.Invoke, env, ctx);
     if (path === "/inspect" && env.callbackUrls === undefined) {
-      let input: GuestProtocol.InspectRequest;
+      const { bundle } = body as GuestProtocol.InspectRequest;
       try {
-        input = decodeInspect(body);
-      } catch {
-        return json(refusal("invalid_request", "Malformed inspection request."), 400);
-      }
-      try {
-        if (!isClosed(input.bundle)) throw new Error("Server bundles must be closed modules.");
+        if (!isClosed(bundle)) throw new Error("Server bundles must be closed modules.");
         // Unnamed Workers are request-owned; named entries remain cached by workerd.
-        return json(await describe(load(env, null, input.bundle)));
+        return json(await describe(load(env, null, bundle)));
       } catch {
         return json(refusal("handler_failed", "The bundle could not be loaded."));
       }
@@ -321,7 +312,7 @@ async function readFileBody(response: Response): Promise<Uint8Array | undefined>
       const chunk = await reader.read();
       if (chunk.done) break;
       length += chunk.value.byteLength;
-      if (length > GuestProtocol.callbackFileLimit.value) {
+      if (length > GuestWire.callbackFileLimit.value) {
         await reader.cancel();
         return undefined;
       }
@@ -345,7 +336,8 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
     const named =
       typeof input === "object" && input !== null && "op" in input ? input.op : undefined;
     const modelOp = isModelCall(named) ? String(named) : undefined;
-    const writeOp = isWriteCall(named) ? named : undefined;
+    const writeOp =
+      typeof named === "string" && this.env.writeOperations?.includes(named) ? named : undefined;
     const trackedOp = modelOp ?? writeOp;
     const model = modelOp !== undefined;
     const write = writeOp !== undefined;
@@ -353,12 +345,9 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
       applied(write, unsent(model, reply), false);
     const first = liveAttempt(this.ctx.props);
     if (first === undefined) return before(endedCallback(this.ctx.props));
-    let operation: GuestProtocol.Callback;
-    try {
-      operation = decodeCallback(input);
-    } catch {
+    if (!GuestWire.isCallback(input))
       return recorded(first, trackedOp, before(refusal("invalid_request", "Malformed callback.")));
-    }
+    const operation = input;
     // A model call is JSON alone: framed with a file, its arguments would ride in a header the
     // size check below never measures.
     if (model && operation.body !== undefined)
@@ -372,9 +361,9 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
       );
     if (
       operation.body !== undefined &&
-      operation.body.bytes.byteLength > GuestProtocol.callbackFileLimit.value
+      operation.body.bytes.byteLength > GuestWire.callbackFileLimit.value
     )
-      return recorded(first, trackedOp, before(GuestProtocol.callbackFileTooLarge));
+      return recorded(first, trackedOp, before(GuestWire.callbackFileTooLarge));
     const live = liveAttempt(this.ctx.props);
     if (live === undefined)
       return recorded(first, trackedOp, before(endedCallback(this.ctx.props)));
@@ -386,9 +375,9 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
     if (
       model &&
       payload.kind === "json" &&
-      new TextEncoder().encode(payload.text).byteLength > GuestProtocol.modelIngressLimit.value
+      new TextEncoder().encode(payload.text).byteLength > GuestWire.modelIngressLimit.value
     )
-      return recorded(live, modelOp, GuestProtocol.modelIngressTooLarge);
+      return recorded(live, modelOp, GuestWire.modelIngressTooLarge);
     try {
       const headers = new Headers({
         authorization: `Bearer ${live.callback.capability}`,
@@ -421,11 +410,7 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
       if (response.ok && response.headers.get("x-patchy-file-body") === "1") {
         const bytes = await readFileBody(response);
         if (bytes === undefined)
-          return recorded(
-            live,
-            writeOp,
-            applied(write, GuestProtocol.callbackFileTooLarge, "unknown")
-          );
+          return recorded(live, writeOp, applied(write, GuestWire.callbackFileTooLarge, "unknown"));
         reply = {
           ok: true,
           body: {
@@ -433,7 +418,11 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
             contentType: response.headers.get("content-type") ?? "application/octet-stream"
           }
         };
-      } else reply = decodeCallbackReply(await response.json());
+      } else {
+        const answer: unknown = await response.json();
+        if (!GuestWire.isReply(answer)) throw new Error("The callback's reply is malformed.");
+        reply = answer;
+      }
       // The host may finish or supersede the attempt while its body is arriving.
       if (liveAttempt(this.ctx.props) !== live)
         return recorded(live, writeOp, applied(write, endedCallback(this.ctx.props), "unknown"));
