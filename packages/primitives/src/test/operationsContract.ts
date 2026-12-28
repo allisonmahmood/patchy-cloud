@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as SqlError from "effect/sql/SqlError";
@@ -1246,4 +1247,146 @@ export const uuidContract = Effect.fn("test.uuidContract")(function* (companyId:
     assert.strictEqual(bytes.readUIntBE(0, 6), stamped, String(millis));
     assert.strictEqual(bytes[6]! >>> 4, 7);
   }
+});
+
+/** A batch goes in as JSON the database unpacks, so what a row leaves out must stay left out. */
+export const batchContract = Effect.fn("test.batchContract")(function* (companyId: string) {
+  const { call } = yield* setup(companyId, "batch0000001");
+  const at = "2026-09-10T12:00:00.000001Z";
+  const values = [
+    { data: 'a "quoted" \\ line\n\u2028 🙂' },
+    { data: { nested: [1, 1e21, 1e-7, -0.1, true, null, "null"], "": {} } },
+    { data: [], rank: -2147483648, body: "" },
+    { data: false, rank: null, enabled: false, at },
+    { data: 0, body: "null", at },
+    { rank: 2147483647, body: "1", enabled: true },
+    {}
+  ];
+  const input = Array.from({ length: 210 }, (_, index) => ({
+    title: `Row ${index}`,
+    slug: `batch-${index}`,
+    ...values[index % values.length]
+  }));
+  const inserts: string[] = [];
+  const transform: Statement.Transformer = (statement) =>
+    Effect.sync(() => {
+      const text = statement.compile()[0];
+      if (text.startsWith("INSERT")) inserts.push(text);
+      return statement;
+    });
+  const rows = yield* call("tables.insertMany", { table: "notes", rows: input }).pipe(
+    Effect.flatMap(decodeRows),
+    Effect.provideService(Statement.CurrentTransformer, transform)
+  );
+  // One statement for each set of columns the rows name.
+  assert.strictEqual(inserts.length, 6);
+  assert.strictEqual(rows.length, input.length);
+  rows.forEach(({ id, createdAt, updatedAt, at: stamped, ...stored }, index) => {
+    const { at: given, ...named } = { at: undefined, ...input[index]! };
+    assert.isString(id);
+    assert.strictEqual(updatedAt, createdAt);
+    assert.strictEqual(stamped, given ?? createdAt);
+    assert.deepStrictEqual(stored, {
+      rank: null,
+      body: null,
+      noteId: null,
+      enabled: true,
+      data: null,
+      ...named
+    });
+  });
+  // Newest first by default, so the batch reads back in the order it was given, reversed.
+  const newest = yield* call("tables.list", { table: "notes", limit: 1000 }).pipe(
+    Effect.flatMap(decodePage)
+  );
+  assert.deepStrictEqual(newest.rows, rows.toReversed());
+  // A row written straight after still sorts after all of them.
+  const later = yield* call("tables.insert", {
+    table: "notes",
+    row: { title: "later", slug: "later" }
+  }).pipe(Effect.flatMap(decodeRow));
+  const top = yield* call("tables.list", { table: "notes", limit: 1 }).pipe(
+    Effect.flatMap(decodePage)
+  );
+  assert.strictEqual(top.rows[0]!.id, later.id);
+  for (const row of rows.slice(0, values.length))
+    assert.deepStrictEqual(yield* call("tables.get", { table: "notes", id: row.id }), row);
+});
+
+/**
+ * A table keeps the columns and unique indexes an older version of its patch defined, and their
+ * defaults still apply to rows a newer version adds without knowing of them.
+ */
+export const batchDefaultsContract = Effect.fn("test.batchDefaultsContract")(function* (
+  companyId: string
+) {
+  const wide = "wide ".repeat(13_000);
+  const version = (known: boolean): typeof Manifest.Type => ({
+    ...manifest,
+    tables: {
+      visits: {
+        description: "One visit at a time.",
+        columns: {
+          label: { kind: "text" },
+          ...(known
+            ? ({
+                at: { kind: "timestamp", default: "now" },
+                note: { kind: "text", default: wide }
+              } as const)
+            : {})
+        },
+        indexes: known ? { byTime: { columns: ["at"], unique: true } } : {}
+      }
+    }
+  });
+  const rows = Array.from({ length: 40 }, (_, index) => ({ label: `Visit ${index}` }));
+  const older = yield* setup(companyId, "defaults00001", version(true));
+  const newer = yield* setup(companyId, "defaults00001", version(false));
+  for (const { call } of [older, newer]) {
+    const inserted = yield* call("tables.insertMany", { table: "visits", rows }).pipe(
+      Effect.flatMap(decodeRows)
+    );
+    assert.deepStrictEqual(
+      inserted.map((row) => row.label),
+      rows.map((row) => row.label)
+    );
+  }
+  const seen = yield* older
+    .call("tables.list", { table: "visits", limit: 100 })
+    .pipe(Effect.flatMap(decodePage));
+  assert.strictEqual(new Set(seen.rows.map((row) => row.at)).size, 80);
+  assert.isTrue(seen.rows.every((row) => row.note === wide));
+});
+
+/** Without a unique time, a default the writer can't see still counts toward a statement's size. */
+export const batchSizeContract = Effect.fn("test.batchSizeContract")(function* (companyId: string) {
+  const version = (known: boolean): typeof Manifest.Type => ({
+    ...manifest,
+    tables: {
+      visits: {
+        description: "Wide by default.",
+        columns: {
+          label: { kind: "text" },
+          ...(known ? ({ note: { kind: "text", default: "wide ".repeat(13_000) } } as const) : {})
+        },
+        indexes: {}
+      }
+    }
+  });
+  yield* setup(companyId, "defaults00002", version(true));
+  const { call } = yield* setup(companyId, "defaults00002", version(false));
+  let inserts = 0;
+  yield* call("tables.insertMany", {
+    table: "visits",
+    rows: Array.from({ length: 40 }, (_, index) => ({ label: `Visit ${index}` }))
+  }).pipe(
+    Effect.provideService(Statement.CurrentTransformer, (statement) =>
+      Effect.sync(() => {
+        if (statement.compile()[0].startsWith("INSERT")) inserts++;
+        return statement;
+      })
+    )
+  );
+  // 64 KiB each, a MiB a statement.
+  assert.strictEqual(inserts, 3);
 });
