@@ -6,6 +6,8 @@ import baseline from "./test/fixtures/integration-registration-base.json" with {
 
 // Captured from #1621 at 6e53b70d before moving registration ownership. ConnectionSummary and
 // Connections were captured again from #1621 at eb45f4e7, after main gave a model role its `kind`.
+// ConnectionDetail, DeclarationMetadata and Generated were captured again when an IMAP snapshot
+// began to say who the mailbox sends as, an optional field an older release reads without.
 for (const name of Object.keys(baseline) as Array<keyof typeof baseline>) {
   it(`${name} retains its released registration schema byte for byte`, () => {
     const rendered = JSON.stringify(Schema.toJsonSchemaDocument(Api[name]));

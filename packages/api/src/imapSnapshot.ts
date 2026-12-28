@@ -1,6 +1,7 @@
 /**
  * What Patchy keeps about one IMAP mailbox when it connects: where it logs in, the capabilities
- * the server advertised once logged in, and its folders. Never a message.
+ * the server advertised once logged in, its folders, and who it sends as while an admin lets
+ * patches send. Never a message.
  *
  * The folders are hints for generation and an agent's context, not limits on calls: a patch may
  * name a folder made after the snapshot, and one that's gone fails when it's opened.
@@ -63,6 +64,11 @@ export const ImapSnapshot = Schema.Struct({
         items.length <= folders || `An IMAP snapshot keeps at most ${folders} folders.`
     )
   ),
-  truncated: Schema.Boolean
+  truncated: Schema.Boolean,
+  /**
+   * Who the mailbox's mail comes from, while an admin lets patches send from it; absent while they
+   * only read. Generation and `patchy dev` go by it; a published call goes by the connection now.
+   */
+  sending: Schema.optionalKey(Schema.Struct({ address: Text(254), name: Schema.NullOr(Text(100)) }))
 });
 export type ImapSnapshot = typeof ImapSnapshot.Type;

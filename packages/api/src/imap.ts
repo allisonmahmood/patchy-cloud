@@ -1,10 +1,13 @@
 import * as Struct from "effect/Struct";
 import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 /**
- * Email (IMAP): one mailbox, read through operations Patchy writes. Patch code names a folder and
- * plain criteria, never an IMAP command, a search string or a section: Patchy builds every command
- * from these arguments, opens every folder with EXAMINE and fetches with BODY.PEEK, so nothing a
- * patch does changes the mailbox or marks mail as read.
+ * Email (IMAP): one mailbox, read through operations Patchy writes, and sent from where an admin
+ * lets patches send. Patch code names a folder and plain criteria, never an IMAP command, a search
+ * string or a section: Patchy builds every command from these arguments, opens every folder with
+ * EXAMINE and fetches with BODY.PEEK, so no read changes the mailbox or marks mail as read.
+ *
+ * `send` and `reply` go out over SMTP as the one address the connection sends from. Both are plain
+ * text, and an `idempotencyKey` names each email, so asking again never sends it twice.
  *
  * A message is named by a ref, `{ connection, folder, uidValidity, uid }`: its UID within the
  * folder under one UIDVALIDITY. A ref from an earlier UIDVALIDITY fails `mailbox_reset`. Message-ID
@@ -220,6 +223,57 @@ export const imapStageAttachment = {
   })
 } as const;
 
+// ---------- sending ----------
+
+/** An address mail goes to: plain ASCII, which every mail server takes. */
+export const ImapEmail = Schema.String.check(
+  Schema.isMaxLength(254),
+  Schema.isPattern(
+    /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9-]{2,63}$/
+  )
+);
+/**
+ * Names one email a person is sending. Patchy sends each key's email at most once, and answers the
+ * same email asked for again with what became of it.
+ */
+export const ImapSendKey = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{8,128}$/));
+const Recipients = Schema.Array(ImapEmail).check(Schema.isMaxLength(bound("imap.send.recipients")));
+/** A plain-text body, counted in characters however they encode. */
+const Body = Schema.String.check(
+  Schema.isBetweenLength(1, bound("imap.send.text")),
+  Schema.makeFilter((text) => !text.includes("\0") || "A body has no NUL.")
+);
+const Subject = Schema.String.check(
+  Schema.isBetweenLength(1, 500),
+  Schema.makeFilter((subject) => !/[\0-\x1F\x7F]/.test(subject) || "A subject has no controls.")
+);
+const sendInput = Schema.Struct({
+  to: Recipients.check(Schema.isMinLength(1)),
+  cc: Schema.optionalKey(Recipients),
+  subject: Subject,
+  text: Body,
+  idempotencyKey: ImapSendKey
+});
+const replyInput = Schema.Struct({
+  ref: ImapMessageRef,
+  text: Body,
+  cc: Schema.optionalKey(Recipients),
+  idempotencyKey: ImapSendKey
+});
+/**
+ * An email the mail server took. `refused` names recipients it turned away while taking the rest,
+ * which never got it. `savedToSent` is whether Patchy filed a copy in the mailbox's Sent folder.
+ * `replayed` marks an answer to a key that was sent before: nothing went out again.
+ */
+export const ImapSent = Schema.Struct({
+  ok: Schema.Literal(true),
+  messageId: Schema.String,
+  refused: Schema.Array(Schema.String),
+  savedToSent: Schema.Boolean,
+  replayed: Schema.Boolean
+});
+export type ImapSent = typeof ImapSent.Type;
+
 /** An operation's arguments on a declared connection: its alias beside the input. */
 const withAlias = <F extends Schema.Struct.Fields>(input: Schema.Struct<F>) =>
   Schema.Struct({ connection: DefinitionName, ...input.fields });
@@ -302,10 +356,28 @@ export const imapWire = integrationWire({
       guest: withAlias(imapStageAttachment.input),
       output: imapStageAttachment.output,
       argsLimitId: "runtime.imap.bytes"
+    },
+    send: {
+      op: "imap.send",
+      access: "write",
+      input: sendInput,
+      guest: withAlias(sendInput),
+      output: ImapSent,
+      argsLimitId: "runtime.imap.bytes"
+    },
+    reply: {
+      op: "imap.reply",
+      access: "write",
+      input: replyInput,
+      guest: withAlias(replyInput),
+      output: ImapSent,
+      argsLimitId: "runtime.imap.bytes"
     }
   }
 });
-export const imapReads = Struct.omit(imapWire.operations, ["stageAttachment"]);
+export const imapReads = Struct.omit(imapWire.operations, ["stageAttachment", "send", "reply"]);
+export const imapSends = Struct.pick(imapWire.operations, ["send", "reply"]);
+export type ImapSend = keyof typeof imapSends;
 export type ImapRead = keyof typeof imapReads;
 export const ImapListFolders = imapReads.listFolders.guest;
 export const ImapFolderStatus = imapReads.folderStatus.guest;

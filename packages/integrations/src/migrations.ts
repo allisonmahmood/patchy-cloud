@@ -267,5 +267,44 @@ export const migrations: Migrations = {
       PRIMARY KEY (company_id, role_id, day)
     )`,
     `SET LOCAL lock_timeout TO DEFAULT`
+  ),
+  // Sending from an IMAP mailbox. A row of `imap_senders` turns it on for one connection: its own
+  // SMTP login, sealed apart from the mailbox's, and who its mail comes from. `imap_sends` records
+  // each email by its hashed key, so a key sends once. Both go with their connection. New tables
+  // the release before this one never reads: rolled back, mailboxes only read, and sending is as
+  // it was once this release is back.
+  //
+  // The foreign keys take a lock on `connections` that blocks its writes, so, as
+  // `0045_model_roles` does, the step gives up after three seconds behind a long transaction.
+  "0055_imap_sending": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `CREATE TABLE imap_senders (
+      connection_id TEXT PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE,
+      host TEXT NOT NULL,
+      port INTEGER NOT NULL CHECK (port IN (465, 587)),
+      username TEXT NOT NULL,
+      address TEXT NOT NULL,
+      name TEXT,
+      save_copy BOOLEAN NOT NULL,
+      credentials TEXT NOT NULL,
+      key_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      paused JSONB
+    )`,
+    `CREATE TABLE imap_sends (
+      connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      sent_id TEXT,
+      state TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'refused')),
+      refused JSONB NOT NULL DEFAULT '[]',
+      saved_to_sent BOOLEAN NOT NULL DEFAULT false,
+      attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts > 0),
+      created_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (connection_id, key)
+    )`,
+    `CREATE INDEX imap_sends_day ON imap_sends(connection_id, created_at)`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

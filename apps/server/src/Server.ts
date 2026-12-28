@@ -82,6 +82,7 @@ import {
   Github,
   GithubFlows,
   ImapSessions,
+  ImapSmtp,
   ImapSource,
   type ImapNetwork,
   Models,
@@ -481,7 +482,12 @@ const services = Layer.mergeAll(
           Layer.provideMerge(PidgeonSource.layer),
           Layer.provideMerge(AttioSource.layer),
           Layer.provideMerge(NotionSource.layer),
-          Layer.provideMerge(ImapSessions.layer.pipe(Layer.provideMerge(ImapSource.layer))),
+          Layer.provideMerge(
+            ImapSessions.layer.pipe(
+              Layer.provideMerge(ImapSource.layer),
+              Layer.provideMerge(ImapSmtp.layer)
+            )
+          ),
           Layer.provideMerge(Github.layer.pipe(Layer.provide(CredentialKeys.layer)))
         )
       ),

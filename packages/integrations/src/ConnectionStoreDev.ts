@@ -137,6 +137,16 @@ export const layer = (metadata: ReadonlyArray<DevConnection> = []) => {
       sends: () => Effect.succeed(0),
       // Dev reads a real mailbox through the instance's dev door, whose own store pauses it.
       pauseLogin: () => Effect.void,
+      // Dev simulates every email, so nothing logs in to send and none reaches the ledger.
+      mail: {
+        credentials: unavailable,
+        pause: unavailable,
+        look: unavailable,
+        claim: unavailable,
+        settle: unavailable,
+        saved: unavailable,
+        today: unavailable
+      },
       // Models are an admin's, on the instance.
       providers: unavailable,
       modelCall: unavailable,

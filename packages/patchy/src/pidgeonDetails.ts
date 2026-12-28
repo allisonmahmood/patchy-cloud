@@ -1,8 +1,8 @@
 import type { ErrorCode } from "./clientError.js";
 
 /**
- * What code narrowing on a refusal's code alone gets of Pidgeon's: only Pidgeon refuses
- * `idempotency_conflict`.
+ * What code narrowing on a refusal's code alone gets: only Pidgeon and IMAP refuse
+ * `idempotency_conflict`, for the same three reasons.
  */
 export type Fallback<C extends ErrorCode> = C extends "idempotency_conflict"
   ? {

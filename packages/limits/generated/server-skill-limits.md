@@ -77,7 +77,11 @@ PGlite dev has one connection. It does not reproduce production connection conte
 | `imap.parser.literal` | contract | 4194304 | bytes | company | One IMAP literal in a response; past it the session is destroyed | `too_large` | No | release |
 | `imap.parser.response` | contract | 8388608 | bytes | company | One whole IMAP response, its lines and literals together; past it the session is destroyed | `too_large` | No | release |
 | `imap.snapshot.folders` | contract | 5000 | folders | company | Folders one IMAP snapshot keeps, in the order LIST names them; past it the snapshot is marked truncated | None | No | release |
-| `runtime.imap.bytes` | contract | 262144 | bytes | viewer | IMAP operation arguments: a folder, search values, a cursor or checkpoint, and up to 25 refs | `too_large` | No | release |
+| `runtime.imap.bytes` | contract | 262144 | bytes | viewer | IMAP operation arguments: a folder, search values, a cursor or checkpoint, up to 25 refs, or an email to send | `too_large` | No | release |
+| `imap.send.text` | contract | 100000 | characters | viewer | Characters in the plain-text body of one email a patch sends or replies with | None | No | release |
+| `imap.send.recipients` | contract | 20 | recipients | viewer | Addresses one email a patch sends or replies with goes to, To and CC together | None | No | release |
+| `imap.sends.daily` | contract | 200 | emails | company | Emails one IMAP connection sends per UTC day, each counted once as Patchy hands it to the mail server, refused ones included; replays count nothing | `source_rate_limited` | No | release |
+| `imap.send.deadline` | contract | 20000 | milliseconds | company | Testing a mailbox's SMTP login when an admin turns sending on, changes it or tests the connection: one session's TLS, EHLO and login | `timeout` | No | release |
 | `imap.call.bytes` | contract | 33554432 | bytes | viewer | Raw bytes one IMAP read receives from the mail server across all its commands, its text fetches included; past it the session is destroyed | `too_large` | No | release |
 | `imap.calls.concurrent` | contract | 2 | calls | host | IMAP reads at once in one server process per mailbox, its normalized host and login, shared by dev and published calls and by every connection to that mailbox; an excess call waits within its deadline | `busy` | No | release |
 | `imap.server.concurrent` | contract | 8 | calls | host | IMAP reads at once in one server process per mail server, across its mailboxes; an excess call waits within its deadline | `busy` | No | release |

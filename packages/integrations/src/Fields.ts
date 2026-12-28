@@ -21,6 +21,8 @@ interface Common {
   readonly hint?: string;
   /** Unique on the page; `connection-<name>` unless given. */
   readonly id?: string;
+  /** May be left empty: `true` says so in its label, and words say in the field what empty means. */
+  readonly optional?: true | string;
 }
 
 /** One field, by what it holds. Secrets are masked and never echoed; text keeps what was typed. */
@@ -75,19 +77,23 @@ export const focused = (html: string) => `<div tabindex="-1" autofocus>${html}</
 export const render = (spec: Spec, submitted: Submitted, refusal?: View.Notice, focus = false) => {
   const error = errorAt(spec.field, refusal);
   const autofocus = error !== undefined || (focus && refusal === undefined);
+  const required = spec.optional === undefined;
+  const empty = typeof spec.optional === "string" ? { placeholder: spec.optional } : {};
   const drawn = field({
     id: spec.id ?? `connection-${spec.name}`,
     label: spec.label,
     ...(spec.hint === undefined ? {} : { hint: spec.hint }),
     ...(error === undefined ? {} : { error }),
+    ...(spec.optional === true ? { optional: true } : {}),
     control: (aria) => {
       switch (spec.kind) {
         case "secret":
           return secretInput(aria, {
             name: spec.name,
-            required: true,
+            required,
             autocomplete: spec.autocomplete ?? "off",
             autofocus,
+            ...empty,
             ...(spec.placeholder === undefined ? {} : { placeholder: spec.placeholder }),
             ...(spec.maxlength === undefined ? {} : { maxlength: spec.maxlength })
           });
@@ -95,9 +101,10 @@ export const render = (spec: Spec, submitted: Submitted, refusal?: View.Notice, 
           return input(aria, {
             name: spec.name,
             value: submitted[spec.name] ?? "",
-            required: true,
+            required,
             autocomplete: "off",
             autofocus,
+            ...empty,
             ...(spec.placeholder === undefined ? {} : { placeholder: spec.placeholder }),
             ...(spec.maxlength === undefined ? {} : { maxlength: spec.maxlength }),
             ...(spec.pattern === undefined ? {} : { pattern: spec.pattern }),

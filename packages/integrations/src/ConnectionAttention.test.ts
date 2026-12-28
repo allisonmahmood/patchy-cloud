@@ -45,7 +45,8 @@ const imap = (
           paused: { at: "2026-11-07T10:00:00.000Z", reply: "AUTHENTICATIONFAILED", during: "call" }
         }
       : {})
-  }
+  },
+  sending: null
 });
 const used = (count: number): ConnectionStore.Usage => ({
   ...ConnectionStore.unused,
@@ -225,6 +226,38 @@ describe("what needs an admin among a company's connections", () => {
         problem: "Paused: its roles have stopped",
         detail: "2 patches can't call its roles",
         fix: { label: "Resume…", href: `${models}#${idFor("provider", "conn_openai")}` }
+      }
+    ]);
+  });
+
+  it("names sending that stopped, without saying patches can't read the mailbox", () => {
+    const halted = imap("orders", false);
+    if (halted.integration !== "imap") throw new Error("not a mailbox");
+    const found = attention(
+      [
+        {
+          ...halted,
+          sending: {
+            host: "smtp.example.com",
+            port: 465,
+            username: "orders@example.com",
+            address: "orders@example.com",
+            name: null,
+            saveCopy: true,
+            revision: "snd_1",
+            paused: { at: "2026-11-07T10:00:00.000Z", reply: "535 5.7.8 Bad credentials" }
+          }
+        }
+      ],
+      new Map([["orders", used(2)]])
+    );
+    expect(found).toEqual([
+      {
+        id: "orders",
+        name: "imap/orders",
+        mark: { icon: "mail" },
+        problem: "Sending stopped: the SMTP server refused the login",
+        fix: { label: "Change sending…", href: "/settings/integrations/orders/access" }
       }
     ]);
   });

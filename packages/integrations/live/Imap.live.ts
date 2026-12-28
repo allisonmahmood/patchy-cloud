@@ -12,6 +12,7 @@ import { inject } from "vitest";
 import type * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as ImapNetwork from "../src/imap/Network.js";
+import * as Smtp from "../src/imap/Smtp.js";
 import * as Source from "../src/imap/Source.js";
 import * as PostgresSource from "../src/postgres/Source.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
@@ -51,7 +52,7 @@ const services = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  Source.layer.pipe(Layer.provide(network))
+  Layer.merge(Source.layer, Smtp.layer).pipe(Layer.provide(network))
 ).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 
 const login = (

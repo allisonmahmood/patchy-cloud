@@ -37,7 +37,8 @@ export const integrations = [
     schemaOrder: 1,
     kindOrder: 1
   },
-  // Only Pidgeon refuses idempotency_conflict, so code narrowing on that code alone gets its reasons.
+  // Only Pidgeon and IMAP refuse idempotency_conflict, for the same three reasons, so code narrowing
+  // on that code alone gets Pidgeon's.
   { name: "pidgeon", symbol: "Pidgeon", fallback: true, schemaOrder: 2, kindOrder: 2 },
   {
     name: "attio",

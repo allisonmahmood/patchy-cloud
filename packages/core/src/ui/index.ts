@@ -1,6 +1,7 @@
 export {
   button,
   checkbox,
+  checkboxFields,
   choiceGroup,
   field,
   iconButton,

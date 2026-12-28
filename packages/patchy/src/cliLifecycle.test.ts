@@ -1175,6 +1175,7 @@ describe("patchy list", () => {
         "imap/invoices  Supplier invoices  connected",
         "Needs attention since 2026-11-05T09:00:00.000Z: its mail server refused the password, so every call fails auth_failed. Ask an administrator to replace the password or test it at /settings/integrations.",
         "Mailbox: invoices@example.test at mail.example.test, port 143 (STARTTLS)",
+        "Patches may: read",
         "Snapshot revision: 2",
         "Taken at: 2026-11-05T00:00:00.000Z",
         "Capabilities: IMAP4rev1 SPECIAL-USE",

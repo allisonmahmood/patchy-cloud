@@ -2,7 +2,7 @@
 /**
  * The IMAP live tier's mail servers: Dovecot, which offers TLS on 993 and STARTTLS on 143 with
  * SPECIAL-USE and BINARY, and GreenMail, a baseline server with neither, whose 143 has no
- * STARTTLS. Each runs in Docker on loopback ports chosen at random, presenting a certificate a
+ * STARTTLS; and Mailpit twice, the SMTP servers of 465 and 587. Each runs in Docker on loopback ports chosen at random, presenting a certificate a
  * disposable CA signed for the hosts the tests type. A global setup: started once per run,
  * removed after it, and named by `PATCHY_IMAP_LIVE_PREFIX` so a shared machine can tell them
  * apart. It needs no secrets.
@@ -19,6 +19,9 @@ const run = promisify(execFile);
 
 export const DOVECOT_IMAGE =
   "dovecot/dovecot:2.4.5@sha256:43c14def08a57f25107593cbcf64a0a6fbae84a7b9de7aa038513c9b21e91914";
+/** Mailpit, an SMTP server that delivers nothing and answers what it was sent. */
+export const MAILPIT_IMAGE =
+  "axllent/mailpit@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721";
 export const GREENMAIL_IMAGE =
   "greenmail/standalone:2.1.15@sha256:309ba544ea482e5d4265d09921cdab07c8dad2cc4481d715c9b8ff5d3f0a149f";
 /** The hosts the certificate names: Dovecot's, GreenMail's. A third name is left off on purpose. */
@@ -34,8 +37,17 @@ export interface LiveServer {
   readonly username: string;
   readonly password: string;
 }
+/** One SMTP server, over TLS at once and over STARTTLS, and its API, which has what it took. */
+export interface LiveSmtp {
+  readonly host: string;
+  readonly tls: number;
+  readonly starttls: number;
+  readonly tlsApi: string;
+  readonly starttlsApi: string;
+}
 export interface LiveMail {
   readonly ca: string;
+  readonly smtp: LiveSmtp;
   readonly dovecot: LiveServer;
   readonly greenmail: LiveServer;
 }
@@ -55,14 +67,14 @@ const published = async (name: string, port: number) => {
   return Number(found[1]);
 };
 /** Waits until the server greets on `port`, or gives up after a minute. */
-const greets = async (port: number) => {
+const greets = async (port: number, greeting = "* OK") => {
   for (const deadline = Date.now() + 60_000; Date.now() < deadline;) {
     const ok = await new Promise<boolean>((resolve) => {
       const socket = connect({ host: "127.0.0.1", port });
       socket.setTimeout(2_000);
       socket.once("data", (chunk) => {
         socket.destroy();
-        resolve(chunk.toString("latin1").startsWith("* OK"));
+        resolve(chunk.toString("latin1").startsWith(greeting));
       });
       socket.once("error", () => resolve(false));
       // Docker's proxy accepts and closes at once while the server is still starting.
@@ -76,6 +88,19 @@ const greets = async (port: number) => {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error(`Nothing greeted on 127.0.0.1:${port} within a minute.`);
+};
+
+/** Waits until `url` answers OK, or gives up after a minute. */
+const ready = async (url: string) => {
+  for (const deadline = Date.now() + 60_000; Date.now() < deadline;) {
+    const ok = await fetch(url).then(
+      (response) => response.ok,
+      () => false
+    );
+    if (ok) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`${url} wasn't ready within a minute.`);
 };
 
 const certificates = async (directory: string) => {
@@ -183,10 +208,15 @@ export default async function setup({
     );
   });
   const prefix = process.env.PATCHY_IMAP_LIVE_PREFIX ?? `patchy-imap-live-${process.pid}`;
-  const names = { dovecot: `${prefix}-dovecot`, greenmail: `${prefix}-greenmail` };
+  const names = {
+    dovecot: `${prefix}-dovecot`,
+    greenmail: `${prefix}-greenmail`,
+    smtps: `${prefix}-smtps`,
+    submission: `${prefix}-submission`
+  };
   const directory = await mkdtemp(join(tmpdir(), "patchy-imap-live-"));
   const teardown = async () => {
-    await docker("rm", "-f", names.dovecot, names.greenmail).catch(() => "");
+    await docker("rm", "-f", ...Object.values(names)).catch(() => "");
     await rm(directory, { recursive: true, force: true });
   };
   try {
@@ -231,6 +261,33 @@ export default async function setup({
       "127.0.0.1::3143",
       GREENMAIL_IMAGE
     );
+    for (const [name, security] of [
+      [names.smtps, "--smtp-require-tls"],
+      [names.submission, "--smtp-require-starttls"]
+    ] as const)
+      await docker(
+        "run",
+        "-d",
+        "--name",
+        name,
+        "-e",
+        `MP_SMTP_AUTH=invoices@imap-live.test:${password}`,
+        "-v",
+        `${join(directory, "tls.crt")}:/tls.crt:ro`,
+        "-v",
+        `${join(directory, "tls.key")}:/tls.key:ro`,
+        "-p",
+        "127.0.0.1::1025",
+        "-p",
+        "127.0.0.1::8025",
+        MAILPIT_IMAGE,
+        "--smtp-tls-cert=/tls.crt",
+        "--smtp-tls-key=/tls.key",
+        security,
+        "--smtp-strict-rfc-headers",
+        "--smtp-disable-rdns",
+        "--disable-version-check"
+      );
     const dovecot: LiveServer = {
       host: DOVECOT_HOST,
       tls: await published(names.dovecot, 31993),
@@ -245,9 +302,21 @@ export default async function setup({
       username: "invoices@imap-live.test",
       password
     };
-    await Promise.all([greets(dovecot.plain), greets(greenmail.plain)]);
+    const smtp: LiveSmtp = {
+      host: DOVECOT_HOST,
+      tls: await published(names.smtps, 1025),
+      starttls: await published(names.submission, 1025),
+      tlsApi: `http://127.0.0.1:${await published(names.smtps, 8025)}`,
+      starttlsApi: `http://127.0.0.1:${await published(names.submission, 8025)}`
+    };
+    await Promise.all([
+      greets(dovecot.plain),
+      greets(greenmail.plain),
+      greets(smtp.starttls, "220"),
+      ready(`${smtp.tlsApi}/readyz`)
+    ]);
     await seed(dovecot, ca);
-    provide("imap", { ca, dovecot, greenmail });
+    provide("imap", { ca, smtp, dovecot, greenmail });
   } catch (error) {
     await teardown();
     throw error;

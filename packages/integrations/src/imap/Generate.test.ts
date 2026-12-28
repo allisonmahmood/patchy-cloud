@@ -108,3 +108,39 @@ it("tells an agent each operation, its bounds and the read-only promise", () => 
   ])
     assert.include(context, operation);
 });
+
+const sends = {
+  ...snapshot,
+  sending: { address: "invoices@example.test", name: "Accounts `<b>`" }
+};
+const sending = `import { createClient } from "./generated.js";
+import { isPatchyError } from "patchy/client";
+const mail = createClient("mail", async () => ({ ok: true }));
+export async function use(ref: Parameters<typeof mail.stageAttachment>[0]["ref"]) {
+  const sent = await mail.send({ to: ["ada@example.com"], subject: "Hi", text: "Hi", idempotencyKey: "draft-0001" });
+  const missed: readonly string[] = sent.refused;
+  await mail.reply({ ref, text: "Thanks", idempotencyKey: "draft-0002" });
+  return missed;
+}
+export function recover(error: unknown) {
+  return isPatchyError(error, "idempotency_conflict", "imap") && error.details.reason === "unconfirmed";
+}
+`;
+
+it("gives send and reply only to a connection that sends", () => {
+  const check = (from: typeof snapshot) =>
+    typecheck({ "generated.ts": generate(declaration, from).client, "consumer.ts": sending });
+  assert.deepStrictEqual(check(sends), []);
+  assert.isNotEmpty(check(snapshot));
+  const { context } = generate(declaration, sends);
+  assert.include(
+    context,
+    "Sends as: <code>Accounts &#96;&lt;b&gt;&#96; &lt;invoices@example.test&gt;</code>"
+  );
+  assert.include(context, "send({ to, cc?, subject, text, idempotencyKey })");
+  assert.include(
+    generate(declaration, snapshot).context,
+    "an admin enables sending in its Settings"
+  );
+  assert.notInclude(generate(declaration, snapshot).context, "send({ to");
+});

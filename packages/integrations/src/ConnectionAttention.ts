@@ -75,9 +75,14 @@ const providerStop = (
           problem: "Paused: the mail server refused the password",
           fix: { label: "Replace password…", href: connectionPath(connection.id, "rotate") }
         }
-      : connection.integration === "github"
-        ? githubStop(connection)
-        : undefined;
+      : connection.integration === "imap" && (connection.sending?.paused ?? null) !== null
+        ? {
+            problem: "Sending stopped: the SMTP server refused the login",
+            fix: { label: "Change sending…", href: connectionPath(connection.id, "access") }
+          }
+        : connection.integration === "github"
+          ? githubStop(connection)
+          : undefined;
 
 /** Whether patches that declare it can't read it now; a role, while its provider is paused too. */
 const stops = (connection: ConnectionStore.Connection) =>

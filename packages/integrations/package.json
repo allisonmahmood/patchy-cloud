@@ -50,6 +50,7 @@
     "@patchy/runtime": "workspace:*",
     "effect": "catalog:",
     "imapflow": "2.12.2",
+    "nodemailer": "11.1.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {

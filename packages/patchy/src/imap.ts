@@ -3,8 +3,9 @@ import type { Upload } from "./config.js";
 
 /**
  * One IMAP mailbox's client, in a tier 2 action. Patchy builds every command from these
- * arguments, opens folders with EXAMINE and fetches with BODY.PEEK, so nothing here can send an
- * IMAP command, change the mailbox or mark mail as read. These types mirror
+ * arguments, opens folders with EXAMINE and fetches with BODY.PEEK, so no read here can send an
+ * IMAP command, change the mailbox or mark mail as read. A connection an admin lets patches send
+ * from has `ImapSender`'s two methods too. These types mirror
  * `packages/api/src/imap.ts`, the wire they decode; the integrations' generation test holds them
  * to it.
  */
@@ -181,6 +182,47 @@ export interface ImapClient {
   stageAttachment(options: { readonly ref: ImapRef; readonly part: string }): Promise<ImapStaged>;
 }
 
+/**
+ * Names one email a person is sending: 8 to 128 of `A–Z a–z 0–9 _ -`, made once when they start
+ * writing it and kept with it. Patchy sends each key's email at most once, so asking again after an
+ * error or a timeout is safe with the same key, and only with the same key.
+ */
+type IdempotencyKey = string;
+
+/** An email the mail server took. */
+export interface ImapSent {
+  readonly messageId: string;
+  /** Recipients the server turned away while taking the rest: they never got it. */
+  readonly refused: readonly string[];
+  /** Whether Patchy filed a copy in the mailbox's Sent folder. */
+  readonly savedToSent: boolean;
+  /** This key's email was sent before; nothing went out again. */
+  readonly replayed: boolean;
+}
+
+/** A mailbox an admin lets patches send from, as its one address. Real people get this mail. */
+export interface ImapSender extends ImapClient {
+  /** Plain text, up to 100,000 characters, to at most 20 addresses, To and CC together. */
+  send(email: {
+    readonly to: readonly string[];
+    readonly cc?: readonly string[];
+    readonly subject: string;
+    readonly text: string;
+    readonly idempotencyKey: IdempotencyKey;
+  }): Promise<ImapSent>;
+  /**
+   * Answers a message in its thread: Patchy reads the original and takes the recipient (its
+   * Reply-To, else its From), the subject and the threading from it. One that asks for answers at
+   * several addresses, or at this mailbox itself, fails `invalid_request`: use `send`.
+   */
+  reply(email: {
+    readonly ref: ImapRef;
+    readonly text: string;
+    readonly cc?: readonly string[];
+    readonly idempotencyKey: IdempotencyKey;
+  }): Promise<ImapSent>;
+}
+
 type Operation =
   | "imap.listFolders"
   | "imap.folderStatus"
@@ -188,14 +230,17 @@ type Operation =
   | "imap.listMessages"
   | "imap.searchMessages"
   | "imap.getMessages"
-  | "imap.stageAttachment";
+  | "imap.stageAttachment"
+  | "imap.send"
+  | "imap.reply";
 type Call = (op: Operation, args: Readonly<Record<string, unknown>>) => Promise<unknown>;
 
 /** The broker refuses an option set to undefined, so those are left out, as JSON would. */
 const defined = (input: object) =>
   Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 
-export function createImapClient(connection: string, call: Call): ImapClient {
+/** One that only reads is typed without `send` and `reply`, and the host refuses both. */
+export function createImapClient(connection: string, call: Call): ImapSender {
   const invoke = async <A>(op: Operation, args: object): Promise<A> => {
     let value: unknown;
     try {
@@ -223,6 +268,8 @@ export function createImapClient(connection: string, call: Call): ImapClient {
           { refs }
         )
       ).messages,
-    stageAttachment: (options) => invoke("imap.stageAttachment", options)
+    stageAttachment: (options) => invoke("imap.stageAttachment", options),
+    send: (email) => invoke("imap.send", email),
+    reply: (email) => invoke("imap.reply", email)
   };
 }

@@ -191,8 +191,16 @@ _Avoid_: probe, connection test
 An IMAP connection whose mail server refused its login, recorded on the connection's row with when, the server's code and whose login it was, so no host process logs in with it again: calls fail `auth_failed` without contacting the server, until an admin's Test, Replace password or Resume logs in. Only a `NO` to `LOGIN` or `AUTHENTICATE` coded `AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED` or uncoded pauses; a `BAD`, a throttle, another code and a network failure don't, nor does a refusal that lands after a login with the same password has worked and been saved since the attempt began. The pages show it as Needs attention, never Paused, which is an admin's; `patchy list connections` marks it `paused: true`, with the way out.
 _Avoid_: lockout, disabled (the mail host's words for what the pause prevents), disconnect, Paused (an admin's stop)
 
+**Sending**:
+What an admin enables on an IMAP connection so patches can send and reply from it: its own SMTP login, sealed apart from the mailbox login and given only to the server, port and username it was typed for, and the one address and name its mail comes from. Off, which every connection starts as unless its connect form ticked it, the connection only reads. A login the SMTP server refuses stops sending alone, until Test or Change sending works.
+_Avoid_: SMTP connection, outbox, write access
+
+**Send ledger (IMAP)**:
+Patchy's record of each email a mailbox sends, one row per idempotency key, written once the SMTP login worked and before the server hears the email. It makes a key one email: a key answers what became of its email, one the server refused is free again, and one whose answer never came is **unconfirmed** and never sent again. It counts the day's emails too.
+_Avoid_: queue, retry log
+
 **Mail network**:
-Where IMAP sessions resolve hosts, which addresses they may dial, where a checked address is dialled and which certificate authorities are trusted. The launcher provides it: production's admits public addresses and the system's authorities only; the loopback one, which only the dev runner and tests provide, adds named mail servers on this machine with their own CA. No setting turns loopback on.
+Where IMAP and SMTP sessions resolve hosts, which addresses they may dial, where a checked address is dialled and which certificate authorities are trusted. The launcher provides it: production's admits public addresses and the system's authorities only; the loopback one, which only the dev runner and tests provide, adds named mail servers on this machine with their own CA. No setting turns loopback on.
 _Avoid_: proxy, egress
 
 **Inbox**:

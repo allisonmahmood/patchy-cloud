@@ -158,6 +158,12 @@ export type Field =
   | "security"
   | "username"
   | "password"
+  | "smtpHost"
+  | "smtpPort"
+  | "smtpUsername"
+  | "smtpPassword"
+  | "from"
+  | "fromName"
   | "resource"
   | "accessKeyId"
   | "secretAccessKey"
@@ -1042,7 +1048,7 @@ const settings = (
         title: "Guests",
         description: connection.blockGuests
           ? "Patches that use it turn their guests away."
-          : "Guests of patches that use it read it too.",
+          : "Guests of patches that use it can use it too.",
         control: switchForm({
           action: path(connection.blockGuests ? "allow-guests" : "block-guests"),
           label: "Guests can use it",

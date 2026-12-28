@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ImapNetwork from "../imap/Network.js";
 import * as ImapSessions from "../imap/Sessions.js";
+import * as ImapSmtp from "../imap/Smtp.js";
 import * as ImapSource from "../imap/Source.js";
 
 const repo = new URL("../../../../", import.meta.url);
@@ -66,6 +67,7 @@ export const recordingStaging = (
 /** The IMAP source and its session pool over production's network, for suites that reach no mailbox. */
 export const offline = ImapSessions.layer.pipe(
   Layer.provideMerge(ImapSource.layer),
+  Layer.provideMerge(ImapSmtp.layer),
   Layer.provide(ImapNetwork.layer)
 );
 
@@ -181,6 +183,8 @@ export interface Script {
    * answer `"drop"` to close the connection with the command unanswered.
    */
   readonly before?: (line: string) => void | "drop" | Promise<void | "drop">;
+  /** Whether APPEND takes a message, or drops the connection once it has it. Never, unless given. */
+  readonly append?: () => "OK" | "NO" | "drop";
 }
 
 /**
@@ -213,6 +217,8 @@ export interface ScriptedMessage {
 }
 export interface ScriptedFolder {
   readonly path: string;
+  /** Its LIST flags, such as `\\Sent`. */
+  readonly flags?: string;
   readonly uidValidity: number;
   /** UIDNEXT; one past the highest UID when left out. */
   readonly uidNext?: number;
@@ -371,6 +377,12 @@ export interface Served {
    * not the socket: anything else on this machine may connect to a loopback port too.
    */
   readonly dials: Array<string>;
+  /** Every message APPEND gave it, with its folder and flags, whatever it then answered. */
+  readonly appended: Array<{
+    readonly folder: string;
+    readonly flags: string;
+    readonly data: string;
+  }>;
   /** Sessions logged in now: their login was answered OK and their socket isn't closed yet. */
   readonly signedIn: () => number;
 }
@@ -386,6 +398,7 @@ export const serve = (certs: Certificates, script: Script = {}) =>
     const commands: string[] = [];
     const lines: string[] = [];
     const dials: string[] = [];
+    const appended: Array<Served["appended"][number]> = [];
     const capabilities = (secure: boolean) =>
       [
         ...(script.capabilities ?? defaults),
@@ -412,6 +425,8 @@ export const serve = (certs: Certificates, script: Script = {}) =>
         void Promise.resolve(reply).then((text) => say(`${tag} ${text}`));
       let buffer = "";
       let continuation: ((line: string) => void) | undefined;
+      // An APPEND's message, once it was asked for: its length, then what takes it.
+      let awaited: { readonly length: number; readonly take: (data: string) => void } | undefined;
       let selected: ScriptedFolder | undefined;
       // Commands are answered one at a time, in order, as `before` may wait.
       let queue: Promise<void> = Promise.resolve();
@@ -535,6 +550,14 @@ export const serve = (certs: Certificates, script: Script = {}) =>
       };
       const onData = (chunk: Buffer) => {
         buffer += chunk.toString("latin1");
+        if (awaited !== undefined) {
+          if (buffer.length < awaited.length + 2) return;
+          const { length, take } = awaited;
+          awaited = undefined;
+          const data = buffer.slice(0, length);
+          buffer = buffer.slice(length + 2);
+          take(data);
+        }
         for (let end = buffer.indexOf("\r\n"); end !== -1; end = buffer.indexOf("\r\n")) {
           const line = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
@@ -563,7 +586,7 @@ export const serve = (certs: Certificates, script: Script = {}) =>
                 if (line.endsWith(' "" ""')) say('* LIST (\\Noselect) "/" ""');
                 else
                   for (const folder of script.mailboxes ?? [])
-                    say(`* LIST (\\HasNoChildren) "/" ${quoted(folder.path)}`);
+                    say(`* LIST (${folder.flags ?? "\\HasNoChildren"}) "/" ${quoted(folder.path)}`);
                 say(`${tag} OK List completed`);
                 return;
               }
@@ -635,6 +658,25 @@ export const serve = (certs: Certificates, script: Script = {}) =>
             case "NOOP":
               say(`${tag} OK Noop completed`);
               break;
+            case "APPEND": {
+              const [, folder = "", flags = "", length] =
+                /APPEND "?([^"\s]+)"? \(([^)]*)\).*\{(\d+)\}$/.exec(line) ?? [];
+              if (script.append === undefined || length === undefined) {
+                say(`${tag} BAD Not scripted`);
+                break;
+              }
+              awaited = {
+                length: Number(length),
+                take: (data) => {
+                  appended.push({ folder, flags, data });
+                  const answer = script.append?.();
+                  if (answer === "drop") socket.destroy();
+                  else say(`${tag} ${answer} Append`);
+                }
+              };
+              say("+ Ready");
+              break;
+            }
             case "LOGOUT":
               say("* BYE Logging out");
               say(`${tag} OK Logout completed`);
@@ -687,6 +729,7 @@ export const serve = (certs: Certificates, script: Script = {}) =>
       commands,
       lines,
       dials,
+      appended,
       signedIn: () => signedIn.size
     } satisfies Served;
   });

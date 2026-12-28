@@ -111,11 +111,11 @@ A repo's **tier** is where its code runs, set by `tier` in `patchy.config.ts`:
   file store of a live same-company patch the viewer can open can be read by
   the company's other tier 2 patches unless its patch opted it out with
   `shared: false`) and the member directory, all read-only,
-  and company connections (Postgres, PostHog, Attio, an IMAP mailbox and GitHub
-  repositories' CI runs, job logs and pull requests, each read-only, and
+  and company connections (Postgres, PostHog, Attio and GitHub
+  repositories' CI runs, job logs and pull requests, each read-only,
   Notion, which reads shared rows and pages and, when its connection allows, writes database rows, and
-  Pidgeon, which reads one inbox's email and, when its connection allows, sends
-  it). An action can also call a model through a company model role, when
+  an IMAP mailbox and Pidgeon, which read one inbox's email and, when the connection
+  allows, send from it). An action can also call a model through a company model role, when
   `patchy list connections` lists one. Tools in `agent/` are what people's own
   agents call, as them, through Patchy MCP; tier 1 has no agent tools. It cannot
   be shared public.
@@ -247,8 +247,8 @@ thrown error's message and stack. Starting with `--json` records full wide event
 JSON; `dev logs --json` returns `{ ok, log, text }`. No local runtime log rows
 are written. PostHog, Pidgeon, Attio, IMAP, GitHub and Notion have no fixture: dev reads the real
 project, inbox, workspace, mailbox or repositories through the instance as the key's person, and the
-instance logs each read as a Dev call. Pidgeon's sends, replies and triage and Notion's writes are simulated
-in dev and never sent; `dev.log` names each one.
+instance logs each read as a Dev call. Pidgeon's sends, replies and triage, an IMAP mailbox's sends and replies and Notion's writes are
+simulated in dev and never sent; `dev.log` names each one.
 Use invented local fixture inserts. On tier 1, every row of the patch's own
 tables is available to whoever can open it; it has no outbound access or client
 storage.
