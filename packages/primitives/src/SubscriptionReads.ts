@@ -124,9 +124,9 @@ const makeReader = Effect.fn("SubscriptionReads.makeReader")(function* (lifecycl
       input.binding.companyId,
       Effect.gen(function* () {
         const sql = yield* CompanyDatabases.CompanyConnection;
-        return yield* sql.withTransaction(
+        return yield* CompanyDatabases.readSnapshot(
+          sql,
           Effect.gen(function* () {
-            yield* sql.unsafe("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
             const vector = yield* ResourceRevisions.read(resourceKeys);
             const result = yield* handlers[dependency.op].run(input.args).pipe(
               Effect.provideService(Binding.Binding, input.binding),

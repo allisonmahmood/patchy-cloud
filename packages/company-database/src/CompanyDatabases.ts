@@ -84,6 +84,20 @@ export class PatchLock extends Context.Service<
   }
 >()("@patchy/company-database/CompanyDatabases/PatchLock") {}
 
+/** Runs `effect` over one read-only snapshot, which `BEGIN` opens in the same round trip. */
+export const readSnapshot = <A, E, R>(sql: SqlClient.SqlClient, effect: Effect.Effect<A, E, R>) =>
+  sql
+    .withTransaction(
+      // Only this transaction is a snapshot, not one `effect` begins on another client.
+      Effect.provideService(effect, SqlClient.BeginTransaction, undefined)
+    )
+    .pipe(
+      Effect.provideService(
+        SqlClient.BeginTransaction,
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+      )
+    );
+
 /** One reserved session. The caller closes its scope only after SQL has settled. */
 export interface Lease {
   readonly sql: SqlClient.SqlClient;

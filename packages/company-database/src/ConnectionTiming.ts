@@ -25,21 +25,12 @@ const hasCommand = Schema.is(Schema.Struct({ command: Schema.String }));
 const transactionOutcomes = (connection: SqlConnection.Connection): SqlConnection.Connection => {
   let transaction: "none" | "read-write" | "read-only" | "unknown" = "none";
   const observe = <A, E, R>(sql: string, effect: Effect.Effect<A, E, R>) => {
-    if (sql === "BEGIN") {
-      return Effect.tap(effect, () =>
-        Effect.sync(() => {
-          transaction = "read-write";
-        })
-      );
-    }
-    if (sql.startsWith("SET TRANSACTION ") && sql.endsWith("READ ONLY")) {
-      return Effect.tap(effect, () =>
-        Effect.sync(() => {
-          transaction = "read-only";
-        })
-      );
-    }
-    return effect;
+    if (!sql.startsWith("BEGIN")) return effect;
+    return Effect.tap(effect, () =>
+      Effect.sync(() => {
+        transaction = sql.endsWith("READ ONLY") ? "read-only" : "read-write";
+      })
+    );
   };
   const terminal = (sql: string, params: ReadonlyArray<unknown>) =>
     connection.executeRaw(sql, params).pipe(

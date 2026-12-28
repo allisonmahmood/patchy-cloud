@@ -154,10 +154,7 @@ export const make: Effect.Effect<
         );
       });
       yield* Effect.addFinalizer(() => rollback);
-      yield* sql.unsafe("BEGIN").pipe(Effect.mapError(translate));
-      yield* sql
-        .unsafe("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .pipe(Effect.mapError(translate));
+      yield* sql.unsafe("BEGIN ISOLATION LEVEL SERIALIZABLE").pipe(Effect.mapError(translate));
       const remaining = Math.max(1, capability.attempt.deadline - (yield* Clock.currentTimeMillis));
       yield* sql`SELECT set_config('statement_timeout', ${String(remaining)}, true),
         set_config('transaction_timeout', ${String(remaining)}, true),
