@@ -416,8 +416,8 @@ before it.
   meet the proxy's `busy`.
 - 32 provider requests near the cap cost a host about 190 MiB of its 2 GiB.
 
-**To measure on the deployed task sizes** (1 vCPU, 2 GiB Fargate on Linux, for
-hosts and execution tasks) before production's switch goes on: workerd's and the
+**To measure on the deployed task sizes** (Fargate on Linux, 1 vCPU and 2 GiB for
+hosts, half a vCPU and 1 GiB for execution tasks) before production's switch goes on: workerd's and the
 supervisor's memory over repeated rounds of `models.execution.inFlight` calls
 near the input cap, against the 512 MiB line; how long calls and callbacks wait
 for a place at the ordinary load above with and without 32 held model calls, at
@@ -1646,6 +1646,12 @@ surplus current-revision spares above the active host's target after
 `execution.pool.wait`, never trimming below that target). Going back to a smaller
 budget can therefore stall promotion with no company bound; when it does,
 [free budget for the promotion](#freeing-budget-for-a-promotion).
+
+Rolling back to a release from before half-size boxes leaves teams a gap. Its hosts
+hand a team only a one-vCPU spare, and the newer release's are half that. From when
+they take over until they have staged and warmed spares of their own, a team with no
+box waits for a launch, and one that waits past `execution.pool.wait` is refused
+`busy`. A team already on a box keeps it. Roll back at a quiet time if it can wait.
 
 Rolling back to any release that has [small boxes](#small-boxes) is safe with them
 on or off. To roll back further, run `small-boxes off` first and wait until

@@ -258,8 +258,8 @@ const processMetrics = {
   firstOnTask: Schema.optionalKey(Schema.Boolean)
 };
 /**
- * The company box a call, process or binding ran on: its CPU units, 1024 for a full vCPU and 512
- * for a one-member company's small box.
+ * The company box a call, process or binding ran on: its CPU units, 512 for a full box and 256 for
+ * a one-member company's small one. They were 1024 and 512 before half-size boxes.
  */
 const boxFields = { cpu: Schema.optionalKey(Schema.Number) };
 const bindingMetrics = {

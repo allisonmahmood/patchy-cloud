@@ -20,8 +20,13 @@ export const definition: Size = { cpu: 1024, memory: 2048 };
 export const full: Size = { cpu: 512, memory: 1024 };
 /** A one-member company's box: half the CPU with the same memory, so it holds as many tools. */
 export const small: Size = { cpu: 256, memory: 1024 };
-/** Whether a box of this size serves only a one-member company: anything less than full. */
-export const isSmall = (size: Pick<Size, "cpu">) => size.cpu < full.cpu;
+/**
+ * Whether a box of this size serves only a one-member company. Every release has given a small box
+ * the full one's memory and half its CPU, so the ratio says so of any release's box: `cpu` alone
+ * would call the last release's small box this one's full. `smallRow` is the same in SQL.
+ */
+export const isSmall = (size: Size) => size.memory > 2 * size.cpu;
+export const smallRow = "memory > 2 * cpu";
 
 export interface Task {
   readonly taskId: string;

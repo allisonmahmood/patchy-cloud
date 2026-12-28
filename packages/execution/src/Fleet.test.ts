@@ -3382,7 +3382,8 @@ it.layer(services)("two releases with boxes of different sizes", (it) => {
       yield* sql`UPDATE execution_rollout SET current_revision = 'mixed-old'`;
       yield* sql`INSERT INTO execution_tasks
         (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu, memory)
-        VALUES ('mixed-gone', 'mixed-old', 'stopped', ${now}, ${now}, ${now}, 1024, 2048)`;
+        VALUES ('mixed-gone', 'mixed-old', 'stopped', ${now}, ${now}, ${now}, 1024, 2048),
+          ('mixed-small', 'mixed-old', 'spare', ${now}, ${now}, ${now}, 512, 2048)`;
       const candidate = yield* Fleet.make({
         replicaId: "mixed-candidate",
         deploymentRevision: "mixed-new",
@@ -3394,6 +3395,8 @@ it.layer(services)("two releases with boxes of different sizes", (it) => {
         FROM execution_tasks WHERE state <> 'stopped' GROUP BY 1, 2, 3 ORDER BY 1, 2`;
       assert.deepStrictEqual(yield* live, [
         { revision: "mixed-new", cpu: 512, memory: 1024, tasks: 2 },
+        // Its small spare is still small, though this release's full box has no more CPU.
+        { revision: "mixed-old", cpu: 512, memory: 2048, tasks: 1 },
         { revision: "mixed-old", cpu: 1024, memory: 2048, tasks: 1 }
       ]);
       assert.isTrue(yield* candidate.promoteDeployment("mixed-new"));
@@ -3403,8 +3406,8 @@ it.layer(services)("two releases with boxes of different sizes", (it) => {
       );
     }).pipe(
       Effect.scoped,
-      // Two vCPU: the staged release's two half-size spares, and one whole box beside them.
-      Effect.provide(sizing({ "execution.fleet.budget": 2, "execution.pool.spares": 2 }))
+      // Room for the staged release's two half-size spares, the small one, and one whole box.
+      Effect.provide(sizing({ "execution.fleet.budget": 2.5, "execution.pool.spares": 2 }))
     )
   );
 });
@@ -4434,7 +4437,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
       yield* sql`INSERT INTO execution_deployments(revision) VALUES ('claim-waits-b')`;
       yield* sql`INSERT INTO execution_tasks
         (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu)
-        VALUES ('claim-waits-b-full', 'claim-waits-b', 'spare', ${now}, ${now}, ${now}, ${TaskProvider.full.cpu}),
+        VALUES ('claim-waits-b-full', 'claim-waits-b', 'spare', ${now}, ${now}, ${now}, ${TaskProvider.definition.cpu}),
           ('claim-waits-b-small', 'claim-waits-b', 'spare', ${now}, ${now}, ${now}, ${TaskProvider.small.cpu})`;
       assert.isTrue(yield* store.stageDeployment("claim-waits-b"));
       const held = yield* Deferred.make<void>();
