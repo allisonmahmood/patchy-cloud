@@ -1870,8 +1870,11 @@ export const make = Effect.gen(function* () {
     const found = yield* retainedRow(input);
     if (Option.isNone(found)) return Option.none();
     const row = found.value;
-    // None when the version was deleted since that read.
-    const manifest = yield* Cache.get(manifests, row.version.id);
+    // None when the version was deleted since that read. A transaction reads for itself: it may
+    // see a version it hasn't committed.
+    const manifest = Option.isSome(yield* Effect.serviceOption(sql.transactionService))
+      ? Option.map(yield* manifestRow(row.version.id), (found) => found.manifest)
+      : yield* Cache.get(manifests, row.version.id);
     return Option.map(manifest, (manifest) => ({
       patch: toPatch(row),
       version: toVersion({ ...row.version, manifest }),
