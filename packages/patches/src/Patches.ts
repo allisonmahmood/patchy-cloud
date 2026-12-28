@@ -9,11 +9,13 @@ import { isConnectionDeclaration } from "@patchy/api";
  * Each lifecycle change reports its business event here, after the outermost
  * transaction commits, so every caller reports it once and a rollback never.
  */
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -1307,7 +1309,8 @@ const PATCH_COLUMNS = `
   patches.disabled_at AS "disabledAt",
   patches.disabled_reason AS "disabledReason"`;
 
-const VERSION_COLUMNS = `
+/** The columns of `patch_versions` but its manifest, aliased to the record's names. */
+const VERSION_FACTS = `
   id, patch_id AS "patchId", version_number AS "versionNumber",
   object_key AS "objectKey", content_hash AS "contentHash", file_size AS "fileSize",
   server_object_key AS "serverObjectKey", server_content_hash AS "serverContentHash",
@@ -1318,8 +1321,9 @@ const VERSION_COLUMNS = `
   user_agent AS "userAgent", cli_version AS "cliVersion", git_branch AS "gitBranch",
   git_commit_sha AS "gitCommitSha", original_filename AS "originalFilename",
   tier, release, manifest_version AS "manifestVersion", wire_version AS "wireVersion",
-  schema_revision AS "schemaRevision", manifest, publish_key AS "publishKey", payload_digest AS "payloadDigest",
+  schema_revision AS "schemaRevision", publish_key AS "publishKey", payload_digest AS "payloadDigest",
   created_at AS "createdAt"`;
+const VERSION_COLUMNS = `${VERSION_FACTS}, manifest`;
 
 /** Seeds legacy patches' names from titles in creation order, without changing existing claims. */
 export const backfillNames = Effect.fn("Patches.backfillNames")(function* () {
@@ -1803,6 +1807,26 @@ export const make = Effect.gen(function* () {
       Effect.catchTags({ ...dieOnSchemaError, NoSuchElementError: Effect.die })
     )
   );
+  // A published version's manifest never changes, and decoding it was most of what reading its row
+  // cost. A call reads that row three times to recheck who may use the patch, so those reads leave
+  // the manifest out and share one decoded copy, which the runtime's compiled handlers key on too.
+  const manifestRow = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ manifest: Manifest }),
+    execute: (versionId) => sql`SELECT manifest FROM patch_versions WHERE id = ${versionId}`
+  });
+  const manifests = yield* Cache.makeWith(
+    (versionId: string) =>
+      Effect.map(
+        manifestRow(versionId),
+        Option.map((row) => row.manifest)
+      ),
+    {
+      capacity: 512,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && Option.isSome(exit.value) ? Duration.infinity : 0
+    }
+  );
   const retainedRow = SqlSchema.findOneOption({
     Request: Schema.Struct({
       patchId: Schema.String,
@@ -1812,14 +1836,17 @@ export const make = Effect.gen(function* () {
     Result: Schema.Struct({
       ...PatchRow.fields,
       patchTier: Schema.Int,
-      version: Schema.Struct({ ...VersionRow.fields, createdAt: Schema.DateFromString })
+      version: Schema.Struct({
+        ...Struct.omit(VersionRow.fields, ["manifest"]),
+        createdAt: Schema.DateFromString
+      })
     }),
     execute: ({ patchId, versionNumber, versionId }) => sql`
       SELECT ${sql.unsafe(PATCH_COLUMNS)}, served.tier AS "patchTier", to_jsonb(selected) AS version
       FROM patches JOIN companies ON companies.id = patches.company_id
       JOIN patch_versions served ON served.id = patches.current_version_id
       JOIN LATERAL (
-        SELECT ${sql.unsafe(VERSION_COLUMNS)} FROM patch_versions
+        SELECT ${sql.unsafe(VERSION_FACTS)} FROM patch_versions
         WHERE patch_id = patches.id AND ${
           versionId !== undefined
             ? sql`id = ${versionId}`
@@ -1836,9 +1863,13 @@ export const make = Effect.gen(function* () {
     versionId?: string
   ) {
     const found = yield* retainedRow({ patchId, versionNumber, versionId });
-    return Option.map(found, (row) => ({
+    if (Option.isNone(found)) return Option.none();
+    const row = found.value;
+    // None when the version was deleted since that read.
+    const manifest = yield* Cache.get(manifests, row.version.id);
+    return Option.map(manifest, (manifest) => ({
       patch: toPatch(row),
-      version: toVersion(row.version),
+      version: toVersion({ ...row.version, manifest }),
       patchTier: row.patchTier
     }));
   }, Effect.catchTags(dieOnSchemaError));

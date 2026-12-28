@@ -83,6 +83,7 @@ NodeRuntime.runMain(
     // An open IPC channel must not keep a stopped supervisor alive after its scope closes.
     if (process.connected) process.disconnect();
   }).pipe(
+    Effect.withTracerEnabled(false),
     Effect.scoped,
     Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
   )
