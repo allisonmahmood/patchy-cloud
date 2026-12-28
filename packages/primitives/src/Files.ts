@@ -820,22 +820,28 @@ const makeWithCompanyQuota = Effect.fn("Files.make")(function* (
           return yield* new InvalidCursor({ store: args.store });
         after = cursor.after;
       }
-      const { rows, hasMore } = yield* boundedRows(
-        sql,
-        `SELECT name, size, "contentType", "updatedAt"${key === undefined ? "" : ", handle"},
-              row_number() OVER (ORDER BY name COLLATE "C") AS "__position"
+      const { rows, hasMore } = yield* boundedRows(sql, {
+        query: `SELECT *, row_number() OVER (ORDER BY name COLLATE "C") AS "__position"
             FROM (
               SELECT name, size, content_type AS "contentType",
-                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "updatedAt"
+                updated_at AT TIME ZONE 'UTC' AS "updatedAt"
                 ${key === undefined ? "" : ", substring(object_id FROM 5) || '.' || repeat('0', 32) AS handle"}
               FROM patchy.files WHERE patch_id = $1 AND store = $2
                 AND starts_with(name, $3) AND name COLLATE "C" > $4 COLLATE "C"
               ORDER BY name COLLATE "C" LIMIT $5
             ) AS selected`,
-        [patchId, args.store, prefix, after, limit + 1],
-        limit,
-        settings.resultBytes
-      );
+        values: [patchId, args.store, prefix, after, limit + 1],
+        columns: [
+          "name",
+          "size",
+          "contentType",
+          "updatedAt",
+          ...(key === undefined ? [] : ["handle"])
+        ],
+        timestamps: ["updatedAt"],
+        size: limit,
+        maxBytes: settings.resultBytes
+      });
       const metadata = decodeFiles(rows);
       const files =
         key === undefined

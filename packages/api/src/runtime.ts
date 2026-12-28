@@ -1,5 +1,6 @@
 /** The browser runtime wire; operation schemas are shared by the shell and server. */
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import { registry } from "@patchy/limits/registry";
 import {
@@ -296,7 +297,22 @@ export const RuntimeMe = Schema.NullOr(
 ).annotate({ identifier: "RuntimeMe" });
 export type RuntimeMe = typeof RuntimeMe.Type;
 
-export const TableRow = Schema.Record(Schema.String, Schema.Json);
+const isJson = Schema.is(Schema.Json);
+const JsonRecord = Schema.Record(Schema.String, Schema.Json);
+/**
+ * A row, or part of one. It describes itself as `JsonRecord` and admits the same JSON, but checks
+ * it whole: a page of rows meets this at every hop, and the record runs a parser for each cell
+ * and copies the row each time.
+ */
+export const TableRow = Schema.declare(
+  (value): value is typeof JsonRecord.Type =>
+    typeof value === "object" && !Array.isArray(value) && value !== null && isJson(value),
+  {
+    expected: "JSON object",
+    toCodecJson: () =>
+      Schema.link<typeof JsonRecord.Type>()(JsonRecord, SchemaTransformation.passthrough())
+  }
+);
 export const TableRange = Schema.Struct({
   column: DefinitionName,
   gt: Schema.optionalKey(Schema.Json),

@@ -367,43 +367,41 @@ const column = <const K extends string, S extends Schema.Top>(kind: K, value: S)
 const invalidPostgresText =
   /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const everyInvalidPostgresText = new RegExp(invalidPostgresText, "g");
+export const isPostgresText = (value: string) => !invalidPostgresText.test(value);
 export const PostgresText = Schema.String.check(
-  Schema.makeFilter(
-    (value) => !invalidPostgresText.test(value) || "Text must be valid Unicode without NUL."
-  )
+  Schema.makeFilter((value) => isPostgresText(value) || "Text must be valid Unicode without NUL.")
 );
 /** Text `PostgresText` admits, with U+FFFD for what it refuses; for audit copies, never arguments. */
 export const toPostgresText = (text: string) => text.replace(everyInvalidPostgresText, "\uFFFD");
-const postgresJson = (value: typeof Schema.Json.Type): boolean => {
-  if (typeof value === "string") return !invalidPostgresText.test(value);
-  if (Array.isArray(value)) return value.every(postgresJson);
+export const isPostgresJson = (value: typeof Schema.Json.Type): boolean => {
+  if (typeof value === "string") return isPostgresText(value);
+  if (Array.isArray(value)) return value.every(isPostgresJson);
   if (value !== null && typeof value === "object") {
     return Object.entries(value).every(
-      ([key, item]) => !invalidPostgresText.test(key) && postgresJson(item)
+      ([key, item]) => isPostgresText(key) && isPostgresJson(item)
     );
   }
   return true;
 };
 export const PostgresJson = Schema.Json.check(
   Schema.makeFilter(
-    (value) => postgresJson(value) || "JSON strings and keys must be valid Unicode without NUL."
+    (value) => isPostgresJson(value) || "JSON strings and keys must be valid Unicode without NUL."
   )
 );
-export const IsoTimestamp = Schema.String.check(
-  Schema.makeFilter((value) => {
-    const parts =
-      /^(\d{4})-(0[1-9]|1[0-2])-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-5]):[0-5]\d)$/.exec(
-        value
-      );
-    if (parts === null) return "Expected an ISO timestamp with a timezone.";
-    const year = Number(parts[1]);
-    const month = Number(parts[2]);
-    const day = Number(parts[3]);
-    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-    const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
-    return (year > 0 && day > 0 && day <= days) || "Expected a valid calendar date.";
-  })
-);
+const isoTimestampShape =
+  /^\d{4}-(?:0[1-9]|1[0-2])-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-5]):[0-5]\d)$/;
+export const isoTimestampProblem = (value: string): string | undefined => {
+  if (!isoTimestampShape.test(value)) return "Expected an ISO timestamp with a timezone.";
+  const day = Number(value.slice(8, 10));
+  // Every month has these days, and a page of rows has thousands of them.
+  if (day > 0 && day <= 28 && !value.startsWith("0000")) return undefined;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  return year > 0 && day > 0 && day <= days ? undefined : "Expected a valid calendar date.";
+};
+export const IsoTimestamp = Schema.String.check(Schema.makeFilter(isoTimestampProblem));
 
 /** Serializable definitions; no uploaded code is ever executed by the server. */
 export const ColumnDefinition = Schema.Union([

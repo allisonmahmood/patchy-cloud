@@ -185,15 +185,27 @@ const columnAt = (table: Table, name: string): Column | undefined =>
       : Object.hasOwn(table.columns, name)
         ? table.columns[name]
         : undefined;
+const columnNames = (table: Table) => [...system, ...Object.keys(table.columns)];
+const isTimestampColumn = (table: Table, name: string) =>
+  columnAt(table, name)!.kind === "timestamp";
+const project = (table: Table, timestamp: (utc: string) => string) =>
+  columnNames(table)
+    .map((name) => {
+      const column = Inventory.quoteIdentifier(name);
+      return isTimestampColumn(table, name)
+        ? `${timestamp(`${column} AT TIME ZONE 'UTC'`)} AS ${column}`
+        : column;
+    })
+    .join(", ");
 // Preserve microseconds in cursors; a driver Date would truncate PostgreSQL's ordering key.
 const projection = (table: Table) =>
-  [...system, ...Object.keys(table.columns)]
-    .map((name) =>
-      columnAt(table, name)!.kind === "timestamp"
-        ? `to_char(${Inventory.quoteIdentifier(name)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ${Inventory.quoteIdentifier(name)}`
-        : Inventory.quoteIdentifier(name)
-    )
-    .join(", ");
+  project(table, (utc) => `to_char(${utc}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
+/** The same rows for `boundedRows`, which writes their timestamps out itself. */
+const pageProjection = (table: Table) => project(table, (utc) => utc);
+const pageColumns = (table: Table) => {
+  const columns = columnNames(table);
+  return { columns, timestamps: columns.filter((name) => isTimestampColumn(table, name)) };
+};
 const dbValue = (column: Column, value: unknown) =>
   column.kind === "json" && value !== null ? encodeJson(value) : value;
 const parameter = (column: Column, index: number) =>
@@ -472,13 +484,13 @@ export const make = Effect.gen(function* () {
       return yield* new ItemLimit({ maxItems: settings.maxItems });
     yield* byteLimit(ids, settings.batchBytes, "runtime.batch.bytes");
     if (ids.length === 0) return [];
-    const { rows } = yield* boundedRows(
-      sql,
-      `SELECT ${projection(table)}, row_number() OVER (ORDER BY stored."id") AS "__position" FROM ${qualified} AS stored WHERE stored."id" IN (${ids.map((_, index) => `$${index + 1}`).join(", ")})`,
-      ids,
-      settings.maxItems,
-      settings.resultBytes
-    );
+    const { rows } = yield* boundedRows(sql, {
+      query: `SELECT ${pageProjection(table)}, row_number() OVER (ORDER BY stored."id") AS "__position" FROM ${qualified} AS stored WHERE stored."id" IN (${ids.map((_, index) => `$${index + 1}`).join(", ")})`,
+      values: ids,
+      ...pageColumns(table),
+      size: settings.maxItems,
+      maxBytes: settings.resultBytes
+    });
     const byId = new Map(rows.map((row) => [row.id, { row, bytes: jsonBytes(row) }]));
     const result: Array<Row | null> = [];
     let bytes = 2;
@@ -760,13 +772,17 @@ export const make = Effect.gen(function* () {
           `${storageColumn(column)} ${order.toUpperCase()}${validValue(columnAt(table, column)!, null) ? " NULLS LAST" : ""}`
       )
       .join(", ");
-    const { rows: page, hasMore } = yield* boundedRows(
-      sql,
-      `SELECT ${projection(table)}, row_number() OVER (ORDER BY ${ordering}) AS "__position" FROM (SELECT * FROM ${qualified} AS stored${conditions.length === 0 ? "" : ` WHERE ${conditions.join(" AND ")}`} ORDER BY ${ordering} LIMIT $${values.length}) AS stored`,
+    const {
+      rows: page,
+      bytes,
+      hasMore
+    } = yield* boundedRows(sql, {
+      query: `SELECT ${pageProjection(table)}, row_number() OVER (ORDER BY ${ordering}) AS "__position" FROM (SELECT * FROM ${qualified} AS stored${conditions.length === 0 ? "" : ` WHERE ${conditions.join(" AND ")}`} ORDER BY ${ordering} LIMIT $${values.length}) AS stored`,
       values,
-      limit,
-      settings.resultBytes
-    );
+      ...pageColumns(table),
+      size: limit,
+      maxBytes: settings.resultBytes
+    });
     const last = page[page.length - 1];
     const cursor =
       hasMore && last !== undefined
@@ -779,7 +795,10 @@ export const make = Effect.gen(function* () {
           ).toString("base64url")
         : null;
     const result = { rows: page, cursor };
-    yield* byteLimit(result, settings.resultBytes, "runtime.result.bytes");
+    // Beside Postgres's text ours pads dates and spells out numbers like 1e+15, which never makes
+    // it four times longer, so only a page near the limit has to be written out to be measured.
+    if ((bytes + (cursor?.length ?? 0)) * 4 > settings.resultBytes)
+      yield* byteLimit(result, settings.resultBytes, "runtime.result.bytes");
     return result;
   });
   const list = Runtime.handler(

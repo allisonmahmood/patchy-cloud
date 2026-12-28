@@ -1,12 +1,13 @@
 import {
   canonicalArgs,
-  handlerArgsSchema,
+  handlerValueCheck,
   handlerValueSchema,
   limitRefusal,
   limitRefusalFields,
   RuntimeFailure,
   ServerCall,
   type HandlerDescriptor,
+  type HandlerSchema,
   type Manifest,
   type RuntimeMe,
   type ServerCallReply
@@ -152,7 +153,8 @@ const decodeJson = Schema.decodeUnknownEffect(Schema.Json);
 const decodeReply = Schema.decodeUnknownEffect(GuestProtocol.InvokeReply, {
   onExcessProperty: "error"
 });
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
+// Only measures what is already JSON, so it doesn't check that again.
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const encoder = new TextEncoder();
 const isExecutionError = Schema.is(Executor.ExecutionError);
 const isHandlerFailed = Schema.is(HandlerFailed);
@@ -174,14 +176,17 @@ interface RetainedAdmission {
   owners: number;
 }
 
-// These codecs are compiled once for each retained manifest/handler, not once per callback.
+// Compiled once for each retained manifest/handler, not once per callback.
+const validator = (descriptor: HandlerSchema, tables: (typeof Manifest.Type)["tables"]) => {
+  const passes = handlerValueCheck(descriptor, tables);
+  const decode = Schema.decodeUnknownEffect(handlerValueSchema(descriptor, tables), {
+    onExcessProperty: "error"
+  });
+  return (value: unknown) => (passes(value) ? Effect.void : Effect.asVoid(decode(value)));
+};
 const compile = (descriptor: HandlerDescriptor, manifest: typeof Manifest.Type) => ({
-  args: Schema.decodeUnknownEffect(handlerArgsSchema(descriptor.args, manifest.tables), {
-    onExcessProperty: "error"
-  }),
-  result: Schema.decodeUnknownEffect(handlerValueSchema(descriptor.result, manifest.tables), {
-    onExcessProperty: "error"
-  })
+  args: validator({ kind: "object", fields: descriptor.args }, manifest.tables),
+  result: validator(descriptor.result, manifest.tables)
 });
 
 // Only await the fiber, never its cancellation finalizers. A stuck SQL driver must
@@ -692,11 +697,13 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                     (cause) => new HandlerFailed({ correlationId: binding.correlationId, cause })
                   )
                 );
-              const value = yield* decodeJson(reply.ok ? reply.value : reply).pipe(
-                Effect.mapError(
-                  (cause) => new HandlerFailed({ correlationId: binding.correlationId, cause })
-                )
-              );
+              const value = reply.ok
+                ? reply.value
+                : yield* decodeJson(reply).pipe(
+                    Effect.mapError(
+                      (cause) => new HandlerFailed({ correlationId: binding.correlationId, cause })
+                    )
+                  );
               resultBytes = encoder.encode(encodeJson(value)).byteLength;
               const maximum = bounds[`${descriptor.kind}Result`];
               if (resultBytes > maximum)

@@ -43,7 +43,8 @@ export class CallbackJournalTimeout extends Schema.TaggedError<CallbackJournalTi
 const strict = { onExcessProperty: "error" } as const;
 const decodeCallback = Schema.decodeUnknownEffect(GuestProtocol.Callback, strict);
 const decodeJson = Schema.decodeUnknownEffect(Schema.Json);
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
+// Only measures what is already JSON, so it doesn't check that again.
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const Log = Schema.Struct({ message: Schema.String, details: Schema.optionalKey(Schema.Json) });
 const decodeLog = Schema.decodeUnknownEffect(Log, strict);
 const decodeAdoption = Schema.decodeUnknownEffect(FilePutUpload, strict);

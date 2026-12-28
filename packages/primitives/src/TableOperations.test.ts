@@ -21,6 +21,7 @@ import {
   boundsContract,
   expandedResultsContract,
   indexKeyContract,
+  pageTextContract,
   revisionsContract,
   operationsContract,
   memberAssignmentsContract,
@@ -76,6 +77,9 @@ it.layer(postgres)("TableOperations / Postgres", (it) => {
     "reports oversized explicit and implicit index keys without restricting unindexed values",
     () => indexKeyContract("cmp_dev"),
     60_000
+  );
+  it.effect("writes a page's values exactly as it writes one row's", () =>
+    pageTextContract("cmp_dev")
   );
   it.effect("generates UUIDv7 timestamps and independently varying random fields", () =>
     uuidContract("cmp_dev")
@@ -248,6 +252,7 @@ it.layer(
           yield* boundsContract("local-company");
           yield* expandedResultsContract("local-company");
           yield* indexKeyContract("local-company");
+          yield* pageTextContract("local-company");
         }).pipe(Effect.provide(local));
       }).pipe(Effect.scoped),
     60_000
