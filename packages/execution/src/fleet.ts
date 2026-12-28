@@ -306,6 +306,9 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
         acknowledgeReports: stats.reports.map((report) => report.reportId)
       });
   });
+  // Every stopped binding writes out whatever is pending, and one pass stops several at once: one
+  // writer at a time, or two read the same row before either marks it.
+  const emitLock = yield* Semaphore.make(1);
   const emitBindings = Effect.gen(function* () {
     for (const row of yield* store.pendingEvents(undefined)) {
       yield* checkHousekeeping;
@@ -330,7 +333,7 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
       );
       yield* store.markEvent(row.bindingId);
     }
-  });
+  }).pipe(emitLock.withPermits(1));
   const finishStop = Effect.fn("Fleet.finishStop")(function* (binding: FleetStore.Binding) {
     const now = yield* Clock.currentTimeMillis;
     if (!(yield* store.drained(binding, now))) return false;
