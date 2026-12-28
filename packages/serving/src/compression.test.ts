@@ -95,8 +95,17 @@ describe("compressed", () => {
       const whole = Buffer.concat(chunks);
       expect(gunzipSync(whole).toString()).toBe(events.join(""));
       expect(whole.byteLength).toBeLessThan(page.length / 10);
-      for (const accept of [undefined, "br", "gzip;q=0, br"])
-        expect(yield* send(response, accept)).toBe(response);
+      // What a browser decodes with, given it chunk by chunk as it arrives.
+      const browser = new Blob(chunks.map((chunk) => new Uint8Array(chunk)))
+        .stream()
+        .pipeThrough(new DecompressionStream("gzip"));
+      expect(yield* Effect.promise(() => new Response(browser).text())).toBe(events.join(""));
+      for (const accept of [undefined, "br", "gzip;q=0, br"]) {
+        const plain = yield* send(response, accept);
+        expect(plain.body).toBe(response.body);
+        expect(plain.headers).not.toHaveProperty("content-encoding");
+        expect(plain.headers.vary).toBe("Accept-Encoding");
+      }
     })
   );
 
@@ -109,6 +118,16 @@ describe("compressed", () => {
         HttpServerResponse.text(page, {
           contentType: "text/html",
           headers: { "content-encoding": "br" }
+        }),
+        // Someone's upload, whatever type they gave it.
+        HttpServerResponse.text(page, {
+          contentType: "application/json",
+          headers: { "content-disposition": "attachment" }
+        }),
+        // Its route looked at the request and chose to send it plain.
+        HttpServerResponse.text(page, {
+          contentType: "text/html",
+          headers: { vary: "Accept-Encoding" }
         })
       ])
         expect(yield* send(response, "br")).toBe(response);

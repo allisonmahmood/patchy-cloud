@@ -16,15 +16,15 @@ export const serveAsset = ({ text, digest }: Asset) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const current = new URL(request.url, "http://localhost").searchParams.get("v") === digest;
-    const etag = `"${digest}"`;
+    // Weak: it names the script, not the bytes of whichever coding it is sent in.
+    const etag = `W/"${digest}"`;
     const headers = {
       "cache-control": current ? "public, max-age=31536000, immutable" : "no-cache",
       etag,
       "x-content-type-options": "nosniff"
     };
-    // A proxy that compresses on the way weakens the tag it passes on.
-    return request.headers["if-none-match"]?.replace(/^W\//, "") === etag
-      ? HttpServerResponse.empty({ status: 304, headers })
+    return request.headers["if-none-match"] === etag
+      ? HttpServerResponse.empty({ status: 304, headers: { ...headers, vary: "Accept-Encoding" } })
       : HttpServerResponse.text(text, { contentType: "text/javascript", headers });
   });
 

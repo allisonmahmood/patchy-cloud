@@ -132,34 +132,37 @@ const gzipEvents = <E, R>(events: Stream.Stream<Uint8Array, E, R>) =>
 
 /**
  * Compresses the pages, JSON and event streams a request can take compressed, whatever route made
- * them. A body already encoded, a file or any other stream goes out as it is. Private pages are safe to compress: none
+ * them. A file goes out as it is, whatever type it was uploaded as: one that doesn't compress would
+ * grow past the size a page may receive. So does any other stream, and a body whose route already
+ * chose its coding, which its `Vary` says. Private pages are safe to compress: none
  * carries a token an attacker could guess at from its length, and another site's requests for one
- * go without the session's cookie, apart from a visible navigation.
+ * go without the session's cookie, apart from a visible navigation. What is left is someone who can
+ * watch the encrypted traffic and also write into a tool's rows, guessing at the rows beside them
+ * from the size of one answer after another.
  */
 export const compressed = HttpMiddleware.make((httpEffect) =>
   Effect.gen(function* () {
     const response = yield* httpEffect;
     const { body } = response;
-    if (response.headers["content-encoding"] !== undefined) return response;
+    const { vary, "content-disposition": file, "content-encoding": encoded } = response.headers;
+    if (file !== undefined || encoded !== undefined || /\baccept-encoding\b/i.test(vary ?? ""))
+      return response;
     const request = yield* HttpServerRequest.HttpServerRequest;
+    const varied = HttpServerResponse.setHeader(
+      response,
+      "vary",
+      vary === undefined ? "Accept-Encoding" : `${vary}, Accept-Encoding`
+    );
     if (body._tag === "Stream" && body.contentType.startsWith("text/event-stream"))
       return negotiate(request.headers["accept-encoding"], ["gzip"]) === "identity"
-        ? response
-        : response.pipe(
+        ? varied
+        : varied.pipe(
             HttpServerResponse.setBody(HttpBody.stream(gzipEvents(body.stream), body.contentType)),
             HttpServerResponse.setHeader("content-encoding", "gzip")
           );
     if (body._tag !== "Uint8Array" || body.body.byteLength < worthwhile) return response;
     const effort = effortOf(body.contentType);
     if (effort === undefined) return response;
-    const { vary } = response.headers;
-    const varied = /\baccept-encoding\b/i.test(vary ?? "")
-      ? response
-      : HttpServerResponse.setHeader(
-          response,
-          "vary",
-          vary === undefined ? "Accept-Encoding" : `${vary}, Accept-Encoding`
-        );
     const coding = negotiate(request.headers["accept-encoding"]);
     if (coding === "identity") return varied;
     const bytes = yield* onThreadpool(
