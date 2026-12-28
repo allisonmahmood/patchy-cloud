@@ -108,6 +108,31 @@ async function treeFiles(root: string, prefix = ""): Promise<Map<string, Buffer>
   return files;
 }
 
+/**
+ * Make `target` hold exactly `source`'s files, and answer the names that differed. Each changed file
+ * is moved over the one it replaces, so none is ever missing: a running `patchy dev` rebuilds the
+ * moment a file its page reads changes, and one absent from that build is never watched again.
+ */
+async function replaceTree(source: string, target: string): Promise<string[]> {
+  const before = await treeFiles(target);
+  const after = await treeFiles(source);
+  const changed = [...new Set([...before.keys(), ...after.keys()])].filter((name) => {
+    const old = before.get(name);
+    const next = after.get(name);
+    return !old || !next || !old.equals(next);
+  });
+  for (const name of changed) {
+    if (!after.has(name)) continue;
+    const file = path.join(target, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.rename(path.join(source, name), file);
+  }
+  // Removals come last: until the new files are in place, the old ones can still name these.
+  for (const name of changed) if (!after.has(name)) await fs.rm(path.join(target, name));
+  if (after.size === 0) await fs.rm(target, { recursive: true, force: true });
+  return changed;
+}
+
 /** A repo-local backup and staged set. Only this object owns rollback and activation. */
 export class ManagedProject {
   private readonly snapshots = new Map<string, boolean>();
@@ -306,21 +331,11 @@ export class ManagedProject {
     const skills: string[] = [];
     for (const root of roots) {
       const target = await safePath(this.root, root);
-      const before = await treeFiles(path.join(this.temporary, "before", root));
-      const after = await treeFiles(path.join(this.temporary, "stage", root));
-      const changed = [...new Set([...before.keys(), ...after.keys()])].filter((name) => {
-        const old = before.get(name);
-        const next = after.get(name);
-        return !old || !next || !old.equals(next);
-      });
-      if (root === "patchy/_generated") generated.push(...changed.map((name) => `${root}/${name}`));
-      else if (changed.length > 0) skills.push(root.split("/")[2]!);
       await this.parents(root);
       this.mutated.add(root);
-      await fs.rm(target, { recursive: true, force: true });
-      const source = path.join(this.temporary, "stage", root);
-      if (await info(source)) await fs.rename(source, target);
-      // Identical contents are not reported as changes, even when their managed root is activated.
+      const changed = await replaceTree(path.join(this.temporary, "stage", root), target);
+      if (root === "patchy/_generated") generated.push(...changed.map((name) => `${root}/${name}`));
+      else if (changed.length > 0) skills.push(root.split("/")[2]!);
     }
     const createdFixtures: string[] = [];
     for (const { path: fixture, contents } of fixtures) {
@@ -362,14 +377,10 @@ export class ManagedProject {
         for (const [name, existed] of this.snapshots) {
           if (!this.mutated.has(name)) continue;
           const target = await safePath(this.root, name);
-          await fs.rm(target, { recursive: true, force: true });
-          if (existed) {
-            await this.parents(name);
-            await fs.cp(path.join(this.temporary, "before", name), target, {
-              recursive: true,
-              preserveTimestamps: true
-            });
-          }
+          const backup = path.join(this.temporary, "before", name);
+          if (!existed) await fs.rm(target, { recursive: true, force: true });
+          else if ((await fs.lstat(backup)).isDirectory()) await replaceTree(backup, target);
+          else await fs.rename(backup, target);
         }
         if (this.installed) {
           const modules = await safePath(this.root, "node_modules");
