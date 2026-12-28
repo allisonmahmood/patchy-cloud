@@ -922,12 +922,15 @@ export const make = Effect.gen(function* () {
         }
       }))
     );
-  const pendingEvents = SqlSchema.findAll({
+  // Marks and returns each finished binding whose event nobody has taken, so of all the hosts and
+  // fibers asking at once exactly one records it. The history row stays the durable record.
+  const takeEvents = SqlSchema.findAll({
     Request: Schema.Void,
     Result: History,
-    execute: () => sql`SELECT ${historyColumns}
-      FROM execution_binding_history h JOIN execution_tasks t ON t.task_id = h.task_id
-      WHERE h.released_at IS NOT NULL AND NOT h.event_emitted`
+    execute: () => sql`UPDATE execution_binding_history h SET event_emitted = true
+      FROM execution_tasks t
+      WHERE t.task_id = h.task_id AND h.released_at IS NOT NULL AND NOT h.event_emitted
+      RETURNING ${historyColumns}`
   });
   // A task's CPU units, for the process events its supervisor reports.
   const taskCpu = (taskId: string) =>
@@ -935,8 +938,6 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(decodeCpus),
       Effect.map((rows) => rows[0]?.cpu)
     );
-  const markEvent = (bindingId: number) =>
-    sql`UPDATE execution_binding_history SET event_emitted = true WHERE binding_id = ${bindingId}`;
   // Immutable version numbers, not the served pointer or lifecycle revision:
   // rollback and sharing changes must not clear a pause. Read this on every host.
   const syncPublish = (company: string, patch: string) => sql`INSERT INTO execution_breakers
@@ -1038,9 +1039,8 @@ export const make = Effect.gen(function* () {
     fenceSmallSpare,
     sweepWaits,
     target,
-    pendingEvents,
+    takeEvents,
     taskCpu,
-    markEvent,
     pausedUntil,
     report,
     peak

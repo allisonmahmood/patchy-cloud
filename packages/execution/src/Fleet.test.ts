@@ -15,6 +15,7 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import { registry } from "@patchy/limits/registry";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -36,6 +37,8 @@ import * as ActiveMembersTest from "./test/activeMembers.js";
 import * as MemoryTasks from "./test/memoryTasks.js";
 import { NodeCryptography } from "@patchy/core";
 
+/** How long a company's task outlives its last document or page call. */
+const documentsIdle = registry["execution.company.idle"].default;
 const callbackUrl = "http://127.0.0.1:32127/callback";
 const source = `let count = 0; export default { async fetch(request) {
   const input = await request.json();
@@ -469,7 +472,7 @@ it.layer(services)("host fleet controller", (it) => {
   );
 
   it.effect(
-    "counts an active document or an admitted invocation on another host before the thirty-minute idle window",
+    "counts an active document or an admitted invocation on another host before the idle window",
     () =>
       Effect.gen(function* () {
         const { companyId, provider, left, right, bundle } = yield* setupMemory("idle");
@@ -480,7 +483,7 @@ it.layer(services)("host fleet controller", (it) => {
           provider.list,
           (tasks) => tasks.find((task) => task.taskId === bound.taskId)?.state
         );
-        yield* TestClock.adjust(30 * 60_000);
+        yield* TestClock.adjust(documentsIdle);
         yield* left.housekeeping();
         assert.strictEqual(yield* state, "running");
         const admission = yield* right.lifecycle.acquire(companyId, bundle.patchId, "page");
@@ -490,7 +493,7 @@ it.layer(services)("host fleet controller", (it) => {
         assert.strictEqual(yield* state, "running");
         yield* admission.release;
         yield* left.housekeeping();
-        yield* TestClock.adjust(30 * 60_000 - 1);
+        yield* TestClock.adjust(documentsIdle - 1);
         yield* left.housekeeping();
         assert.strictEqual(
           (yield* provider.list).find((task) => task.taskId === admission.binding.taskId)?.state,
@@ -547,7 +550,7 @@ it.layer(services)("host fleet controller", (it) => {
   );
 
   it.effect(
-    "runs an agent's minute beside a tab's thirty minutes, never touching it, and releases after both",
+    "runs an agent's minute beside a tab's window, never touching it, and releases after both",
     () =>
       Effect.gen(function* () {
         const { companyId, provider, left, right, bundle } = yield* setupMemory("two-clocks");
@@ -576,15 +579,15 @@ it.layer(services)("host fleet controller", (it) => {
         yield* TestClock.adjust(2 * 60_000);
         yield* keeper.housekeeping();
         assert.strictEqual(yield* state, "running");
-        // The tab lets go, and the next pass starts its thirty minutes; an agent calls near their end.
+        // The tab lets go, and the next pass starts its window; an agent calls near its end.
         yield* Scope.close(document, Exit.void);
         yield* keeper.housekeeping();
-        yield* TestClock.adjust(29 * 60_000 + 30_000);
+        yield* TestClock.adjust(documentsIdle - 30_000);
         yield* agentCall;
         yield* TestClock.adjust(30_000);
         yield* keeper.housekeeping();
         assert.strictEqual(yield* state, "running");
-        // Had the call restarted the tab's clock, the company would stay another half hour.
+        // Had the call restarted the tab's clock, the company would stay another whole window.
         yield* TestClock.adjust(30_000 - 1);
         yield* keeper.housekeeping();
         assert.strictEqual(yield* state, "running");
@@ -723,7 +726,7 @@ it.layer(services)("host fleet controller", (it) => {
     }).pipe(Effect.scoped)
   );
 
-  it.effect("starts a tab's thirty minutes when it leaves, whatever agent work is in flight", () =>
+  it.effect("starts a tab's window when it leaves, whatever agent work is in flight", () =>
     Effect.gen(function* () {
       const { companyId, provider, left, right, bundle } = yield* setupMemory("tab-leaves");
       const document = yield* Scope.make();
@@ -738,7 +741,7 @@ it.layer(services)("host fleet controller", (it) => {
       yield* Scope.close(document, Exit.void);
       yield* left.housekeeping();
       yield* admission.release;
-      yield* TestClock.adjust(30 * 60_000 - 1);
+      yield* TestClock.adjust(documentsIdle - 1);
       yield* left.housekeeping();
       assert.strictEqual(yield* state, "running");
       yield* TestClock.adjust(1);
@@ -772,7 +775,7 @@ it.layer(services)("host fleet controller", (it) => {
   );
 
   it.effect(
-    "starts a document's thirty minutes no earlier than the first pass to find it gone",
+    "starts a document's window no earlier than the first pass to find it gone",
     () =>
       Effect.gen(function* () {
         const { sql, companyId, provider, left, bundle } = yield* setupMemory("vanished");
@@ -788,7 +791,7 @@ it.layer(services)("host fleet controller", (it) => {
           WHERE task_id = ${admission.binding.taskId}`;
         yield* left.housekeeping();
         assert.strictEqual(yield* state, "running");
-        yield* TestClock.adjust(30 * 60_000 - 1);
+        yield* TestClock.adjust(documentsIdle - 1);
         yield* left.housekeeping();
         assert.strictEqual(yield* state, "running");
         yield* TestClock.adjust(1);
@@ -886,7 +889,7 @@ it.layer(services)("host fleet controller", (it) => {
       yield* Scope.close(document, Exit.void);
       yield* Scope.close(held, Exit.void);
       yield* left.housekeeping();
-      yield* TestClock.adjust(30 * 60_000 - 1);
+      yield* TestClock.adjust(documentsIdle - 1);
       yield* left.housekeeping();
       assert.strictEqual(yield* state, "running");
       yield* TestClock.adjust(1);
@@ -909,11 +912,12 @@ it.layer(services)("host fleet controller", (it) => {
       );
       // The window starts at the first pass to find no document, and a prewarm doesn't move it.
       yield* left.housekeeping();
-      yield* TestClock.adjust(29 * 60_000);
+      yield* TestClock.adjust(documentsIdle - 60_000);
       const held = yield* Scope.make();
       const prewarmed = yield* left.lifecycle.prewarm(companyId).pipe(Scope.provide(held));
       assert.strictEqual(prewarmed.found, "bound");
-      yield* TestClock.adjust(2 * 60_000);
+      // Past the window from where it started, and short of one a prewarm had restarted.
+      yield* TestClock.adjust(90_000);
       yield* left.housekeeping();
       assert.strictEqual(yield* state, "running");
       yield* Scope.close(held, Exit.void);
@@ -3367,6 +3371,29 @@ const capturedLogs = () => {
   return { lines, layer, budget };
 };
 
+it.layer(services)("recording what a box was used for", (it) => {
+  it.effect("gives each finished binding's event to one of the hosts asking at once", () =>
+    Effect.gen(function* () {
+      const { companyId, bundle, left, sql } = yield* setupMemory("event-once");
+      const admission = yield* left.lifecycle.acquire(companyId, bundle.patchId, "page");
+      yield* admission.release;
+      yield* left.drainTask(admission.binding.taskId);
+      yield* left.housekeeping();
+      yield* sql`UPDATE execution_binding_history SET event_emitted = false
+        WHERE company_id = ${companyId}`;
+      const store = yield* FleetStore.make;
+      const taken = yield* Effect.all(
+        Array.from({ length: 4 }, () => store.takeEvents(undefined)),
+        { concurrency: "unbounded" }
+      );
+      assert.deepStrictEqual(
+        taken.flat().map((event) => event.companyId),
+        [companyId]
+      );
+    }).pipe(Effect.scoped)
+  );
+});
+
 it.layer(services)("small boxes for one-member companies", (it) => {
   it.effect("runs as today with small boxes off, a starting row from before sizes included", () =>
     Effect.gen(function* () {
@@ -3486,6 +3513,13 @@ it.layer(services)("small boxes for one-member companies", (it) => {
           yield* addCompany(other);
           yield* addMember(companyId, "usr_small_fallback_a");
           yield* addMember(other, "usr_small_fallback_b");
+          // Half the full box's window, so each is seen to keep its own.
+          yield* (yield* OperatingLimits.OperatingLimits).setOverride({
+            companyId: other,
+            limitId: "execution.company.smallIdle",
+            value: documentsIdle / 2,
+            actor: "test"
+          });
           const store = yield* FleetStore.make;
           const wakes = Effect.gen(function* () {
             const measured = yield* store.target(
@@ -3512,13 +3546,13 @@ it.layer(services)("small boxes for one-member companies", (it) => {
               provider.list,
               (tasks) => tasks.find((task) => task.taskId === taskId)?.state
             );
-          // The tail follows the box: ten minutes on the small one, thirty on the full one.
+          // Each box keeps its own size's window.
           yield* left.housekeeping();
-          yield* TestClock.adjust(10 * 60_000);
+          yield* TestClock.adjust(documentsIdle / 2);
           yield* left.housekeeping();
           assert.strictEqual(yield* state(small.binding.taskId), "stopped");
           assert.strictEqual(yield* state(fallback.binding.taskId), "running");
-          yield* TestClock.adjust(20 * 60_000);
+          yield* TestClock.adjust(documentsIdle / 2);
           yield* left.housekeeping();
           assert.strictEqual(yield* state(fallback.binding.taskId), "stopped");
           const bindings = captured.records.flatMap((event) =>

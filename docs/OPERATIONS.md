@@ -595,7 +595,7 @@ fields @timestamp, replica, refusal, documentConnected, streamId, currentStreamI
 While a tier 2 version has a connected, active document on a host, that host
 touches its process before each idle window ends, and a document's first stream
 warms the version once it is ready (ADR-0012 › Fleet controller). A document stays
-active until `execution.document.idle` (ten minutes, overridable per company)
+active until `execution.document.idle` (three minutes, overridable per company)
 passes without a change to its desired set or a call from its viewer; then it lets
 go of the version and its company task, and its next activity takes both back.
 Each host emits one `type: "keepalive"` event per company version when its last
@@ -1905,9 +1905,8 @@ keep the new slot.
 ### Small boxes
 
 A company with exactly one active member can run on a small box: the exec task
-definition launched at half a vCPU (512 CPU units) with the same 2 GiB, released
-ten minutes after its last tab lets go (`execution.company.smallIdle`) rather than
-thirty. A full launch sends the request it always has; a small one adds only the
+definition launched at half a vCPU (512 CPU units) with the same 2 GiB. Its idle window is a
+limit of its own (`execution.company.smallIdle`), two minutes like the full box's. A full launch sends the request it always has; a small one adds only the
 task-level `cpu` and `memory` overrides. One switch, the `small_boxes` flag on the
 platform database's `execution_rollout` row, turns this on for every host at once,
 whatever release it runs, with no deploy. Production has had it on since
@@ -1928,7 +1927,7 @@ switch and the current revision in the one statement that picks and binds its
 spare, taking no lock on the rollout row, so a flip or a promotion never waits for
 a claim. With it on, exactly one member is small, anything else full. A team never
 takes a small spare, and a one-member company takes a ready full spare when no
-small one is ready, keeping the thirty-minute tail on that box. The current
+small one is ready. The current
 revision keeps `execution.pool.smallSpares` small spares (two) beside the full
 floor; they are reserved only when no full deficit was refused for budget in that
 pass, and none is ever stopped to make room for a full one. Small spares of any
