@@ -459,20 +459,22 @@ export const make = Effect.gen(function* () {
     rows: readonly Row[]
   ) {
     // Asked of the table itself, which keeps the columns and unique indexes an older version of
-    // the patch defined: what defaults may add to each row, so a statement's reply stays near its
-    // share, and whether a time it fills in must be unique.
+    // the patch defined: what names and defaults add to each row, so a statement's reply stays near
+    // its share, and whether a time it fills in must be unique.
     const [filled = { bytes: 0, uniqueTime: false }] =
       rows.length === 1
         ? []
         : yield* queryRows(
             sql,
-            `SELECT COALESCE(sum(octet_length(pg_get_expr(d.adbin, d.adrelid))), 0)::integer AS bytes,
-              COALESCE(bool_or(a.atttypid = 'timestamptz'::regtype AND EXISTS (
+            `SELECT sum(octet_length(a.attname)
+                + COALESCE(octet_length(pg_get_expr(d.adbin, d.adrelid)), 0) + 8)::integer AS bytes,
+              bool_or(a.atthasdef AND a.atttypid = 'timestamptz'::regtype AND EXISTS (
                 SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisunique
                   AND a.attnum = ANY(i.indkey)
-              )), false) AS "uniqueTime"
-            FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-            WHERE a.attrelid = $1::regclass AND NOT a.attisdropped`,
+              )) AS "uniqueTime"
+            FROM pg_attribute a
+            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped`,
             [qualified]
           ).pipe(Effect.map((rows) => decodeFilled(rows)));
     const alone = rows.length === 1 || filled.uniqueTime;
