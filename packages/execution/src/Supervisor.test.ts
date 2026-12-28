@@ -1444,7 +1444,7 @@ it.live(
 );
 
 it.live(
-  "leaves an idle process be for seconds and probes one with a call in flight every tick",
+  "probes an idle process every ten seconds and one with a call in flight every tick",
   () =>
     Effect.gen(function* () {
       const reached = Promise.withResolvers<void>();
@@ -1467,8 +1467,10 @@ it.live(
         operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
       }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
       const loaded = yield* bind(supervisor, "ver_watched");
+      // One more as it goes idle, for the memory loading left.
+      yield* Effect.sleep(1_000);
       probes = 0;
-      yield* Effect.sleep(3_000);
+      yield* Effect.sleep(10_500);
       const idle = probes;
       const running = yield* supervisor
         .invoke(invocation(loaded, host.url, "callback"))
@@ -1480,8 +1482,9 @@ it.live(
       held!.setHeader("content-type", "application/json");
       held!.end(JSON.stringify({ ok: true, value: "released" }));
       yield* Fiber.join(running);
-      // At most one over 120 idle ticks; nearly one a tick over 80 busy ones.
-      expect(idle).toBeLessThanOrEqual(1);
+      // One in ten seconds of idle ticks; nearly one a tick over 80 busy ones.
+      expect(idle).toBeGreaterThanOrEqual(1);
+      expect(idle).toBeLessThanOrEqual(2);
       expect(busy).toBeGreaterThan(40);
     }).pipe(
       Effect.scoped,
