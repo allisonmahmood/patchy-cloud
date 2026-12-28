@@ -135,11 +135,19 @@ async function replaceTree(source: string, target: string): Promise<string[]> {
     await fs.rm(path.join(target, name), { recursive: true });
     for (const inside of before.keys()) if (inside.startsWith(`${name}/`)) before.delete(inside);
   }
-  await fs.mkdir(target, { recursive: true });
-  for (const [name, next] of after)
-    if (next === null) await fs.mkdir(path.join(target, name), { recursive: true });
-    else if (changed.includes(name))
-      await fs.rename(path.join(source, name), path.join(target, name));
+  const created: string[] = [];
+  for (const [name, next] of [["", null] as const, ...after]) {
+    const to = path.join(target, name);
+    if (next !== null) {
+      if (changed.includes(name)) await fs.rename(path.join(source, name), to);
+    } else if (!(await info(to))) {
+      await fs.mkdir(to);
+      created.push(name);
+    }
+  }
+  // Once filled, since a folder may not let its owner write to it.
+  for (const name of created.reverse())
+    await fs.chmod(path.join(target, name), (await fs.stat(path.join(source, name))).mode);
   // Removals come last: until the new files are in place, the old ones can still name these.
   for (const name of before.keys())
     if (!after.has(name)) await fs.rm(path.join(target, name), { recursive: true, force: true });
