@@ -17,7 +17,7 @@ import {
   SetupLinks,
   SetupPrompts
 } from "@patchy/auth";
-import { escapeAttribute, isPage } from "@patchy/core";
+import { asset, escapeAttribute, isPage } from "@patchy/core";
 import { ConnectionAttention } from "@patchy/integrations";
 import { GuestGrants, Patches } from "@patchy/patches";
 import { Limits } from "@patchy/limits";
@@ -33,6 +33,7 @@ import {
   renderWatch,
   type SetupState
 } from "./guide.js";
+import { serveAsset } from "./Assets.js";
 import { renderHome, renderPublishedNote } from "./home.js";
 import {
   asked,
@@ -309,7 +310,7 @@ const guideSteps = Effect.fn("HomePages.guideSteps")(function* () {
       "x-content-type-options": "nosniff",
       // It carries the inline confirmation, so nothing may frame it or post its forms elsewhere.
       "content-security-policy":
-        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     }
   });
 });
@@ -361,14 +362,7 @@ const guideNewLine = Effect.fn("HomePages.guideNewLine")(function* () {
 /** Home itself is the server's to register (`index`); these are the guide's routes. */
 export const layer: Routes = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    yield* router.add(
-      "GET",
-      guideScriptPath,
-      HttpServerResponse.text(guideScript, {
-        contentType: "text/javascript",
-        headers: { "cache-control": "no-cache", "x-content-type-options": "nosniff" }
-      })
-    );
+    yield* router.add("GET", guideScriptPath, serveAsset(asset(guideScriptPath, guideScript)));
     yield* router.add(
       "GET",
       "/guide",

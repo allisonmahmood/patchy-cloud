@@ -1,8 +1,4 @@
-/** Where the portal serves `uiScript`, outside the viewer gate; "assets" is a reserved company handle. */
-export const uiScriptPath = "/assets/ui.js";
-
-/** Every first-party page with a form or a dialog loads the enhancer; `pageResponse` puts it in. */
-export const uiScriptTag = `<script defer src="${uiScriptPath}"></script>`;
+import { asset } from "../asset.js";
 
 /**
  * What script adds to pages that work without it.
@@ -29,7 +25,7 @@ export const uiScriptTag = `<script defer src="${uiScriptPath}"></script>`;
  * - **Change bars** (`changeBar`) count their form's boxes that differ from their saved state as
  *   they change, in `changeSummary`'s words, and hide while nothing changed.
  */
-export const uiScript = `(() => {
+const uiScript = `(() => {
   const RETURN = "patchy:return-focus";
   const LAST = "patchy:last-link";
   const here = () => location.pathname + location.search;
@@ -253,3 +249,9 @@ export const uiScript = `(() => {
       });
 })();
 `;
+
+/** The portal serves it, outside the viewer gate; "assets" is a reserved company handle. */
+export const uiAsset = asset("/assets/ui.js", uiScript);
+
+/** Every first-party page with a form or a dialog loads the enhancer; `pageResponse` puts it in. */
+export const uiScriptTag = `<script defer src="${uiAsset.src}"></script>`;

@@ -8,7 +8,7 @@ import {
   chip,
   type Column,
   copyLine,
-  copyScriptPath,
+  copyScriptTag,
   dateLabel,
   daysLeft,
   emptyState,
@@ -473,7 +473,7 @@ export const renderAllPatches = (input: {
   return indexPage({
     title: "All patches",
     toolbar: `${filter}${searched}`,
-    content: `${entries.length ? content : `<div class="box">${missing}</div>`}<script defer src="${copyScriptPath}"></script>`,
+    content: `${entries.length ? content : `<div class="box">${missing}</div>`}${copyScriptTag}`,
     ...(pages > 1
       ? {
           pagination: `<span>${from}–${from + shown.length - 1} of ${entries.length}</span><span class="cluster">${current > 1 ? linkButton("Previous", listPath(listing, current - 1), { size: "sm" }) : ""}${current < pages ? linkButton("Next", listPath(listing, current + 1), { size: "sm" }) : ""}</span>`

@@ -9,7 +9,7 @@ import {
   searchField,
   tileOptions
 } from "../components.js";
-import { copyLine, copyScriptPath } from "../copy-line.js";
+import { copyLine, copyScriptTag } from "../copy-line.js";
 import { displayFont, hasDisplayFont } from "../fonts.js";
 import { tokens } from "../styles/tokens.js";
 import { escapeHtml } from "../escape.js";
@@ -1210,7 +1210,7 @@ const flowParts = demo(
 const system = indexPage({
   title: "The system",
   meta: ["Every first-party page composes these parts and one of five templates"],
-  content: `${templatesSection}${type}${colours}${buttons}${fields}${choices}${checklistDemo}${status}${feedback}${navigation}${lists}${wideParts}${homeParts}${detailParts}${headers}${cards}${roster}${disclosures}${changes}${marks}${setupSteps}${flowParts}${doorParts}<script defer src="${copyScriptPath}"></script>`
+  content: `${templatesSection}${type}${colours}${buttons}${fields}${choices}${checklistDemo}${status}${feedback}${navigation}${lists}${wideParts}${homeParts}${detailParts}${headers}${cards}${roster}${disclosures}${changes}${marks}${setupSteps}${flowParts}${doorParts}${copyScriptTag}`
 });
 
 const sampleRows = ["kudos", "new-business", "spend"].map((name) => [

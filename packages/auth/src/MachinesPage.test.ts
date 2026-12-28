@@ -21,7 +21,7 @@ import * as MachineTokens from "./MachineTokens.js";
 import * as Receipt from "./Receipt.js";
 import * as Session from "./Session.js";
 import { clerkEnv, signedInCookies, signSession } from "./testing.js";
-import { NodeCryptography, switcherRelay } from "@patchy/core";
+import { copyScriptTag, NodeCryptography, switcherRelay } from "@patchy/core";
 
 const env = clerkEnv();
 const base = env.PATCHY_PUBLIC_BASE_URL!;
@@ -230,7 +230,7 @@ it.layer(services)("Your agents", (it) => {
       assert.notInclude(main, 'aria-current="step"');
       // Choosing is a link: the page runs no inline script beyond the switcher relay every page
       // carries, only the shell's copy buttons.
-      assert.include(claude, '<script defer src="/assets/copy.js"></script>');
+      assert.include(claude, copyScriptTag);
       assert.notMatch(claude.replace(switcherRelay, ""), /<script(?![^>]*\bsrc=)/);
       assert.include(claude, '<a class="app-place" href="/agents" aria-current="page">');
 

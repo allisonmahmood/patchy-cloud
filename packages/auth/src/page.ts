@@ -148,7 +148,7 @@ export function pageResponse(
         "x-content-type-options": "nosniff",
         "content-security-policy": [
           "default-src 'none'",
-          "style-src 'unsafe-inline'",
+          "style-src 'self' 'unsafe-inline'",
           "img-src https: data:",
           // The app's fonts, from core's committed files at their digest URLs.
           "font-src 'self'",

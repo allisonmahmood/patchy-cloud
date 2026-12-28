@@ -16,7 +16,7 @@ import {
   card,
   choiceGroup,
   copyButton,
-  copyScriptPath,
+  copyScriptTag,
   type Column,
   dateLabel,
   dialog,
@@ -428,7 +428,7 @@ const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
   return {
     title: "Agent access",
     ...page,
-    body: `${page.body}<script defer src="${copyScriptPath}"></script>`,
+    body: `${page.body}${copyScriptTag}`,
     ...(refused ? { status: refused.status } : {})
   };
 });

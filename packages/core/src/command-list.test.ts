@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { commandGroup, commandIcon, commandList, commandRow, kbd } from "./command-list.js";
-import { appStyles, htmlPage, servedStyles } from "./html.js";
+import { appStyles, servedStyles } from "./html.js";
 import { patchMark } from "./patch-marks.js";
 
 describe("the command list", () => {
@@ -100,6 +100,5 @@ describe("the command list", () => {
         .trim();
       expect(rules, first).toContain(first);
     }
-    expect(htmlPage({ title: "Home", body: "" })).toContain(appStyles);
   });
 });

@@ -22,7 +22,10 @@ describe("a first-party page", () => {
   it("draws in Geist, fetched with the document", () => {
     const html = htmlPage({ title: "Sign in", body: "<main>Hello</main>" });
     expect(html).toContain(fontPreload);
-    expect(html).toContain(appStyles);
+    // One stylesheet, fetched once by the address that names its bytes, never in the page.
+    const digest = createHash("sha256").update(appStyles).digest("hex");
+    expect(html).toContain(`<link rel="stylesheet" href="/~shell/app.css?v=${digest}">`);
+    expect(html).not.toContain("<style");
     expect(appStyles).toMatch(/--font-ui: "Geist", "Geist Fallback"/);
     expect(appStyles).toMatch(/--font-mono: "Geist Mono"/);
     expect(appStyles).toContain('@font-face { font-family: "Geist";');

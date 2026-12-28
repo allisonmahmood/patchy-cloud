@@ -13,6 +13,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { capBody } from "@patchy/api";
 import { pageResponse, RequireSession, Session } from "@patchy/auth";
 import {
+  asset,
   behindTheScenes,
   changeEntry,
   emptyState,
@@ -23,6 +24,7 @@ import {
   WhatsNewLinks
 } from "@patchy/core";
 import { type Companies, Users } from "@patchy/companies";
+import { serveAsset } from "./Assets.js";
 import { errors } from "./shared/handlers.js";
 
 const monthNames = [
@@ -263,10 +265,7 @@ export const layer: Layer.Layer<
     yield* router.add(
       "GET",
       "/whats-new/bell.js",
-      HttpServerResponse.text(bellScript, {
-        contentType: "text/javascript",
-        headers: { "cache-control": "no-cache", "x-content-type-options": "nosniff" }
-      })
+      serveAsset(asset("/whats-new/bell.js", bellScript))
     );
     // No session: the website fetches it server-side, so it needs no CORS either.
     yield* router.add(

@@ -12,7 +12,7 @@ import {
   codeRow,
   card as uiCard,
   copyButton,
-  copyScriptPath,
+  copyScriptTag,
   dateLabel,
   detailPage,
   dialog,
@@ -227,9 +227,7 @@ export const renderPatchPage = (frame: PatchFrame): Template => {
     main: frame.main,
     ...(frame.aside === undefined || frame.aside === "" ? {} : { aside: frame.aside })
   });
-  return live
-    ? { ...page, body: `${page.body}<script defer src="${copyScriptPath}"></script>` }
-    : page;
+  return live ? { ...page, body: `${page.body}${copyScriptTag}` } : page;
 };
 
 /** Who can open it: everyone at the company, its teams or anyone, once it's back if it's off. */

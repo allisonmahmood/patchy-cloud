@@ -48,6 +48,9 @@ describe("the app's fonts", () => {
     const drawn = withoutAppAssets(page);
     expect(drawn).not.toMatch(/@font-face|rel="preload"|\/assets\/fonts\//);
     expect(drawn).toContain("<main>Gone</main>");
+    // Its styles come with it, since that policy admits no stylesheet either.
+    expect(drawn).not.toContain('<link rel="stylesheet"');
+    expect(drawn).toContain("--font-ui:");
   });
 });
 

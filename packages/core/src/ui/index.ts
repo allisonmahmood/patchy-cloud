@@ -32,7 +32,7 @@ export {
 export type { ChipChoice, GroupedRow } from "./detail.js";
 export { answerPair, canList, doorCard, meet, verificationCode } from "./door.js";
 export type { Party } from "./door.js";
-export { uiScript, uiScriptPath, uiScriptTag } from "./enhancer.js";
+export { uiAsset, uiScriptTag } from "./enhancer.js";
 export { attentionRow } from "./attention.js";
 export { copyButton } from "./copy-button.js";
 export { region } from "./region.js";
