@@ -69,6 +69,9 @@ type Fields = Readonly<Record<string, unknown>>;
 const isFields = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const present = (value: Fields, key: string) => Object.hasOwn(value, key);
+/** `every`, but an empty slot counts: it is skipped otherwise, and JSON writes it as null. */
+const isEvery = (values: readonly unknown[], check: (value: unknown) => boolean) =>
+  Array.from(values).every(check);
 /** Each kind's own key beside `kind`, `optional` and `description`. */
 const ownKeys: Readonly<Record<string, string | undefined>> = Object.assign(Object.create(null), {
   text: undefined,
@@ -122,7 +125,7 @@ const nodeProblem = (value: unknown, at: string): string | undefined => {
       if (
         !Array.isArray(values) ||
         values.length === 0 ||
-        !values.every((item) => typeof item === "string")
+        !isEvery(values, (item) => typeof item === "string")
       )
         return `Expected at least one text value at ${at}.`;
       return new Set(values).size === values.length ? undefined : repeatedValueProblem;
@@ -157,7 +160,7 @@ export const descriptorProblem = (value: unknown): string | undefined => {
     present(value, "errors") &&
     !(
       Array.isArray(value.errors) &&
-      value.errors.every((code) => typeof code === "string" && code !== "")
+      isEvery(value.errors, (code) => typeof code === "string" && code !== "")
     )
   )
     return "A handler's errors are a list of codes.";

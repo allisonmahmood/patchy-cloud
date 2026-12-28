@@ -11,7 +11,7 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import { registry } from "@patchy/limits/registry";
 import { ModelRoleKind } from "./modelsSnapshot.js";
-import { invalidPostgresText, isContentType } from "./text.js";
+import { contentTypeProblem, invalidPostgresText, isContentType } from "./text.js";
 import { RepoKind, RepoSnapshot, RepoSummary } from "./repo.js";
 import {
   HandlerDescriptors,
@@ -487,10 +487,7 @@ export const isShared = (definition: { readonly shared?: boolean | undefined }):
   definition.shared ?? true;
 
 export const FileContentType = Schema.String.check(
-  Schema.makeFilter(
-    (value) =>
-      isContentType(value) || "Content-Type must be a media type without control characters."
-  )
+  Schema.makeFilter((value) => isContentType(value) || contentTypeProblem)
 );
 /** Opaque staged authority; the host resolves metadata before invoking an action. */
 export const Upload = Schema.Struct({

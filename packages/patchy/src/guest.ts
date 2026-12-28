@@ -308,7 +308,12 @@ export function createGuest(
           args: JSON.parse(canonicalArgs(args)) as GuestProtocol.Callback["args"],
           ...(body === undefined ? {} : { body })
         };
-        if (!GuestWire.isCallback(operation)) throw new Error(`Malformed ${op} call.`);
+        if (!GuestWire.isCallback(operation))
+          throw new Error(
+            body === undefined || GuestWire.isContentType(body.contentType)
+              ? `Malformed ${op} call.`
+              : `Malformed ${op} call. ${GuestWire.contentTypeProblem}`
+          );
         // workerd refuses RPC arguments over 32 MiB before the loader's cap can answer, so an
         // over-cap body gets the loader's refusal here. The loader still enforces the cap.
         const received =

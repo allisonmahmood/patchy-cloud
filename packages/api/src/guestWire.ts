@@ -7,6 +7,8 @@ import type { RuntimeFailure } from "./runtime.js";
 import { runtimeCodes } from "./runtimeCodes.js";
 import { isContentType, isFileName } from "./text.js";
 
+export { contentTypeProblem, isContentType } from "./text.js";
+
 /** Private execution wire, never mounted on the public HttpApi. Stored versions retain it. */
 export const wireVersion = 1;
 export const compatibilityDate = "2026-09-24";
@@ -88,6 +90,35 @@ const isText = (value: unknown): value is string => typeof value === "string" &&
 const optional = (value: Fields, key: string, check: (value: unknown) => boolean) =>
   !Object.hasOwn(value, key) || check(value[key]);
 
+const holds = (value: unknown): boolean => {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  // JSON text can spell a number too big to hold, which reads back as infinite.
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    // By index: every array method skips an empty slot, and JSON writes it as null.
+    for (let index = 0; index < value.length; index++) if (!holds(value[index])) return false;
+    return true;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return (
+    (prototype === Object.prototype || prototype === null) && Object.values(value).every(holds)
+  );
+};
+/**
+ * Whether JSON holds a value exactly: one handler code made, or one a structured clone carried,
+ * which can hold more than JSON does.
+ */
+export const isJson = (value: unknown): boolean => {
+  try {
+    return holds(value);
+  } catch {
+    // Nested without end, or deeper than JSON.stringify could follow.
+    return false;
+  }
+};
+const isJsonFields = (value: unknown): value is Fields => isFields(value) && isJson(value);
+
 const codes = new Set<unknown>(runtimeCodes);
 const scopes = new Set<unknown>(["viewer", "patch", "company", "host"]);
 const successKeys = new Set(["ok", "value", "revisions"]);
@@ -112,6 +143,7 @@ export const isReply = (value: unknown): value is Guest.GuestReply => {
     return (
       Object.hasOwn(value, "value") &&
       only(value, successKeys) &&
+      isJson(value.value) &&
       optional(
         value,
         "revisions",
@@ -120,7 +152,8 @@ export const isReply = (value: unknown): value is Guest.GuestReply => {
       )
     );
   if (value.ok !== false) return false;
-  if (value.source === "handler") return isText(value.code) && only(value, handlerKeys);
+  if (value.source === "handler")
+    return isText(value.code) && only(value, handlerKeys) && optional(value, "details", isJson);
   return (
     value.source === "patchy" &&
     typeof value.error === "string" &&
@@ -130,23 +163,12 @@ export const isReply = (value: unknown): value is Guest.GuestReply => {
     optional(value, "limitId", isText) &&
     optional(value, "value", Number.isFinite) &&
     optional(value, "retryAfter", (after) => Number.isFinite(after) && Number(after) >= 0) &&
-    optional(value, "details", isFields) &&
+    optional(value, "details", isJsonFields) &&
     optional(value, "correlationId", isText) &&
     optional(value, "operation", isText)
   );
 };
 
-/** Whether JSON can hold a value handler code made, or one a structured clone carried. */
-export const isJson = (value: unknown): boolean => {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.every(isJson);
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return (
-    (prototype === Object.prototype || prototype === null) && Object.values(value).every(isJson)
-  );
-};
 const bodyKeys = new Set(["bytes", "contentType", "name"]);
 const isFile = (body: unknown): boolean =>
   isFields(body) &&
@@ -161,8 +183,7 @@ export const isCallback = (value: unknown): value is Guest.Callback =>
   isFields(value) &&
   only(value, callbackKeys) &&
   isText(value.op) &&
-  isFields(value.args) &&
-  Object.values(value.args).every(isJson) &&
+  isJsonFields(value.args) &&
   optional(value, "body", isFile);
 
 const fileReplyKeys = new Set(["ok", "body"]);

@@ -312,6 +312,22 @@ it("validates structural handler descriptors without invoking callbacks or seria
   }
 });
 
+it("keeps the contract a handler was defined with when its lists change afterwards", () => {
+  const errors = ["not_found"];
+  const values: [string, ...string[]] = ["lead", "won"];
+  const fields = { stage: t.enum(values) };
+  const find = query({
+    args: fields,
+    result: t.object(fields),
+    errors,
+    handler: () => ({ stage: "lead" })
+  });
+  const defined = JSON.stringify(find);
+  errors.push("too_late");
+  values.push("lost");
+  assert.strictEqual(JSON.stringify(find), defined);
+});
+
 it("refuses table modifiers and misplaced handler schemas at builder time", () => {
   for (const field of [
     t.ref("leads"),

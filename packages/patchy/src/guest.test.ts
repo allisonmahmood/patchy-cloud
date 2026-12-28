@@ -180,6 +180,60 @@ it("returns a declared business refusal without logging its cause", async () => 
   });
 });
 
+it("fails a handler whose answer or error details JSON would change", async () => {
+  const holed = Array<Json>(1);
+  const failed = {
+    ok: false,
+    source: "patchy",
+    code: "handler_failed",
+    error: "The handler failed."
+  };
+  for (const handler of [
+    () => holed,
+    () => ({ rows: [{ tags: holed }] }),
+    () => Number.POSITIVE_INFINITY,
+    () => {
+      throw new HandlerError("declared_refusal", { tags: holed });
+    }
+  ]) {
+    const definition = server.action({
+      args: {},
+      result: t.json(),
+      errors: ["declared_refusal"],
+      handler
+    });
+    assert.deepStrictEqual(
+      await invoke(definition, async () => ({ ok: true, value: null })),
+      failed
+    );
+  }
+});
+
+it("says what is wrong with a file the host would refuse", async () => {
+  const messages: unknown[] = [];
+  const run = (name: string, contentType: string) =>
+    invoke(
+      fileServer.action({
+        args: {},
+        result: t.json(),
+        handler: async (ctx) => {
+          await ctx.files.documents.put(name, new Uint8Array(1), { contentType });
+          return null;
+        }
+      }),
+      async (operation) => {
+        const { op, args } = operation as GuestProtocol.Callback;
+        assert.strictEqual(op, "log");
+        messages.push(args.message);
+        return { ok: true, value: null };
+      }
+    );
+  await run("a.txt", "text");
+  assert.deepStrictEqual(messages, [
+    "Malformed files.put call. Content-Type must be a media type without control characters."
+  ]);
+});
+
 it.each(["\u754c", "\ud83d\ude80", "\u0000"])(
   "retains bounded private exception diagnostics for oversized %j text",
   async (character) => {

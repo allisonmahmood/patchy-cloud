@@ -17,7 +17,8 @@ export const duplicateAgentTool = (name: string, first: string, second: string) 
 export function decodeHandlerDescriptor(value: unknown): HandlerDescriptor {
   const problem = descriptorProblem(value);
   if (problem !== undefined) throw new InvalidManifestError(problem);
-  return value as HandlerDescriptor;
+  // A copy: the lists and fields a builder was given stay the author's to change.
+  return JSON.parse(JSON.stringify(value)) as HandlerDescriptor;
 }
 
 const isExports = (value: unknown): value is Readonly<Record<string, unknown>> =>

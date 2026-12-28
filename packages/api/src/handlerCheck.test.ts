@@ -22,6 +22,7 @@ const nodes: readonly unknown[] = [
   { kind: "enum", values: ["a", "a"] },
   { kind: "enum", values: [] },
   { kind: "enum", values: [1] },
+  { kind: "enum", values: Array(1) },
   { kind: "row", table: "leads" },
   { kind: "row", table: "Leads" },
   { kind: "row" },
@@ -64,7 +65,22 @@ it("a handler's plain check agrees with its schema", () => {
     )
   );
   const base = { kind: "query", args: {}, result: text };
-  const odd = [undefined, null, true, false, "", "query", "action", 1, [], [""], ["a"], {}, text];
+  const odd = [
+    undefined,
+    null,
+    true,
+    false,
+    "",
+    "query",
+    "action",
+    1,
+    [],
+    [""],
+    ["a"],
+    Array(1),
+    {},
+    text
+  ];
   const values: unknown[] = [
     ...every.flatMap((node) =>
       [
