@@ -1,6 +1,7 @@
 import { integrationRows } from "../../packages/api/src/integrationWires.js";
 import { registry } from "../../packages/limits/src/registry.js";
 import { readFile } from "node:fs/promises";
+import type { Frame } from "@playwright/test";
 import type { FixtureWindow } from "./fixture-client.js";
 import { test, expect, open, notice, prepare, streamAdmitted } from "./fixtures.js";
 
@@ -678,6 +679,19 @@ test("hostile navigation, pending real reads/writes, malformed, oversized and du
   ).toBeLessThanOrEqual(1);
 });
 
+/**
+ * Makes the page call the server, which then finds its viewer has lost access. Deactivating someone
+ * also wakes the server, which can end their open pages first and leave no frame to call from.
+ */
+const callServer = (frame: Frame) =>
+  frame
+    .evaluate(() => {
+      void (window as unknown as FixtureWindow).harness.client.tables.rows!.list().catch(() => {});
+    })
+    .catch((error: unknown) => {
+      if (!frame.isDetached()) throw error;
+    });
+
 test("real sessions: login door, logout, expiry, account switch, revocation and public errors", async ({
   page,
   context,
@@ -695,9 +709,7 @@ test("real sessions: login door, logout, expiry, account switch, revocation and 
     const frame = await open(page, patch, "/items/2?return=this");
     await streamAdmitted(frame);
     await instance.session(context, user);
-    await frame.evaluate(() => {
-      void (window as unknown as FixtureWindow).harness.client.tables.rows!.list().catch(() => {});
-    });
+    await callServer(frame);
     await notice(page, user === "colleague" ? "principal_changed" : "session_expired");
     const login = page.getByRole("link", { name: "Sign in", exact: true });
     const target = new URL((await login.getAttribute("href"))!, instance.origin);
@@ -727,9 +739,7 @@ test("real sessions: login door, logout, expiry, account switch, revocation and 
   });
   await instance.platform.query("UPDATE users SET deactivated_at=now() WHERE id='usr_dev'");
   try {
-    await frame.evaluate(() => {
-      void (window as unknown as FixtureWindow).harness.client.tables.rows!.list().catch(() => {});
-    });
+    await callServer(frame);
     await notice(page, "access_denied");
     await expect(page.getByRole("link", { name: /reload|sign in/i })).toHaveCount(0);
 
