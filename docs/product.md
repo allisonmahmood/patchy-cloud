@@ -777,7 +777,7 @@ Personal-connection credentials and the takedown of owner-only patches wait for 
 
 ### Integrations and connections
 
-Patchy ships the **integration** — today Postgres, PostHog, Pidgeon, Attio, Email (IMAP), GitHub and Notion — as a company-scoped capability. A **connection** is the live, credentialed instance an admin connects for their company. Patches declare connections, not an integration in the abstract, and never receive their credentials. Personal connections are a future extension of this model; the implemented connect flow and its limits are spelled out under [Integrations](#integrations).
+Patchy ships the **integration** — today Postgres, PostHog, Pidgeon, Attio, Email, GitHub and Notion — as a company-scoped capability. A **connection** is the live, credentialed instance an admin connects for their company. Patches declare connections, not an integration in the abstract, and never receive their credentials. Personal connections are a future extension of this model; the implemented connect flow and its limits are spelled out under [Integrations](#integrations).
 
 **Integrations**, at `/settings/integrations`, is one table of the company's connections across
 integrations: each row is titled with the name agents type (`postgres/warehouse`) beside its
@@ -1246,7 +1246,7 @@ Company Pidgeon connections connect one inbox with a key an admin made in
 Pidgeon, which Patchy keeps patches to, and patches read and send from it. Company Attio connections read one CRM
 workspace through a read-only key: its records, list entries and members.
 Company Notion connections read shared rows and pages and, when enabled, create, update, trash and restore database rows.
-Company Email (IMAP) connections log in to one mailbox with its password, and
+Company Email connections log in to one mailbox with its password, and
 patches read its folders and messages without changing it and, where an admin
 enables sending, send and reply from it. Company GitHub
 connections hold repositories on one GitHub account through Patchy's GitHub App,
@@ -1257,7 +1257,7 @@ Amazon Bedrock or OpenRouter and makes model roles on it, which patches' actions
 ask to decide or to write. Other integrations and personal connections remain
 planned.
 
-An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that could write, Attio the fourth, Email (IMAP) the fifth, GitHub the sixth, Models, behind its switch, the seventh and Notion the eighth; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
+An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that could write, Attio the fourth, Email the fifth, GitHub the sixth, Models, behind its switch, the seventh and Notion the eighth; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
 
 Integrations sit inside the **primitive** model. **Patch-scoped** primitives — the patch's own tables and file stores — are defined in config and provisioned with the patch. **Company-scoped** primitives — connections and the database those tables live in — are shared infrastructure, never owned by a consuming patch. A table remains patch-owned wherever it physically lives. Connections and shared tables are declared dependencies; omitting a definition does not delete its provisioned resources.
 
@@ -1689,14 +1689,17 @@ range, orderBy, limit, cursor })`, `get(id)` and `getMany(ids)`;
   are never retried. Refusals carry Patchy's own details, never a supplied value
   or Attio's words; recent calls name the object or list and the row count.
 
-### Connecting Email (IMAP)
+### Connecting Email
 
-Email (IMAP) is company-wide: one connection is one mailbox login on a plain mail
-host, such as `imap/invoices`, with no provider-specific code. It only reads
-until an admin enables [sending](#sending-email-imap).
+Email is company-wide: one connection is one mailbox login on a plain mail
+host, such as `email/invoices`, with no provider-specific code. People and agents
+know it as `email`. It was `imap` first, which both still take when typed and which
+stays its stored name: sealed passwords are bound to it, and published patches
+declare it and call operations under it, for good. It only reads
+until an admin enables [sending](#sending-email).
 The host and username are fixed for a connection's life; another mailbox is
 another connection. Patches read its folders and messages and save attachments
-into their own files, as [Reading Email (IMAP)](#reading-email-imap) says.
+into their own files, as [Reading Email](#reading-email) says.
 
 **Requirements.** A mailbox works if it:
 
@@ -1758,7 +1761,8 @@ capabilities seen at Test, and the folders: each one's path, delimiter, the
 special-use flags the server sent and whether it's selectable, at most 5,000,
 marked `truncated` past that. It never holds mail. The folders are hints for
 generation and context, not limits on calls. The declaration is
-`{ kind: "imap", handle, id, revision }`; revisions, `stale_generated`, publish
+`{ kind: "email", handle }` in a config and `{ kind: "imap", handle, id, revision }`
+in the manifest it publishes; revisions, `stale_generated`, publish
 freshness and historical snapshots work as for every integration.
 
 **The login pause.** When the host refuses the credentials, the connection
@@ -1783,7 +1787,7 @@ takes a new snapshot revision, and is refused during a login pause. Resume alway
 logs in on a fresh session first. Pause, and Disconnect when unused, work as for
 every integration; there's no retarget.
 
-### Sending Email (IMAP)
+### Sending Email
 
 The connect page's one checkbox, **Enable sending too**, asks for the SMTP
 server, its port and security as one choice, 465 (TLS) by default or 587
@@ -1822,12 +1826,12 @@ files its own. A copy that fails never changes that the email was sent.
 
 **Approval is the patch's.** Patchy neither holds an email for a person's
 approval nor offers a setting for it. A builder who wants one builds it into the
-patch, and the `patchy-imap` skill shows their agent how.
+patch, and the `patchy-email` skill shows their agent how.
 
-### Reading Email (IMAP)
+### Reading Email
 
 A tier 2 action reads a declared mailbox through `ctx.connections.<alias>`, with
-six reads and a stage beside [sending](#sending-email-imap), flat on the wire as `imap.<operation>`. Patchy builds every
+six reads and a stage beside [sending](#sending-email), flat on the wire as `imap.<operation>`. Patchy builds every
 command from typed arguments; patch code never sends an IMAP command, a search
 string or a section name.
 

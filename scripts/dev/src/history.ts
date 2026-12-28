@@ -15,6 +15,7 @@ import { keptFigures } from "@patchy/brain";
 import { Companies, Users } from "@patchy/companies";
 import { Cryptography } from "@patchy/core";
 import { InvocationLog, RuntimeLog } from "@patchy/runtime";
+import { integrationNamed } from "../../../packages/api/src/integrationName.js";
 import { settleConnections } from "./connections.js";
 import { ids, type Scenario, type ScenarioPatch } from "./scenario.js";
 
@@ -159,7 +160,8 @@ export const writeHistory = Effect.fn("writeHistory")(
             replyDelivered: call.outcome !== "unknown"
           });
         if (call.connection === undefined) continue;
-        const [integration = "", handle = ""] = call.connection.name.split("/");
+        const [called = "", handle = ""] = call.connection.name.split("/");
+        const integration = integrationNamed(called);
         const [connection] = yield* sql<{ readonly id: string }>`
         SELECT id FROM connections
         WHERE company_id = ${companyId} AND integration = ${integration} AND handle = ${handle}`;

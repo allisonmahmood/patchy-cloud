@@ -8,7 +8,8 @@ import {
   integrations,
   type Integration,
   type ModelRoleKind,
-  ModelsSnapshot
+  ModelsSnapshot,
+  connectionName
 } from "@patchy/api";
 
 import * as Companies from "@patchy/companies/Companies";
@@ -528,7 +529,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           const running = connecting.get(slot);
           if (running !== undefined)
             return yield* new ConnectInProgress({
-              name: `${input.integration}/${input.handle}`,
+              name: connectionName(input),
               startedAt: DateTime.formatIso(DateTime.makeUnsafe(running))
             });
           connecting.set(slot, yield* Clock.currentTimeMillis);

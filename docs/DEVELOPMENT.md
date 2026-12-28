@@ -453,7 +453,7 @@ this instance and simulates its sends; `attio` is Northwind Sales with
 Platform with `github/platform` seeded from the developer's development GitHub App;
 `notion` is Brightline Studio with `notion/wiki` written offline, a canned Tasks
 and Projects schema and no token; `imap` is Fernhill
-Supplies with `imap/invoices` connected to a dev mailbox in Docker on this machine,
+Supplies with `email/invoices` connected to a dev mailbox in Docker on this machine,
 holding the scenario's supplier mail; `models` is Juniper Works with an OpenAI
 and an Anthropic provider, a decision role on the first and a text role on the
 second, seeded offline, and a tier 2 Request triage whose one action calls both,

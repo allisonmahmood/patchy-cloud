@@ -58,6 +58,8 @@ export const loadWires = (entries) =>
   );
 
 const literal = (value) => JSON.stringify(value);
+/** Each integration people call something other than its name, by its name. */
+const calledOf = (entries) => entries.filter(({ called }) => called !== undefined);
 const union = (values) => (values.length ? values.map(literal).join(" | ") : "never");
 const each = (format, list, separator = "\n") => list.map(format).join(separator);
 /** Entries by a compatibility rank, unranked last in manifest order. */
@@ -83,6 +85,8 @@ export const ${symbol}ConnectionDetail = ${paused ? `IntegrationSchema.paused(In
 )}
 export const integrationNames = [${each(({ name }) => literal(name), entries, ", ")}] as const;
 export const integrationKinds = [${each(({ name }) => literal(name), kinds, ", ")}] as const;
+/** What people and agents call an integration and type for it, where it isn't its name. */
+export const integrationsCalled: Readonly<Record<string, string>> = {${each(({ name, called }) => `${name}: ${literal(called)}`, calledOf(entries), ", ")}};
 export const connectionDeclarations = [${each(({ symbol }) => `${symbol}Declaration`, schemas, ", ")}] as const;
 export const generationDeclarations = [${each(({ symbol }) => `IntegrationSchema.generationDeclaration(${symbol}Declaration)`, schemas, ", ")}] as const;
 export const connectionDetails = [${each(({ symbol }) => `${symbol}ConnectionDetail`, schemas, ", ")}] as const;
@@ -102,6 +106,8 @@ export const integrationWires = [${each(({ name }) => `${name}Wire`, entries, ",
   ];
 };
 
+/** The builder's skill for an integration, named as people call it. */
+const skillOf = ({ name, called }) => `patchy-${called ?? name}`;
 /** What people and the CLI call an integration: its manifest label, or its wire table's. */
 const labelOf = (entry, wires) => entry.label ?? wires.labels[entry.name];
 
@@ -230,7 +236,7 @@ ${each((e) => ` case "${e.name}": return ${e.symbol}Page.reads(metadata.snapshot
 /** Each integration's entry in the SDK's capability index. */
 export const integrationCapabilities = [${each((e) => `${e.name}Capability`, entries, ", ")}] as const;
 export const labels = {${each((entry) => `${entry.name}: ${literal(labelOf(entry, wires))}`, entries, ", ")}, models: "Model role"} as const;
-export const skills = [${each(({ name }) => literal(`patchy-${name}`), entries, ", ")}] as const;
+export const skills = [${each((entry) => literal(skillOf(entry)), entries, ", ")}] as const;
 export const emptyMetadata = (): { -readonly [K in keyof typeof DeclarationMetadata.Type]: Record<string, (typeof DeclarationMetadata.Type)[K][string]> } => ({
 ${each(({ name }) => `  ${name}: Object.create(null),`, metadataEntries)}
   shared: Object.create(null)
@@ -239,6 +245,7 @@ type Resolved = Omit<typeof ConnectionDeclaration.Type, "kind"> & { readonly des
 /** What generation writes for a connection of \`kind\`, by that integration's \`generate\`. */
 const generated = <const Kind extends string, Snapshot>(
   kind: Kind,
+  skill: string,
   resolved: Resolved,
   snapshot: Snapshot,
   generate: (declaration: Resolved & { readonly kind: Kind }, snapshot: Snapshot) => {
@@ -249,13 +256,13 @@ const generated = <const Kind extends string, Snapshot>(
 ) => ({
   declaration: { kind, handle: resolved.handle, id: resolved.id, revision: resolved.revision },
   snapshot,
-  skill: \`patchy-\${kind}\`,
+  skill,
   output: generate({ ...resolved, kind }, snapshot)
 });
 /** The switch keeps each snapshot's concrete type at its integration's boundary. */
 export const generate = (stored: Exclude<Store.Metadata, { readonly integration: "models" }>, resolved: Resolved) => {
   switch (stored.integration) {
-${each(({ name, symbol }) => `    case "${name}": return generated("${name}", resolved, stored.snapshot, ${symbol}Generate.generate);`)}
+${each((entry) => `    case "${entry.name}": return generated("${entry.name}", ${literal(skillOf(entry))}, resolved, stored.snapshot, ${entry.symbol}Generate.generate);`)}
   }
 };`
     ],
@@ -283,6 +290,9 @@ ${each(({ name, symbol }) => `import type * as ${symbol} from "./${name}Details.
 /** Every integration a patch can declare. */
 export const integrationNames = [${names}] as const;
 export type IntegrationName = (typeof integrationNames)[number];
+/** The integration each other name people type stands for: \`email\` is \`imap\`. */
+export const integrationAliases = {${each(({ name, called }) => `${called}: ${literal(name)}`, calledOf(entries), ", ")}} as const;
+export type IntegrationAlias = keyof typeof integrationAliases;
 /** Every integration operation a patch can call. */
 export type IntegrationOperation = ${union(wires.rows.map(({ op }) => op))};
 /** The operations that write; a failed one always says whether it may have applied. */
@@ -309,12 +319,14 @@ export type IntegrationDetails<C extends ErrorCode, O extends string, Default> =
     // which loads config.ts's imports exactly as written.
     [
       target + "integrationConfig.generated.js",
-      each(({ name }) => `export const ${name} = (handle) => ({ kind: ${literal(name)}, handle });`)
+      `${each(({ name }) => `export const ${name} = (handle) => ({ kind: ${literal(name)}, handle });`)}
+${each(({ called }) => `export const ${called} = (handle) => ({ kind: ${literal(called)}, handle });`, calledOf(entries))}`
     ],
     [
       target + "integrationConfig.generated.d.ts",
-      `${each((entry) => `/** The company's ${labelOf(entry, wires)} connection with this handle. */\nexport declare const ${entry.name}: <const Handle extends string>(handle: Handle) => { kind: ${literal(entry.name)}; handle: Handle };`)}
-export type IntegrationDeclaration = ${each(({ name }) => `Readonly<ReturnType<typeof ${name}>>`, entries, " | ")};`
+      `${each((entry) => `/** The company's ${labelOf(entry, wires)} connection with this handle.${entry.called === undefined ? "" : ` Called \`${entry.called}\` now; this name still works.`} */\nexport declare const ${entry.name}: <const Handle extends string>(handle: Handle) => { kind: ${literal(entry.name)}; handle: Handle };`)}
+${each((entry) => `/** The company's ${labelOf(entry, wires)} connection with this handle. */\nexport declare const ${entry.called}: <const Handle extends string>(handle: Handle) => { kind: ${literal(entry.called)}; handle: Handle };`, calledOf(entries))}
+export type IntegrationDeclaration = ${each((name) => `Readonly<ReturnType<typeof ${name}>>`, [...entries.map(({ name }) => name), ...calledOf(entries).map(({ called }) => called)], " | ")};`
     ],
     [
       target + "integrationCli.generated.ts",
@@ -322,7 +334,7 @@ export type IntegrationDeclaration = ${each(({ name }) => `Readonly<ReturnType<t
 import type { ConnectionDetail } from "@patchy/api";
 export const connectionKinds = [${names}] as const;
 export const connectionLabels = {${each((entry) => `${entry.name}: ${literal(labelOf(entry, wires))}`, entries, ", ")}} as const;
-export const connectionSkills = {${each(({ name }) => `${name}: ${literal(`patchy-${name}`)}`, entries, ", ")}} as const;
+export const connectionSkills = {${each((entry) => `${entry.name}: ${literal(skillOf(entry))}`, entries, ", ")}} as const;
 export const integrationDetailLines = (connection: Exclude<typeof ConnectionDetail.Type, { readonly integration: "models" }>, lines: string[]): string[] => {
  switch(connection.integration) {
 ${each(({ name, symbol }) => `case ${literal(name)}: return ${symbol}.detailLines(connection,lines);`)}

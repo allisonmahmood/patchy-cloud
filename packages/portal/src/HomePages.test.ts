@@ -934,11 +934,11 @@ it.layer(socket)("Home and the guide on a socket", (it) => {
       // It leads with its integration's mark, as Integrations draws it: a mailbox's envelope.
       assert.match(
         sectionOf(admin, "attention"),
-        /<span class="im" aria-hidden="true"><svg viewBox="0 0 24 24"[^]*?>imap\/support</
+        /<span class="im" aria-hidden="true"><svg viewBox="0 0 24 24"[^]*?>email\/support</
       );
       assert.include(
         text(sectionOf(admin, "attention")),
-        "imap/support Paused: the mail server refused the password Replace password…"
+        "email/support Paused: the mail server refused the password Replace password…"
       );
       assert.isTrue(
         links(sectionOf(admin, "attention")).some(

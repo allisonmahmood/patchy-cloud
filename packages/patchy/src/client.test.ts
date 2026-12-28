@@ -78,6 +78,24 @@ it("records the operation that refused, so its integration's details narrow by i
   // @ts-expect-error a from names a whole integration; a prefix of one matches nothing
   expect(isPatchyError(posthog, "invalid_query", "post")).toBe(false);
   expect(isPatchyError(postgres, "invalid_query", "postgres")).toBe(true);
+  // Email's operations keep their older name, and either names them.
+  const unsent = decodeError(
+    {
+      source: "patchy",
+      code: "idempotency_conflict",
+      error: "It may have gone out.",
+      details: { reason: "unconfirmed" }
+    },
+    "imap.send"
+  );
+  for (const from of ["email", "email.send", "imap", "imap.send"] as const)
+    expect(isPatchyError(unsent, "idempotency_conflict", from)).toBe(true);
+  expect(isPatchyError(unsent, "idempotency_conflict", "email.reply")).toBe(false);
+  const failed: unknown = unsent;
+  if (isPatchyError(failed, "source_unavailable", "email.send")) {
+    const reply: string | undefined = failed.details.reply;
+    void reply;
+  }
   const error: unknown = posthog;
   if (isPatchyError(error, "invalid_query", "posthog")) {
     const message: string = error.details.message;

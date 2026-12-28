@@ -51,7 +51,7 @@ import * as GithubTest from "../src/test/github.js";
 import * as RuntimeTest from "../src/test/runtime.js";
 
 /**
- * The `patchy-imap` skill's reference importer, taken from the skill, as a tier 2 action in real
+ * The `patchy-email` skill's reference importer, taken from the skill, as a tier 2 action in real
  * workerd over real tables and files, reading Dovecot in Docker. It brings a date window of a
  * folder in and resumes after each way a run stops: a stage refused on quota, a message expunged
  * between its page and its read, an attachment past the staged-file bound and a row write that

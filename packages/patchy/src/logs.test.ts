@@ -110,6 +110,25 @@ describe("patchy logs text", () => {
     ]);
   });
 
+  it("names a mailbox's operation as its connection is named, and a handler as it is", () => {
+    const lines = render(
+      page([
+        step("call_a", "inv_top", {
+          type: "call",
+          kind: null,
+          name: "imap.scanMessages",
+          connection: "email/invoices"
+        }),
+        step("imap.sync", "inv_top")
+      ]),
+      options
+    );
+    expect(lines.slice(2)).toEqual([
+      "  - email.scanMessages on email/invoices · as the patch · success · 1 ms",
+      "  - imap.sync (mutation) · as the patch · success · 1 ms"
+    ]);
+  });
+
   it("stops a page's text near 2 MiB and still says how to read on", () => {
     // Fifty nested handlers, each logging a long stack, indent far past the page's wire size.
     const stack = "    at handler (server.js:1:1)\n".repeat(1_000);

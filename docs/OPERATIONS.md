@@ -124,7 +124,7 @@ An Attio connection keeps the workspace's read-only key, encrypted under this
 keyring. The server calls only `https://api.attio.com`, never following a
 redirect, and needs no Attio configuration of its own.
 
-### Email (IMAP)
+### Email
 
 An IMAP connection keeps the mailbox's password, encrypted under this keyring
 together with the host, port, security and username it may be sent to. One that

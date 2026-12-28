@@ -152,6 +152,13 @@ describe("executeConfig", () => {
     });
   });
 
+  it("refuses uses that aren't declarations by alias", async () => {
+    const path = await fixture(
+      'export default { name: "listed-uses", tier: 2, tables: {}, files: {}, uses: [] };'
+    );
+    await expect(ConfigExecution.executeConfig(path, { resolve: false })).rejects.toThrow();
+  });
+
   it("resolves member columns with an unstamped directory declaration", async () => {
     const path = await fixture(`export default defineConfig({
       name: "assignments", tier: 2,

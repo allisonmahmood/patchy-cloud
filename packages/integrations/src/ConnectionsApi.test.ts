@@ -575,6 +575,23 @@ it.layer(layer)("connections group", (it) => {
         hint: "patchy add imap/invoices"
       });
       assert.deepInclude(current.offered ?? [], { integration: "imap", connected: true });
+      // One that also knows it as email is told to add it by that name, and either finds it.
+      const named = yield* api.listConnections({ query: { integrations: "imap,email" } });
+      assert.deepInclude(named.connections[0], {
+        integration: "imap",
+        hint: "patchy add email/invoices"
+      });
+      // The public name alone asks for it too.
+      const byName = yield* api.listConnections({ query: { integrations: "email" } });
+      assert.deepEqual(byName, named);
+      for (const integration of ["email", "imap"])
+        assert.deepInclude(
+          yield* api.getIntegrationConnection({
+            params: { integration, handle: "invoices" },
+            query: { integrations: "imap,email" }
+          }),
+          { integration: "imap", handle: "invoices" }
+        );
     })
   );
   it.effect(

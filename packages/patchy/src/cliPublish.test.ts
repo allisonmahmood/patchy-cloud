@@ -1203,7 +1203,8 @@ describe("patchy share", () => {
       // Sharing names the integrations this CLI decodes, so a refusal names none it can't read.
       if (
         request.method === "POST" &&
-        request.url === `${base}?${new URLSearchParams({ integrations: integrations.join(",") })}`
+        request.url ===
+          `${base}?${new URLSearchParams({ integrations: [...integrations, "email"].join(",") })}`
       ) {
         expect(request.body).toEqual({ email: guest.email });
         guests.set(guest.userId, guest);

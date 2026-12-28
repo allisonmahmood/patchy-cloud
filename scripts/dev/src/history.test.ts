@@ -161,7 +161,8 @@ it.layer(
         for (const [id, name, versions] of [
           ["densenewbiz1", "new-business", 3],
           ["denseholiday", "holiday-rota", 1],
-          ["densetimesht", "timesheets", 1]
+          ["densetimesht", "timesheets", 1],
+          ["densefreelan", "freelancers", 1]
         ] as const) {
           yield* sql`INSERT INTO patches (id, company_id, owner_user_id, title, name,
               last_changed_at, description_updated_at)
@@ -179,7 +180,8 @@ it.layer(
         yield* writeHistory(scenario, [
           { patch: patchOf("new-business"), name: "new-business" },
           { patch: patchOf("holiday-rota"), name: "holiday-rota" },
-          { patch: patchOf("timesheets"), name: "timesheets" }
+          { patch: patchOf("timesheets"), name: "timesheets" },
+          { patch: patchOf("freelancers"), name: "freelancers" }
         ]);
 
         const days = (column: string, table: string, id: string) =>
@@ -219,6 +221,12 @@ it.layer(
           patchIds: patchIds.map((patch) => patch.id)
         });
         expect(warehouse.map((call) => call.outcome)).toEqual(["pending", "success", "success"]);
+        // The scenario says email/applications; the log and the connection keep the stored name.
+        expect(
+          yield* sql`SELECT op, connection_id FROM runtime_calls WHERE patch_id = 'densefreelan'`
+        ).toEqual([
+          { op: "imap.listMessages", connection_id: "conn_env_brightline_imap_applications" }
+        ]);
         // Holiday rota: retired 2 days ago, which is its last change.
         expect(yield* days("retired_at", "patches", "denseholiday")).toBe(2);
         expect(yield* days("updated_at", "patches", "denseholiday")).toBe(2);

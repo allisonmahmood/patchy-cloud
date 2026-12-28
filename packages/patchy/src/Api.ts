@@ -29,7 +29,8 @@ import {
   PublishCreated,
   type PublishRequest,
   PublishUpdated,
-  integrations
+  integrations,
+  integrationCalled
 } from "@patchy/api";
 import {
   bodyCutOff,
@@ -102,7 +103,9 @@ export const client = (token?: Redacted.Redacted) =>
   });
 
 /** Every integration this release decodes, as connection listings ask for them. */
-export const decodable = integrations.join(",");
+export const decodable = [
+  ...new Set([...integrations, ...integrations.map(integrationCalled)])
+].join(",");
 
 /** The instance's typed client, as `client` builds it. */
 export type Client = Effect.Success<ReturnType<typeof client>>;

@@ -1,18 +1,18 @@
 ---
-name: patchy-imap
-description: Add a company's IMAP mailbox to a patch, read its folders, messages and their text, save its attachments into the patch's own files, and send and reply from it where an admin allows.
+name: patchy-email
+description: Add a company's email mailbox to a patch, read its folders, messages and their text, save its attachments into the patch's own files, and send and reply from it where an admin allows.
 ---
 
-# Company mailbox over IMAP
+# Company email
 
-Read `../patchy-loop/SKILL.md` first. An IMAP connection is one mailbox login, such as `imap/invoices`, that an admin connected with its host, port, security, username and password. Patchy holds the password and opens every session itself, so the password stays out of config, source and transcripts. The login acts for the mailbox, not a person: anyone who can open a patch that declares the connection reads the whole mailbox, and, where the connection sends and the patch does, sends from it.
+Read `../patchy-loop/SKILL.md` first. An email connection is one mailbox login over IMAP, such as `email/invoices`, that an admin connected with its host, port, security, username and password. Patchy holds the password and opens every session itself, so the password stays out of config, source and transcripts. The login acts for the mailbox, not a person: anyone who can open a patch that declares the connection reads the whole mailbox, and, where the connection sends and the patch does, sends from it.
 
 Connections are tier 2's: actions read the mailbox through `ctx.connections` and return only what the page should show, and the page calls those actions. A tier 1 page reaches only its own patch, so declaring IMAP on a tier 1 repo is refused with `tier_mismatch`; move the repo to tier 2 first, as `../patchy-loop/SKILL.md` says.
 
 ## Declare a mailbox
 
-1. Run `pnpm patchy list connections` and choose a connected `imap/<handle>` by description. `pnpm patchy list connections imap/<handle>` shows the mailbox, whether patches may send from it and as whom, and its folders. An admin connects mailboxes at `/settings/integrations`; ask them there rather than for a password. An admin may also set a connection to block guests, which closes patches that declare it to their guests.
-2. Run `pnpm patchy add imap/<handle> --as mail`. It inserts `mail: { kind: "imap", handle }` into `uses` and generates the client, the context and this skill.
+1. Run `pnpm patchy list connections` and choose a connected `email/<handle>` by description. `pnpm patchy list connections email/<handle>` shows the mailbox, whether patches may send from it and as whom, and its folders. An admin connects mailboxes at `/settings/integrations`; ask them there rather than for a password. An admin may also set a connection to block guests, which closes patches that declare it to their guests.
+2. Run `pnpm patchy add email/<handle> --as mail`. It inserts `mail: { kind: "email", handle }` into `uses` and generates the client, the context and this skill. Email connections were called `imap/…` before; that name still works wherever this one does, so a config that says `kind: "imap"` needs no change.
 3. Read `patchy/_generated/index.json`, then the context for `mail`: the mailbox, its folders with their special-use flags, and the server's capabilities. The folders are hints from when the snapshot was taken, not limits: a folder made since can still be read.
 
 There is no fixture: mail invented for a fixture never resembles a company's. `patchy dev` reads the real mailbox, as **In `patchy dev`** below says.
@@ -171,7 +171,7 @@ export default defineConfig({
       "Imported attachments keyed by <folder, URI-encoded>.<UIDVALIDITY>/<UID>/<part>; the bytes as the sender attached them."
     )
   },
-  uses: { mail: { kind: "imap", handle: "invoices" } }
+  uses: { mail: { kind: "email", handle: "invoices" } }
 });
 ```
 
@@ -315,7 +315,7 @@ People's own agents reach the mailbox only through the patch's agent tools, whic
 
 A missing feature, such as sending attachments, attachments' text, sorting by date or a folder's threads, is a request to Patchy, not something to work around.
 
-Queries and mutations can't use connections, and IMAP reads are not live-query dependencies. An action that doesn't catch a refusal relays it to the page, still IMAP's, so `isPatchyError(error, "mailbox_reset", "imap")` works there.
+Queries and mutations can't use connections, and IMAP reads are not live-query dependencies. An action that doesn't catch a refusal relays it to the page, still IMAP's, so `isPatchyError(error, "mailbox_reset", "email")` works there.
 
 ## In `patchy dev`
 
@@ -332,7 +332,7 @@ Queries and mutations can't use connections, and IMAP reads are not live-query d
 - `too_large` is a bound passed: the whole answer (ask for fewer refs), one message's answer in `getMessages` (in its place), an attachment past 20 MiB, or the mail server sending more than a call reads.
 - `limit_exceeded` from `stageAttachment` is the viewer's staged uploads full: adopt or discard staged ones first.
 - `invalid_request` is arguments outside the wire, or a ref of another connection. `invalid_cursor` is a cursor or checkpoint of another call or folder.
-- In an action, a caught refusal's `code` says which, as the importer reads it. On the page, narrow a refusal an action relayed with `isPatchyError(error, code, "imap")`, imported from the relative generated `client.js`, to type IMAP's `details`: server code can't import the client.
+- In an action, a caught refusal's `code` says which, as the importer reads it. On the page, narrow a refusal an action relayed with `isPatchyError(error, code, "email")`, imported from the relative generated `client.js`, to type IMAP's `details`: server code can't import the client.
 - Company admins see every call in the connection's recent calls: the operation, its outcome and how many folders or messages it answered. A `send` keeps the subject and first three recipients it was asked for, and a `reply` the people it copies. An email's text, and the subjects, bodies, addresses and search values of what patches read, are never kept, nor any password.
 
 `connection_not_connected` needs the admin's connection page. `pnpm patchy remove mail` drops the declaration and its generated surface.

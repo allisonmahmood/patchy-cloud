@@ -1,5 +1,6 @@
 // What Home's Needs attention says about a company's connections, in the integrations' own
 // words, so the portal never decides what a connection's state means.
+import { connectionName } from "@patchy/api";
 import { idFor, type ProductMark } from "@patchy/core";
 import * as Effect from "effect/Effect";
 import { integrationOf } from "./ConnectionPage.js";
@@ -178,7 +179,7 @@ export const attention = (
       if (connection.integration === "models") return [];
       const named = {
         id: connection.id,
-        name: `${connection.integration}/${connection.handle}`,
+        name: connectionName(connection),
         mark: integrationOf(connection).mark
       };
       const using = (usage.get(connection.id) ?? ConnectionStore.unused).usedBy.length;

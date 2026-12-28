@@ -159,7 +159,7 @@ export const labels = {
   posthog: "PostHog",
   pidgeon: "Pidgeon",
   attio: "Attio",
-  imap: "Email (IMAP)",
+  imap: "Email",
   github: "GitHub",
   notion: "Notion",
   models: "Model role"
@@ -169,7 +169,7 @@ export const skills = [
   "patchy-posthog",
   "patchy-pidgeon",
   "patchy-attio",
-  "patchy-imap",
+  "patchy-email",
   "patchy-github",
   "patchy-notion"
 ] as const;
@@ -193,6 +193,7 @@ type Resolved = Omit<typeof ConnectionDeclaration.Type, "kind"> & { readonly des
 /** What generation writes for a connection of `kind`, by that integration's `generate`. */
 const generated = <const Kind extends string, Snapshot>(
   kind: Kind,
+  skill: string,
   resolved: Resolved,
   snapshot: Snapshot,
   generate: (
@@ -206,7 +207,7 @@ const generated = <const Kind extends string, Snapshot>(
 ) => ({
   declaration: { kind, handle: resolved.handle, id: resolved.id, revision: resolved.revision },
   snapshot,
-  skill: `patchy-${kind}`,
+  skill,
   output: generate({ ...resolved, kind }, snapshot)
 });
 /** The switch keeps each snapshot's concrete type at its integration's boundary. */
@@ -216,18 +217,48 @@ export const generate = (
 ) => {
   switch (stored.integration) {
     case "postgres":
-      return generated("postgres", resolved, stored.snapshot, PostgresGenerate.generate);
+      return generated(
+        "postgres",
+        "patchy-postgres",
+        resolved,
+        stored.snapshot,
+        PostgresGenerate.generate
+      );
     case "posthog":
-      return generated("posthog", resolved, stored.snapshot, PostHogGenerate.generate);
+      return generated(
+        "posthog",
+        "patchy-posthog",
+        resolved,
+        stored.snapshot,
+        PostHogGenerate.generate
+      );
     case "pidgeon":
-      return generated("pidgeon", resolved, stored.snapshot, PidgeonGenerate.generate);
+      return generated(
+        "pidgeon",
+        "patchy-pidgeon",
+        resolved,
+        stored.snapshot,
+        PidgeonGenerate.generate
+      );
     case "attio":
-      return generated("attio", resolved, stored.snapshot, AttioGenerate.generate);
+      return generated("attio", "patchy-attio", resolved, stored.snapshot, AttioGenerate.generate);
     case "imap":
-      return generated("imap", resolved, stored.snapshot, ImapGenerate.generate);
+      return generated("imap", "patchy-email", resolved, stored.snapshot, ImapGenerate.generate);
     case "github":
-      return generated("github", resolved, stored.snapshot, GithubGenerate.generate);
+      return generated(
+        "github",
+        "patchy-github",
+        resolved,
+        stored.snapshot,
+        GithubGenerate.generate
+      );
     case "notion":
-      return generated("notion", resolved, stored.snapshot, NotionGenerate.generate);
+      return generated(
+        "notion",
+        "patchy-notion",
+        resolved,
+        stored.snapshot,
+        NotionGenerate.generate
+      );
   }
 };

@@ -24,7 +24,10 @@ import {
   validHtml
 } from "./test/cli.js";
 
-const integrationsQuery = new URLSearchParams({ integrations: integrations.join(",") });
+// Every integration it reads, and that it knows email by that name.
+const integrationsQuery = new URLSearchParams({
+  integrations: [...integrations, "email"].join(",")
+});
 const connectionsListPath = `/api/connections?${integrationsQuery}`;
 
 describe("patch lifecycle commands", () => {
@@ -729,7 +732,7 @@ describe("patchy list", () => {
       // Connections are never filtered by the patch flags; the list names every integration
       // this release decodes.
       expect(url.searchParams.get("integrations")).toBe(
-        "postgres,posthog,pidgeon,attio,imap,github,models,notion"
+        "postgres,posthog,pidgeon,attio,imap,github,models,notion,email"
       );
       respond(200, projectConnections);
     });
@@ -1153,6 +1156,7 @@ describe("patchy list", () => {
     };
     const instance = await stubInstance((request, respond) => {
       if (request.url?.startsWith("/api/connections?")) return respond(200, summary);
+      // Typed as email/invoices or imap/invoices: any instance knows the older name.
       expect(request.url).toBe(`/api/connections/imap/invoices?${integrationsQuery}`);
       respond(200, detail);
     });
@@ -1160,19 +1164,19 @@ describe("patchy list", () => {
     expect(listed).toMatchObject({ status: 0, stderr: "" });
     expect(listed.stdout).toBe(
       [
-        "imap/invoices  Supplier invoices  connected · needs attention, its password was refused",
+        "email/invoices  Supplier invoices  connected · needs attention, its password was refused",
         `  ${summary.connections[0]!.hint}`,
         ""
       ].join("\n")
     );
     const result = await runCli(
-      ["list", "connections", "imap/invoices", "--api-url", instance.url],
+      ["list", "connections", "email/invoices", "--api-url", instance.url],
       { env }
     );
     expect(result).toMatchObject({ status: 0, stderr: "" });
     expect(result.stdout).toBe(
       [
-        "imap/invoices  Supplier invoices  connected",
+        "email/invoices  Supplier invoices  connected",
         "Needs attention since 2026-11-05T09:00:00.000Z: its mail server refused the password, so every call fails auth_failed. Ask an administrator to replace the password or test it at /settings/integrations.",
         "Mailbox: invoices@example.test at mail.example.test, port 143 (STARTTLS)",
         "Patches may: read",
