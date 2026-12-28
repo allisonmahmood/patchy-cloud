@@ -1788,12 +1788,12 @@ it.layer(services)("host fleet controller", (it) => {
             yield* admission.release;
           })
         );
-        // The pause upsert and read, the warm read and `protect`, then the caller's clock while it
-        // still holds the binding, and the release.
+        // The pause upsert and read with the warm read beside them, and `protect`, then the caller's
+        // clock while it still holds the binding, and the release.
         const expected = [
           /^INSERT INTO execution_breakers /,
-          /^SELECT paused_until AS "pausedUntil" FROM execution_breakers /,
           /^SELECT .* FROM execution_bindings WHERE company_id = \$1 AND state = 'active' AND EXISTS /,
+          /^SELECT paused_until AS "pausedUntil" FROM execution_breakers /,
           /^UPDATE execution_bindings SET protected_until = GREATEST/,
           /^UPDATE execution_bindings SET last_activity_at = GREATEST\(last_activity_at, \$1\) WHERE company_id = /,
           /^UPDATE execution_bindings SET protected_until = 0 WHERE binding_id = /

@@ -83,12 +83,25 @@ export interface MembershipChange extends TeamRef {
   readonly remove?: readonly string[];
   readonly revision?: string;
 }
-const Person = Schema.Struct({
+export const Person = Schema.Struct({
   id: Schema.String,
   active: Schema.Boolean,
   role: Role,
   teamIds: Schema.Array(Schema.String)
 });
+
+/**
+ * People of a company as `Person` rows, for a statement that must read them at the same moment as
+ * something else; `Teams.people` runs it alone.
+ */
+export const selectPeople = (
+  sql: SqlClient.SqlClient,
+  companyId: string,
+  userIds: readonly string[]
+) => sql`SELECT u.id, u.deactivated_at IS NULL AS active, u.role,
+    ARRAY(SELECT m.team_id FROM company_team_members m
+      WHERE m.company_id = u.company_id AND m.user_id = u.id ORDER BY m.team_id) AS "teamIds"
+  FROM users u WHERE u.company_id = ${companyId} AND u.id = ANY(${userIds}::text[])`;
 
 export class Teams extends Context.Service<
   Teams,
@@ -377,11 +390,7 @@ export const make = Effect.gen(function* () {
   const peopleRows = SqlSchema.findAll({
     Request: Schema.Struct({ companyId: Schema.String, userIds: Schema.Array(Schema.String) }),
     Result: Person,
-    execute: ({ companyId, userIds }) =>
-      sql`SELECT u.id, u.deactivated_at IS NULL AS active, u.role,
-          ARRAY(SELECT m.team_id FROM company_team_members m
-            WHERE m.company_id = u.company_id AND m.user_id = u.id ORDER BY m.team_id) AS "teamIds"
-        FROM users u WHERE u.company_id = ${companyId} AND u.id = ANY(${userIds}::text[])`
+    execute: ({ companyId, userIds }) => selectPeople(sql, companyId, userIds)
   });
   const people = Effect.fn("Teams.people")(function* (
     companyId: string,

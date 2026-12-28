@@ -1051,9 +1051,11 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
     ),
     acquire: Effect.fn("Fleet.acquire")(function* (companyId, patchId, caller) {
       const now = yield* Clock.currentTimeMillis;
-      const paused = yield* store
-        .pausedUntil(companyId, patchId)
-        .pipe(Effect.mapError(lifecycleFailure));
+      // Most calls find their company's server bound, so ask for it while asking about a pause.
+      const [paused, [bound]] = yield* Effect.all(
+        [store.pausedUntil(companyId, patchId), store.findAdmissible(companyId)],
+        { concurrency: 2 }
+      ).pipe(Effect.catchTags({ SchemaError: Effect.die }), Effect.mapError(lifecycleFailure));
       if (!options.dev && paused > now) {
         const threshold = yield* limits
           .get({ companyId, limitId: "execution.breaker.kills" })
@@ -1076,15 +1078,20 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
           bindWaitMs: Math.max(0, end - now)
         })
       );
+      let warm = bound;
+      if (warm !== undefined) search.found = "bound";
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           while (true) {
             // A refused or abandoned wait is recorded too.
-            const binding = yield* restore(find(companyId, caller, search)).pipe(
-              Effect.onExit((exit) =>
-                Exit.isFailure(exit) && search.until !== undefined ? searched : Effect.void
-              )
-            );
+            const binding =
+              warm ??
+              (yield* restore(find(companyId, caller, search)).pipe(
+                Effect.onExit((exit) =>
+                  Exit.isFailure(exit) && search.until !== undefined ? searched : Effect.void
+                )
+              ));
+            warm = undefined;
             const unlock = yield* activity
               .hold(FleetStore.bindingLock(binding.bindingId))
               .pipe(Effect.mapError(lifecycleFailure));

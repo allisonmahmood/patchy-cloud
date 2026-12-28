@@ -1827,22 +1827,31 @@ export const make = Effect.gen(function* () {
         Exit.isSuccess(exit) && Option.isSome(exit.value) ? Duration.infinity : 0
     }
   );
+  const RetainedRequest = Schema.Struct({
+    patchId: Schema.String,
+    versionNumber: Schema.UndefinedOr(Schema.Number),
+    versionId: Schema.UndefinedOr(Schema.String),
+    /** Who asks, to read them, as `Teams.Person`, at the same moment as the patch. */
+    viewer: Schema.UndefinedOr(Schema.Struct({ companyId: Schema.String, userId: Schema.String }))
+  });
   const retainedRow = SqlSchema.findOneOption({
-    Request: Schema.Struct({
-      patchId: Schema.String,
-      versionNumber: Schema.UndefinedOr(Schema.Number),
-      versionId: Schema.UndefinedOr(Schema.String)
-    }),
+    Request: RetainedRequest,
     Result: Schema.Struct({
       ...PatchRow.fields,
       patchTier: Schema.Int,
+      person: Schema.NullOr(Teams.Person),
       version: Schema.Struct({
         ...Struct.omit(VersionRow.fields, ["manifest"]),
         createdAt: Schema.DateFromString
       })
     }),
-    execute: ({ patchId, versionNumber, versionId }) => sql`
-      SELECT ${sql.unsafe(PATCH_COLUMNS)}, served.tier AS "patchTier", to_jsonb(selected) AS version
+    execute: ({ patchId, versionNumber, versionId, viewer }) => sql`
+      SELECT ${sql.unsafe(PATCH_COLUMNS)}, served.tier AS "patchTier", to_jsonb(selected) AS version,
+        ${
+          viewer === undefined
+            ? sql`NULL::jsonb`
+            : sql`(SELECT to_jsonb(p) FROM (${Teams.selectPeople(sql, viewer.companyId, [viewer.userId])}) p)`
+        } AS person
       FROM patches JOIN companies ON companies.id = patches.company_id
       JOIN patch_versions served ON served.id = patches.current_version_id
       JOIN LATERAL (
@@ -1857,12 +1866,8 @@ export const make = Effect.gen(function* () {
       ) selected ON true
       WHERE patches.id = ${patchId}`
   });
-  const findRetained = Effect.fn("Patches.findRetained")(function* (
-    patchId: string,
-    versionNumber?: number,
-    versionId?: string
-  ) {
-    const found = yield* retainedRow({ patchId, versionNumber, versionId });
+  const retained = Effect.fnUntraced(function* (input: typeof RetainedRequest.Type) {
+    const found = yield* retainedRow(input);
     if (Option.isNone(found)) return Option.none();
     const row = found.value;
     // None when the version was deleted since that read. A transaction reads for itself: it may
@@ -1873,9 +1878,14 @@ export const make = Effect.gen(function* () {
     return Option.map(manifest, (manifest) => ({
       patch: toPatch(row),
       version: toVersion({ ...row.version, manifest }),
-      patchTier: row.patchTier
+      patchTier: row.patchTier,
+      person: row.person
     }));
   }, Effect.catchTags(dieOnSchemaError));
+  const findRetained = Effect.fn("Patches.findRetained")(
+    (patchId: string, versionNumber?: number, versionId?: string) =>
+      retained({ patchId, versionNumber, versionId, viewer: undefined })
+  );
 
   const agentToolSummariesOf = Effect.fn("Patches.agentToolSummaries")(function* (
     versionIds: ReadonlyArray<string>
@@ -1885,26 +1895,31 @@ export const make = Effect.gen(function* () {
     return new Map(rows.map((row) => [row.versionId, agentToolSummaries(row.handlers)] as const));
   }, Effect.catchTags(dieOnSchemaError));
 
-  const find = Effect.fn("Patches.find")(function* (
-    patchId: string,
-    versionNumber?: number,
-    versionId?: string
-  ) {
-    return (yield* findRetained(patchId, versionNumber, versionId)).pipe(
-      Option.filter(({ patch }) => patch.state === "live" && patch.disabledAt === null)
-    );
-  });
+  const isServed = ({ patch }: { readonly patch: Patch }) =>
+    patch.state === "live" && patch.disabledAt === null;
+  const find = Effect.fn("Patches.find")(
+    (patchId: string, versionNumber?: number, versionId?: string) =>
+      Effect.map(findRetained(patchId, versionNumber, versionId), Option.filter(isServed))
+  );
   const findForViewer = Effect.fn("Patches.findForViewer")(function* (
     patchId: string,
     viewer: { readonly companyId: string; readonly userId: string }
   ) {
-    const found = yield* find(patchId);
-    if (
-      Option.isSome(found) &&
-      !(yield* admits(found.value.patch, viewer.companyId, viewer.userId))
-    )
-      return Option.none();
-    return found;
+    // The audience and the person's teams come from one statement, so they were true together: a
+    // team left just before the patch opened to it admits nobody.
+    const found = yield* retained({
+      patchId,
+      versionNumber: undefined,
+      versionId: undefined,
+      viewer
+    });
+    return Option.filter(
+      found,
+      (served) =>
+        isServed(served) &&
+        served.patch.companyId === viewer.companyId &&
+        Audiences.admits(served.patch.audience, served.person ?? undefined)
+    );
   });
   const admitsMember = Effect.fn("Patches.admitsMember")(function* (
     patchId: string,
