@@ -1,21 +1,18 @@
 import * as Schema from "effect/Schema";
+import * as Check from "./handlerCheck.js";
 
 export const HandlerKind = Schema.Literals(["query", "mutation", "action"]);
 export type HandlerKind = typeof HandlerKind.Type;
 
-const moduleNamePattern = "[a-zA-Z_$][a-zA-Z0-9_$-]*";
-const moduleName = new RegExp(`^${moduleNamePattern}$`);
-const handlerName = new RegExp(`^${moduleNamePattern}\\.[a-zA-Z_$][a-zA-Z0-9_$]*$`);
-
 /** One server/*.ts filename stem, without an extension or directory traversal. */
 export const HandlerModuleName = Schema.String.check(
-  Schema.makeFilter((name) => moduleName.test(name) || "Invalid server module name.")
+  Schema.makeFilter((name) => Check.isModuleName(name) || "Invalid server module name.")
 );
 
 /** One server module and one named export, without directory traversal. */
 export const HandlerName = Schema.String.check(
   Schema.makeFilter(
-    (name) => handlerName.test(name) || "Handler names must be module.export, one level deep."
+    (name) => Check.isHandlerName(name) || "Handler names must be module.export, one level deep."
   )
 );
 
@@ -40,15 +37,12 @@ const forbiddenDefault = Schema.Record(
 );
 const node = <F extends Schema.Struct.Fields>(fields: F) =>
   Schema.StructWithRest(Schema.Struct(fields), [forbiddenDefault]).check(
-    Schema.makeFilter(
-      (value) => !Object.hasOwn(value, "default") || "Defaults are allowed only on table columns."
-    )
+    Schema.makeFilter((value) => !Object.hasOwn(value, "default") || Check.defaultProblem)
   );
 const fields = <S extends Schema.Top>(value: S) =>
   Schema.Record(Schema.String, value).check(
     Schema.makeFilter(
-      (record) =>
-        Object.keys(record).every((name) => name.length > 0) || "Field names must not be empty."
+      (record) => Object.keys(record).every((name) => name.length > 0) || Check.emptyFieldProblem
     )
   );
 
@@ -69,7 +63,7 @@ export const HandlerSchema: Schema.Codec<HandlerSchema> = Schema.suspend(() =>
       values: Schema.Array(Schema.String).check(
         Schema.isMinLength(1),
         Schema.makeFilter(
-          (values) => new Set(values).size === values.length || "Enum values must be distinct."
+          (values) => new Set(values).size === values.length || Check.repeatedValueProblem
         )
       ),
       ...modifiers
@@ -78,51 +72,13 @@ export const HandlerSchema: Schema.Codec<HandlerSchema> = Schema.suspend(() =>
     node({
       kind: Schema.Literal("row"),
       table: Schema.String.check(
-        Schema.makeFilter(
-          (name) => /^[a-z][a-zA-Z0-9]{0,62}$/.test(name) || "Invalid row table name."
-        )
+        Schema.makeFilter((name) => Check.isRowTable(name) || "Invalid row table name.")
       ),
       ...modifiers
     }),
     node({ kind: Schema.Literals(["fileHandle", "upload"]), ...modifiers })
   ])
 ).annotate({ identifier: "HandlerSchema" });
-
-/**
- * The first value a page handler's contract can't hold. An agent tool may hold no upload or file
- * handle anywhere, which the agent area check refuses with its tool and fix, so its positions
- * aren't checked here.
- */
-const schemaProblem = (
-  schema: HandlerSchema,
-  handler: Pick<HandlerDescriptor, "kind" | "agentTool">,
-  position: "args" | "result",
-  field: boolean
-): string | undefined => {
-  if (schema.optional === true && !field) return "Only object and argument fields may be optional.";
-  switch (schema.kind) {
-    case "fileHandle":
-      return position === "result" || handler.agentTool === true
-        ? undefined
-        : "File handles are allowed only in handler results.";
-    case "upload":
-      return (position === "args" && handler.kind === "action") || handler.agentTool === true
-        ? undefined
-        : "Uploads are allowed only in action arguments.";
-    case "object":
-      for (const child of Object.values(schema.fields)) {
-        const problem = schemaProblem(child, handler, position, true);
-        if (problem !== undefined) return problem;
-      }
-      return undefined;
-    case "array":
-      return schemaProblem(schema.element, handler, position, false);
-    case "nullable":
-      return schemaProblem(schema.value, handler, position, false);
-    default:
-      return undefined;
-  }
-};
 
 /**
  * One handler's contract. An action marked `readOnly` is held to reads by the runtime. A handler
@@ -139,17 +95,7 @@ export const HandlerDescriptor = Schema.Struct({
   args: fields(HandlerSchema),
   result: HandlerSchema,
   errors: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1))))
-}).check(
-  Schema.makeFilter((handler) => {
-    if (handler.readOnly === true && handler.kind !== "action")
-      return "Only actions may be read-only.";
-    for (const field of Object.values(handler.args)) {
-      const problem = schemaProblem(field, handler, "args", true);
-      if (problem !== undefined) return problem;
-    }
-    return schemaProblem(handler.result, handler, "result", false) ?? true;
-  })
-);
+}).check(Schema.makeFilter((handler) => Check.contractProblem(handler) ?? true));
 export type HandlerDescriptor = typeof HandlerDescriptor.Type;
 
 const isHandlerName = Schema.is(HandlerName);
@@ -262,8 +208,7 @@ export const handlerKinds = (
     Object.entries(handlers ?? {}).map(([name, descriptor]) => [name, descriptor.kind])
   );
 
-/** How to fix `server/agent.ts`, whose handlers would clash with the agent area's names. */
-export const serverAgentModuleFix = "Agent tools live in agent/; move these exports there.";
+export { serverAgentModuleFix } from "./handlerCheck.js";
 
 /** An agent tool's name: its export, the handler name after `agent.`. */
 export const agentToolName = (handler: string) => handler.slice("agent.".length);

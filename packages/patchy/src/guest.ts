@@ -1,9 +1,9 @@
 import { createIntegrationClient } from "./integrationGuest.generated.js";
 import type { IntegrationName } from "./integrations.generated.js";
 import { connectionClient } from "./connectionClient.js";
-import * as GuestProtocol from "@patchy/api/guest";
+import type * as GuestProtocol from "@patchy/api/guest";
+import * as GuestWire from "@patchy/api/guest-wire";
 import { canonicalArgs } from "@patchy/api/canonical-args";
-import * as Schema from "effect/Schema";
 import type { Json, Upload, ValueDescriptor } from "./config.js";
 import type { MemberListOptions, MemberSearchOptions } from "./client.js";
 import { decodeError, PatchyError } from "./clientError.js";
@@ -12,19 +12,6 @@ import { InvalidManifestError } from "./invalidManifestError.js";
 import { createModelScheduler, createModelsClient } from "./models.js";
 import { decodeHandlerError, isHandlerError } from "./handlerError.js";
 import type { Handler, HandlerKindName } from "./server.js";
-
-const decodeRequest = Schema.decodeUnknownSync(GuestProtocol.GuestRequest, {
-  onExcessProperty: "error"
-});
-const decodeCallback = Schema.decodeUnknownSync(GuestProtocol.Callback, {
-  onExcessProperty: "error"
-});
-const decodeCallbackReply = Schema.decodeUnknownSync(GuestProtocol.CallbackReply, {
-  onExcessProperty: "error"
-});
-const decodeReply = Schema.decodeUnknownSync(GuestProtocol.GuestReply, {
-  onExcessProperty: "error"
-});
 
 type Failure = Extract<GuestProtocol.GuestReply, { readonly ok: false }>;
 type FileBody = NonNullable<GuestProtocol.Callback["body"]>;
@@ -260,12 +247,10 @@ export function createGuest(
 
   return {
     async fetch(request: Request, _env: unknown, ctx: GuestContext): Promise<Response> {
-      let input: GuestProtocol.GuestRequest;
-      try {
-        input = decodeRequest(await request.json());
-      } catch {
+      // The loader builds this request from one its supervisor decoded; no one else can send one.
+      const input = (await request.json()) as GuestProtocol.GuestRequest;
+      if (input.wire !== GuestWire.wireVersion)
         return json(failure("invalid_request", "Invalid guest request."));
-      }
       if (input.type === "describe")
         return json({
           ok: true,
@@ -300,13 +285,14 @@ export function createGuest(
             entry.descriptor.errors?.includes(error.code)
           ) {
             try {
-              const reply = decodeReply({
+              if (error.code === "" || !GuestWire.isJson(error.details ?? null))
+                return handlerFailed();
+              return {
                 ok: false,
                 source: "handler",
                 code: error.code,
                 ...(error.details === undefined ? {} : { details: error.details })
-              });
-              if (!reply.ok) return reply;
+              };
             } catch {
               return handlerFailed();
             }
@@ -317,27 +303,26 @@ export function createGuest(
       let active = true;
       const callback: Callback = async (op, args, body) => {
         if (!active) throw new Error("The invocation has ended.");
-        const operation = decodeCallback({
+        const operation = {
           op,
-          args: JSON.parse(canonicalArgs(args)),
+          args: JSON.parse(canonicalArgs(args)) as GuestProtocol.Callback["args"],
           ...(body === undefined ? {} : { body })
-        });
+        };
+        if (!GuestWire.isCallback(operation)) throw new Error(`Malformed ${op} call.`);
         // workerd refuses RPC arguments over 32 MiB before the loader's cap can answer, so an
         // over-cap body gets the loader's refusal here. The loader still enforces the cap.
         const received =
-          (body?.bytes.byteLength ?? 0) > GuestProtocol.callbackFileLimit.value
-            ? GuestProtocol.callbackFileTooLarge
+          (body?.bytes.byteLength ?? 0) > GuestWire.callbackFileLimit.value
+            ? GuestWire.callbackFileTooLarge
             : await callbacks.call(operation);
         if (received === null || typeof received !== "object")
           throw new Error("Invalid callback reply.");
         // RPC adds disposal metadata to the envelope; it is not part of the wire data.
         const { [Symbol.dispose]: dispose, ...wire } = received as Record<PropertyKey, unknown>;
-        let reply: GuestProtocol.CallbackReply;
-        try {
-          reply = decodeCallbackReply(wire);
-        } finally {
-          if (typeof dispose === "function") dispose.call(received);
-        }
+        const reply: unknown = wire;
+        const valid = GuestWire.isCallbackReply(reply);
+        if (typeof dispose === "function") dispose.call(received);
+        if (!valid) throw new Error("Invalid callback reply.");
         if (!reply.ok) {
           const error =
             decodeHandlerError(reply) ?? decodeError(reply, op) ?? new Error("Callback refused.");
@@ -423,7 +408,9 @@ export function createGuest(
           // diagnostics and logs are written.
           scheduler.end();
         }
-        reply = decodeReply({ ok: true, value });
+        if (!GuestWire.isJson(value))
+          throw new TypeError("The handler returned a value JSON can't hold.");
+        reply = { ok: true, value: value as Json };
       } catch (error) {
         scheduler.end();
         reply = errorReply(error);

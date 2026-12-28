@@ -3,7 +3,6 @@
 // has the schemas, and guestWire.test.ts holds these checks to them.
 import { canonicalArgs } from "./canonicalArgs.js";
 import type * as Guest from "./guest.js";
-import { limitRefusal } from "./limitRefusal.js";
 import type { RuntimeFailure } from "./runtime.js";
 import { runtimeCodes } from "./runtimeCodes.js";
 import { isContentType, isFileName } from "./text.js";
@@ -14,7 +13,13 @@ export const compatibilityDate = "2026-09-24";
 export const workerdVersion = "1.20261128.1";
 // This date enables Node compatibility by default; wire 1 explicitly refuses it.
 export const compatibilityFlags = ["no_nodejs_compat", "no_nodejs_compat_v2"] as const;
-export const callbackFileLimit = limitRefusal("tier2.callbacks.fileBytes");
+/** `limitRefusal` of `tier2.callbacks.fileBytes`, written out: its registry would ride in every tool. */
+export const callbackFileLimit = {
+  code: "too_large",
+  scope: "viewer",
+  limitId: "tier2.callbacks.fileBytes",
+  value: 20_971_520
+} as const;
 /** The refusal of a callback body over the cap, given inside workerd before the host sees it. */
 export const callbackFileTooLarge = {
   ok: false,
@@ -24,7 +29,12 @@ export const callbackFileTooLarge = {
 } as const satisfies RuntimeFailure;
 
 /** What one model call's arguments may take, refused before they are read or sent anywhere. */
-export const modelIngressLimit = limitRefusal("models.ingress.bytes");
+export const modelIngressLimit = {
+  code: "too_large",
+  scope: "viewer",
+  limitId: "models.ingress.bytes",
+  value: 1_048_576
+} as const;
 /**
  * The refusal of a model call past `models.ingress.bytes`, with nothing sent: the loader gives it
  * before sending, and the host as it reads, in these words.
@@ -126,8 +136,8 @@ export const isReply = (value: unknown): value is Guest.GuestReply => {
   );
 };
 
-/** A guest's callback arrives by structured clone, which carries more than JSON does. */
-const isJson = (value: unknown): boolean => {
+/** Whether JSON can hold a value handler code made, or one a structured clone carried. */
+export const isJson = (value: unknown): boolean => {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (typeof value !== "object") return false;
@@ -137,8 +147,15 @@ const isJson = (value: unknown): boolean => {
     (prototype === Object.prototype || prototype === null) && Object.values(value).every(isJson)
   );
 };
-const callbackKeys = new Set(["op", "args", "body"]);
 const bodyKeys = new Set(["bytes", "contentType", "name"]);
+const isFile = (body: unknown): boolean =>
+  isFields(body) &&
+  only(body, bodyKeys) &&
+  body.bytes instanceof Uint8Array &&
+  typeof body.contentType === "string" &&
+  isContentType(body.contentType) &&
+  optional(body, "name", (name) => typeof name === "string" && isFileName(name));
+const callbackKeys = new Set(["op", "args", "body"]);
 /** Whether a guest's callback names an operation, with JSON arguments and at most one file. */
 export const isCallback = (value: unknown): value is Guest.Callback =>
   isFields(value) &&
@@ -146,14 +163,10 @@ export const isCallback = (value: unknown): value is Guest.Callback =>
   isText(value.op) &&
   isFields(value.args) &&
   Object.values(value.args).every(isJson) &&
-  optional(
-    value,
-    "body",
-    (body) =>
-      isFields(body) &&
-      only(body, bodyKeys) &&
-      body.bytes instanceof Uint8Array &&
-      typeof body.contentType === "string" &&
-      isContentType(body.contentType) &&
-      optional(body, "name", (name) => typeof name === "string" && isFileName(name))
-  );
+  optional(value, "body", isFile);
+
+const fileReplyKeys = new Set(["ok", "body"]);
+/** Whether a callback's answer is a runtime reply or a file. */
+export const isCallbackReply = (value: unknown): value is Guest.CallbackReply =>
+  isReply(value) ||
+  (isFields(value) && value.ok === true && only(value, fileReplyKeys) && isFile(value.body));

@@ -5,6 +5,7 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Guest from "./guest.js";
 import * as GuestWire from "./guestWire.js";
+import { limitRefusal } from "./limits.js";
 import { runtimeCodes } from "./runtimeCodes.js";
 
 const strict = { onExcessProperty: "error" } as const;
@@ -108,4 +109,40 @@ describe("the guest wire's checks agree with its schemas", () => {
       expect(Math.min(seen.yes, seen.no)).toBeGreaterThan(300);
     })
   );
+
+  it.effect("on a callback's answers, files included", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownExit(Guest.CallbackReply, strict);
+      const file = { ok: true, body: { bytes: new Uint8Array(2), contentType: "text/plain" } };
+      const valid = yield* Arbitrary.sampleEffect(Arbitrary.schema(Guest.CallbackReply), {
+        count: 60,
+        seed: 1
+      });
+      const values = [
+        ...[file, ...valid].flatMap((at) => variants(at, ["ok", "body"], [...odd, file.body])),
+        ...variants(file.body, ["bytes", "contentType", "name"], [...odd, ...cloned]).map(
+          (body) => ({ ok: true, body })
+        )
+      ];
+      for (const [index, value] of values.entries())
+        expect(GuestWire.isCallbackReply(value), `case ${index}`).toBe(
+          Exit.isSuccess(decode(value))
+        );
+    })
+  );
+
+  it("on the limits it writes out", () => {
+    expect(GuestWire.callbackFileLimit).toEqual(limitRefusal("tier2.callbacks.fileBytes"));
+    expect(GuestWire.modelIngressLimit).toEqual(limitRefusal("models.ingress.bytes"));
+  });
+
+  it("on what JSON can hold", () => {
+    const isJson = Schema.is(Schema.Json);
+    class Row {
+      a = 1;
+    }
+    for (const value of [...odd, ...cloned, new Row(), Object.create(null), () => 1, Symbol("a")])
+      for (const at of [value, [value], { a: value }, { a: [{ b: value }] }])
+        expect(GuestWire.isJson(at)).toBe(isJson(at));
+  });
 });
