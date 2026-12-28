@@ -20,6 +20,7 @@ import { registry } from "@patchy/limits/registry";
 import type * as Binding from "./Binding.js";
 import * as Runtime from "./Runtime.js";
 import * as StreamLimits from "./StreamLimits.js";
+import { describeResult, type SentResult } from "./SentResult.js";
 import * as SubscriptionReads from "./SubscriptionReads.js";
 import * as Invocation from "./Invocation.js";
 import * as QuerySubscriptions from "./QuerySubscriptions.js";
@@ -68,8 +69,8 @@ interface Subscription {
   /** Keys woken during a run, with each one's first arrival; the run's result decides which matter. */
   readonly duringRun: Map<string, number>;
   vector: RevisionVector | undefined;
-  /** The digest of the last result sent, to tell an unchanged one by without keeping it. */
-  resultDigest: string | undefined;
+  /** The last result sent, while the document is known to have it. */
+  sent: SentResult | undefined;
   revision: bigint;
   /** A rebind advances it, so a run it overtakes is thrown away. */
   epoch: number;
@@ -109,6 +110,8 @@ interface Document {
   readonly checkOperation?: (op: string) => Effect.Effect<void, Runtime.RuntimeError>;
   readonly scope: Scope.Scope;
   readonly ready?: () => boolean;
+  /** The document's shell can rebuild a result from what changed. */
+  readonly changes?: boolean;
   readonly desired: Desired;
   /** This generation has admitted a set, so its own subscriptions are the logical set. */
   applied: boolean;
@@ -177,6 +180,7 @@ export class Subscriptions extends Context.Service<
         | "send"
         | "scope"
         | "ready"
+        | "changes"
       > & { readonly desired?: Desired }
     ) => DocumentSubscriptions;
     /** Invalidates snapshots, including reads already in flight, after a dev binding swap. */
@@ -196,7 +200,6 @@ const reachesFence = (vector: RevisionVector, fence: RevisionVector) =>
     ([key, value]) => vector[key] === undefined || BigInt(vector[key]!) >= BigInt(value)
   );
 const encodeResult = Schema.encodeUnknownEffect(Schema.Json);
-const stringify = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const encoder = new TextEncoder();
 const isCallbackRefusal = Schema.is(Invocation.CallbackRefusal);
 const codeOf = (error: Runtime.RuntimeError | SubscriptionReads.HandlerRefusal) =>
@@ -478,8 +481,22 @@ export const make = Effect.gen(function* () {
         const result = yield* encodeResult(snapshot.result).pipe(
           Effect.mapError((cause) => new InvalidSnapshot({ cause }))
         );
-        const json = encoder.encode(stringify(result));
-        const size = json.byteLength;
+        // A replace admitted during the read may recover a write whose wake was lost. The result
+        // answers it only if the revisions it read still match one fence taken after the replace.
+        // A replace during that fence ends the run, which then runs again and frees its slot.
+        if (sub.replaces !== replaces) {
+          const seen = sub.replaces;
+          const after = yield* reads.revisions(binding.companyId, Object.keys(snapshot.vector));
+          if (!equalVector(snapshot.vector, after)) return yield* discarded;
+          replaces = seen;
+        }
+        // After that check, so a replace that takes `sub.sent` back also discards what is told
+        // against it here.
+        const {
+          bytes: size,
+          sent,
+          changes
+        } = describeResult(result, sub.sent, (data) => cryptography.sha256Unsafe(data, "base64"));
         yield* WideEvents.enrich({
           resultBytes: size,
           limits: [
@@ -491,15 +508,6 @@ export const make = Effect.gen(function* () {
             }
           ]
         });
-        // A replace admitted during the read may recover a write whose wake was lost. The result
-        // answers it only if the revisions it read still match one fence taken after the replace.
-        // A replace during that fence ends the run, which then runs again and frees its slot.
-        if (sub.replaces !== replaces) {
-          const seen = sub.replaces;
-          const after = yield* reads.revisions(binding.companyId, Object.keys(snapshot.vector));
-          if (!equalVector(snapshot.vector, after)) return yield* discarded;
-          replaces = seen;
-        }
         if (!answerable()) return yield* discarded;
         if (size > snapshotLimit) {
           refuse(doc, sub.input.id, "subscriptions.snapshot.bytes", snapshotLimit);
@@ -524,8 +532,7 @@ export const make = Effect.gen(function* () {
         sub.vector = snapshot.vector;
         sub.failures = 0;
         sub.retryAt = 0;
-        const resultDigest = cryptography.sha256Unsafe(json, "base64");
-        if (sub.resultDigest === resultDigest) {
+        if (sub.sent?.digest === sent.digest) {
           answer({
             type: "up-to-date",
             id: sub.input.id,
@@ -534,15 +541,18 @@ export const make = Effect.gen(function* () {
           });
           yield* WideEvents.enrich({ disposition: "unchanged" });
         } else {
-          sub.resultDigest = resultDigest;
-          sub.revision++;
-          answer({
-            type: "snapshot",
+          sub.sent = sent;
+          const from = String(sub.revision++);
+          const next = {
             id: sub.input.id,
             revision: String(sub.revision),
-            result,
             vector: snapshot.vector
-          });
+          };
+          answer(
+            doc.changes === true && changes !== undefined
+              ? { type: "changes", ...next, from, ...changes }
+              : { type: "snapshot", ...next, result }
+          );
           yield* WideEvents.enrich({ disposition: "delivered" });
         }
       }).pipe(Effect.catch(failed))
@@ -631,6 +641,7 @@ export const make = Effect.gen(function* () {
       | "send"
       | "scope"
       | "ready"
+      | "changes"
     > & { readonly desired?: Desired }
   ): DocumentSubscriptions => {
     const doc: Document = {
@@ -731,7 +742,7 @@ export const make = Effect.gen(function* () {
               // Replacements acknowledge received data, not the last frame we sent.
               previous.vector = input.vector;
               if (input.revision === undefined || BigInt(input.revision) !== previous.revision)
-                previous.resultDigest = undefined;
+                previous.sent = undefined;
               // A running read keeps its work; the run answers this replace or ends dirty.
               previous.replaces++;
               if (previous.running) previous.replacedAt ??= now;
@@ -769,7 +780,7 @@ export const make = Effect.gen(function* () {
               dependencies: new Set(),
               duringRun: new Map(),
               vector: input.vector,
-              resultDigest: undefined,
+              sent: undefined,
               revision: BigInt(input.revision ?? "0"),
               dirty: true,
               dirtyAt: now,

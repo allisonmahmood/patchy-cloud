@@ -4,6 +4,7 @@
 import {
   RuntimeFailure,
   RuntimeStreamFrame,
+  applyChanges,
   limitRefusal,
   type RuntimePrincipal,
   type RuntimeSubscription,
@@ -16,6 +17,7 @@ import { createStreamStatus } from "./stream-status.js";
 
 const decodeFrame = Schema.decodeUnknownSync(RuntimeStreamFrame);
 const decodeFailure = Schema.decodeUnknownSync(RuntimeFailure);
+type RuntimeSnapshot = Extract<RuntimeStreamFrame, { readonly type: "snapshot" }>;
 
 export interface DocumentStream {
   replay(): void;
@@ -88,7 +90,14 @@ export function openDocumentStream(options: {
   let generation: string | undefined;
   const desired = new Map<
     string,
-    { subscription: RuntimeSubscription; answered: boolean; fenceSequence: number; bytes: number }
+    {
+      subscription: RuntimeSubscription;
+      answered: boolean;
+      fenceSequence: number;
+      bytes: number;
+      /** The result at `subscription.revision`, which later changes are told against. */
+      result?: RuntimeSnapshot["result"];
+    }
   >();
   const reconciliation = createReconciliation(() => replace());
   // Tells the reconciliation timer where the desired set stands after any change to it.
@@ -194,6 +203,28 @@ export function openDocumentStream(options: {
     });
     reconciled();
   };
+  /** The whole result a `changes` frame describes, since patches only ever get whole ones. */
+  const rebuild = ({
+    from,
+    result,
+    lists,
+    ...frame
+  }: Extract<RuntimeStreamFrame, { readonly type: "changes" }>): RuntimeSnapshot | undefined => {
+    const entry = desired.get(frame.id);
+    if (!entry) return undefined;
+    const next =
+      entry.result === undefined || entry.subscription.revision !== from
+        ? undefined
+        : applyChanges(entry.result, { result, lists });
+    if (next !== undefined) return { ...frame, type: "snapshot", result: next };
+    // Told against a result this document doesn't have. Asking again without a revision or
+    // vector gets it whole.
+    const { revision: _revision, vector: _vector, ...subscription } = entry.subscription;
+    entry.subscription = subscription;
+    delete entry.result;
+    replace();
+    return undefined;
+  };
   const startExecution = () => {
     if (options.tier !== 2) return;
     const failed = execution === "failed";
@@ -227,7 +258,9 @@ export function openDocumentStream(options: {
       const headers = new Headers({
         Accept: "text/event-stream",
         "X-Patchy-Wire": String(options.wire),
-        "X-Patchy-Principal": JSON.stringify(options.principal)
+        "X-Patchy-Principal": JSON.stringify(options.principal),
+        // This shell rebuilds a result from what changed; without this the host sends it whole.
+        "X-Patchy-Changes": "1"
       });
       if (hello) headers.set("X-Patchy-Generation", hello.generation);
       const response = await fetch(url, {
@@ -281,8 +314,10 @@ export function openDocumentStream(options: {
             .map((line) => line.slice(5).replace(/^ /, ""))
             .join("\n");
           if (!data) continue;
-          const frame = decodeFrame(JSON.parse(data));
+          const received = decodeFrame(JSON.parse(data));
           if (closed || current.signal.aborted) return;
+          const frame = received.type === "changes" ? rebuild(received) : received;
+          if (frame === undefined) continue;
           if (frame.type === "hello") {
             hello = frame;
             helloAt = performance.now();
@@ -336,6 +371,7 @@ export function openDocumentStream(options: {
               revision: frame.revision,
               vector: frame.vector
             };
+            if (frame.type === "snapshot") entry.result = frame.result;
             entry.answered = admitted >= entry.fenceSequence;
             reconciled();
           } else if (frame.type === "error") {

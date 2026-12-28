@@ -737,6 +737,67 @@ test("a lost admitted frame repairs the desired set without replacing the live c
   }
 });
 
+test("an open page is told what changed, and gets it whole again after losing an update", async ({
+  page,
+  instance
+}) => {
+  // Reads the shell's own stream as it arrives, and can lose an update on the way.
+  await page.addInitScript(() => {
+    const updates: string[] = [];
+    Object.assign(window, { updates, loseChanges: false });
+    const { fetch } = window;
+    window.fetch = async (...input) => {
+      const response = await fetch(...input);
+      if (!response.body || !response.url.includes("/api/runtime/stream")) return response;
+      let text = "";
+      const events = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(
+        new TransformStream<string, string>({
+          transform(chunk, controller) {
+            text += chunk;
+            for (let end = text.indexOf("\n\n"); end !== -1; end = text.indexOf("\n\n")) {
+              const event = text.slice(0, end + 2);
+              text = text.slice(end + 2);
+              const { type } = JSON.parse(event.slice("data: ".length)) as { type: string };
+              if (type === "snapshot" || type === "changes") updates.push(type);
+              const state = window as unknown as { loseChanges: boolean };
+              if (type === "changes" && state.loseChanges) state.loseChanges = false;
+              else controller.enqueue(event);
+            }
+          }
+        })
+      );
+      const { status, headers } = response;
+      return new Response(events.pipeThrough(new TextEncoderStream()), { status, headers });
+    };
+  });
+  const frame = await open(page, await instance.publish());
+  const insert = (label: string) =>
+    frame.evaluate(
+      (label) => (window as unknown as FixtureWindow).harness.client.tables.rows!.insert({ label }),
+      label
+    );
+  const updates = () =>
+    page.evaluate(() => (window as unknown as { updates: string[] }).updates.splice(0));
+  for (const label of ["one", "two", "three"]) await insert(label);
+  await frame.evaluate(() => (window as unknown as FixtureWindow).harness.subscribeRows());
+  const rows = frame.locator("#subscription-rows");
+  await expect(rows).toHaveText('["one","two","three"]');
+  expect(await updates()).toEqual(["snapshot"]);
+  await insert("four");
+  await expect(rows).toHaveText('["one","two","three","four"]');
+  expect(await updates()).toEqual(["changes"]);
+  await page.evaluate(() => Object.assign(window, { loseChanges: true }));
+  await insert("lost");
+  await expect.poll(updates).toEqual(["changes"]);
+  await expect(rows).toHaveText('["one","two","three","four"]');
+  await insert("five");
+  await expect(rows).toHaveText('["one","two","three","four","lost","five"]');
+  expect(await updates()).toEqual(["changes", "snapshot"]);
+  await insert("six");
+  await expect(rows).toHaveText('["one","two","three","four","lost","five","six"]');
+  expect(await updates()).toEqual(["changes"]);
+});
+
 // One live query per limit, each rendering its row count into #rows-<limit>.
 const subscribeLimit = (frame: Frame, limit: number) =>
   frame.evaluate((limit) => {

@@ -45,7 +45,7 @@ const binding: Binding.Binding["Service"] = {
     uses: {}
   }
 };
-const fixture = Effect.gen(function* () {
+const fixtureWith = Effect.fnUntraced(function* (options: { readonly changes?: boolean }) {
   const scope = yield* Scope.Scope;
   const frames = yield* Queue.make<RuntimeStreamFrame>();
   const started = yield* Queue.make<number>();
@@ -135,6 +135,7 @@ const fixture = Effect.gen(function* () {
     Effect.provide(NodeCryptography.layer)
   );
   const document = registry.attach({
+    ...options,
     generation: "generation",
     documentId: "document_subscription",
     binding: () => binding,
@@ -188,6 +189,7 @@ const fixture = Effect.gen(function* () {
     scope
   };
 });
+const fixture = fixtureWith({});
 
 it.effect(
   "applies deltas in sequence, supersedes buffered work and refuses older replacements",
@@ -1215,6 +1217,89 @@ it.effect("sends a full snapshot when an unchanged read overlaps a replace that 
       vector: f.vector()
     });
     assert.strictEqual(f.state.reads, 3);
+  }).pipe(Effect.scoped)
+);
+
+const board = (...values: readonly string[]) => ({
+  rows: values.map((value, index) => ({ id: String(index), value: value.padEnd(40, ".") })) as [
+    { id: string; value: string }
+  ],
+  cursor: null
+});
+
+it.effect("tells a document that asks for changes only what its last result lacks", () =>
+  Effect.gen(function* () {
+    const f = yield* fixtureWith({ changes: true });
+    f.state.value = board("a", "b", "c", "d");
+    yield* f.update({ type: "subscribe", sequence: 1, subscription: query });
+    yield* f.next;
+    assert.deepStrictEqual(yield* f.next, {
+      type: "snapshot",
+      id: query.id,
+      revision: "1",
+      result: f.state.value,
+      vector: f.vector()
+    });
+    f.state.revision++;
+    f.state.value = board("a", "b", "edited", "d");
+    yield* f.document.reconcile("invalidation", [key]);
+    assert.deepStrictEqual(yield* f.next, {
+      type: "changes",
+      id: query.id,
+      from: "1",
+      revision: "2",
+      result: { rows: [], cursor: null },
+      lists: { rows: [[0, 2], { items: [f.state.value.rows[2]] }, [3, 1]] },
+      vector: f.vector()
+    });
+    // Most of it is new, so the whole result is no longer than what changed.
+    f.state.revision++;
+    f.state.value = board("w", "x", "y", "d");
+    yield* f.document.reconcile("invalidation", [key]);
+    const whole = yield* f.next;
+    assert(whole.type === "snapshot");
+    assert.deepStrictEqual(whole.result, f.state.value);
+  }).pipe(Effect.scoped)
+);
+
+it.effect("sends a result whole after a replace from a document that missed the last one", () =>
+  Effect.gen(function* () {
+    const f = yield* fixtureWith({ changes: true });
+    f.state.value = board("a", "b", "c", "d");
+    yield* f.update({ type: "subscribe", sequence: 1, subscription: query });
+    yield* f.next;
+    const received = yield* f.next;
+    assert(received.type === "snapshot");
+    f.state.revision++;
+    f.state.value = board("a", "missed", "c", "d");
+    yield* f.document.reconcile("invalidation", [key]);
+    assert.strictEqual((yield* f.next).type, "changes");
+    // The next change is already read, and waits on its last authority check, when the document
+    // says which result it has.
+    const gate = yield* Deferred.make<void>();
+    f.state.revision++;
+    f.state.value = board("a", "missed", "c", "next");
+    const read = yield* Deferred.make<void>();
+    f.state.gate = read;
+    yield* f.document.reconcile("invalidation", [key]);
+    while ((yield* Queue.take(f.started)) < 3) {
+      /* skip the reads before this one */
+    }
+    f.state.checkGate = gate;
+    yield* Deferred.succeed(read, undefined);
+    f.state.gate = undefined;
+    yield* Queue.take(f.checking);
+    yield* f.update({
+      type: "replace",
+      sequence: 1,
+      subscriptions: [{ ...query, vector: received.vector, revision: received.revision }]
+    });
+    f.state.checkGate = undefined;
+    yield* Deferred.succeed(gate, undefined);
+    assert.deepStrictEqual(yield* f.next, { type: "admitted", sequence: 1 });
+    const whole = yield* f.next;
+    assert(whole.type === "snapshot");
+    assert.deepStrictEqual(whole.result, f.state.value);
   }).pipe(Effect.scoped)
 );
 
