@@ -19,7 +19,7 @@ export interface Revisions {
  * with the older ids. Everyone who hasn't accepted these, or later ones, is asked to on their
  * next page in a browser.
  */
-export const current = { terms: "2026-11-10", privacy: "2026-11-10" } as const satisfies Revisions;
+export const current = { terms: "2026-11-28", privacy: "2026-11-29" } as const satisfies Revisions;
 
 /** The page holding a revision's exact words, which never change once published. */
 export const url = (document: keyof Revisions, revision: string) =>
