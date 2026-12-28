@@ -285,6 +285,8 @@ interface Resident {
   /** The last tick found it stalled: the next one, still finding it so, ends it. */
   doubted: boolean;
   idleSince: number;
+  /** When its memory and CPU were last read. */
+  sampledAt: number;
   rssBytes: number;
   peakRssBytes: number;
   peakProcesses: number;
@@ -422,8 +424,10 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       : Effect.fail(new SupervisorError({ operation, reason: "wrong_task" }));
   const sample = Effect.fnUntraced(function* (resident: Resident) {
     if (resident.process?.child.pid === undefined) return;
+    const sampledAt = Date.now();
     const sampled = yield* sampleProcess(resident.process.child.pid);
     if (sampled !== undefined) {
+      resident.sampledAt = sampledAt;
       resident.rssBytes = sampled.rssBytes;
       resident.peakRssBytes = Math.max(
         resident.peakRssBytes,
@@ -1009,12 +1013,15 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     const now = Date.now();
     for (const resident of residents.values()) {
       if (!resident.alive) continue;
-      // A ready process with no call in flight is sampled and probed once its last good probe is
-      // ten seconds old, not every tick: an idle box stays cheap, and a process that stops
-      // answering, or takes a call, is watched every tick again, toward the same stall kill.
+      // A ready process with no call in flight is sampled and probed once as it goes idle, for the
+      // memory its last call left, then only when its last good probe is ten seconds old, so an
+      // idle box stays cheap. One that takes a call, or hasn't answered its last probe, is watched
+      // every tick, toward the same stall kill.
       const watched =
         resident.loading ||
         resident.invocations.size !== 0 ||
+        resident.unansweredSince !== undefined ||
+        resident.sampledAt <= resident.idleSince ||
         now - resident.lastHealthy >= idleWatch;
       if (watched)
         yield* sample(resident).pipe(
@@ -1202,6 +1209,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           unansweredSince: undefined,
           doubted: false,
           idleSince: now,
+          sampledAt: 0,
           rssBytes: 0,
           peakRssBytes: 0,
           peakProcesses: 0,
