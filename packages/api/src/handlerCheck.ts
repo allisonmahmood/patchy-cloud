@@ -147,14 +147,18 @@ const descriptorKeys = new Set([
 ]);
 /**
  * A copy of what the schemas read from an object: its own entries, and any of `keys` it inherits.
- * Never through `toJSON`, which could say something else.
+ * Never through `toJSON` or an iterator, which could say something else.
  */
 const readKeys = (value: Fields, keys: Iterable<string>): Record<string, unknown> => {
   const copy: Record<string, unknown> = Object.fromEntries(Object.entries(value));
   for (const key of keys) if (!present(copy, key) && key in value) copy[key] = value[key];
   return copy;
 };
-const copyList = (value: unknown) => (Array.isArray(value) ? Array.from(value) : value);
+/** By index, as the schema reads a list: walking it would ask the list what it holds. */
+const copyList = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? Array.from({ length: value.length }, (_, index): unknown => value[index])
+    : value;
 const copyFields = (value: unknown): unknown =>
   isFields(value)
     ? Object.fromEntries(Object.entries(value).map(([name, field]) => [name, copyNode(field)]))

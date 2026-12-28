@@ -29,6 +29,7 @@ const nodes: readonly unknown[] = [
   Object.create({ kind: "text", optional: true }),
   Object.assign(Object.create({ optional: true, description: "Inherited." }), { kind: "text" }),
   { kind: "enum", values: Object.assign(["a", "b"], { toJSON: () => ["c"] }) },
+  { kind: "enum", values: Object.assign(["a", "b"], { [Symbol.iterator]: () => ["c"].values() }) },
   { kind: "text", fields: {} },
   { kind: "__proto__" },
   { kind: "toString" },

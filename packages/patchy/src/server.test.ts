@@ -333,7 +333,10 @@ it("keeps the contract a handler was defined with when its lists change afterwar
 });
 
 it("keeps what a contract holds, as its schema does, whatever its parts would write themselves as", () => {
-  const modes = Object.assign(["mail", "pickup"], { toJSON: () => ["post"] });
+  const modes = Object.assign(["mail", "pickup"], {
+    toJSON: () => ["post"],
+    [Symbol.iterator]: () => ["box"].values()
+  });
   const text = { kind: "text" };
   const base = { kind: "query", args: {}, result: text };
   const schema = Schema.decodeUnknownSync(HandlerDescriptor, { onExcessProperty: "error" });
