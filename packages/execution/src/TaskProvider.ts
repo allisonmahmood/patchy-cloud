@@ -9,15 +9,24 @@ export interface Size {
   readonly cpu: number;
   readonly memory: number;
 }
-/** Today's box, the exec task definition's own size; a full launch asks for nothing else. */
-export const full: Size = { cpu: 1024, memory: 2048 };
+/** CPU units in one vCPU, which the fleet budget counts in. */
+export const vcpu = 1024;
 /**
- * A one-member company's box: half a vCPU with the same memory, so the supervisor's memory lines
- * and process cap hold unchanged.
+ * The exec task definition's own size (`apps/infra`), which a launch naming no size gets. Releases
+ * before half-size boxes call it a full box, so a host launches any other release's spares at it.
  */
-export const small: Size = { cpu: 512, memory: 2048 };
-/** Whether a box of this size serves only a one-member company: anything less than full. */
-export const isSmall = (size: Pick<Size, "cpu">) => size.cpu < full.cpu;
+export const definition: Size = { cpu: 1024, memory: 2048 };
+/** A team's box. */
+export const full: Size = { cpu: 512, memory: 1024 };
+/** A one-member company's box: half the CPU with the same memory, so it holds as many tools. */
+export const small: Size = { cpu: 256, memory: 1024 };
+/**
+ * Whether a box of this size serves only a one-member company. Every release has given a small box
+ * the full one's memory and half its CPU, so the ratio says so of any release's box: `cpu` alone
+ * would call the last release's small box this one's full. `smallRow` is the same in SQL.
+ */
+export const isSmall = (size: Size) => size.memory > 2 * size.cpu;
+export const smallRow = "memory > 2 * cpu";
 
 export interface Task {
   readonly taskId: string;

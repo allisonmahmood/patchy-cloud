@@ -37,6 +37,8 @@ import * as ActiveMembersTest from "./test/activeMembers.js";
 import * as MemoryTasks from "./test/memoryTasks.js";
 import { NodeCryptography } from "@patchy/core";
 
+/** A fleet budget, in vCPU, that holds `count` full boxes. */
+const boxes = (count: number) => (count * TaskProvider.full.cpu) / TaskProvider.vcpu;
 /** How long a company's task outlives its last document or page call. */
 const documentsIdle = registry["execution.company.idle"].default;
 const callbackUrl = "http://127.0.0.1:32127/callback";
@@ -107,7 +109,7 @@ const setupLocal = Effect.fn("FleetTest.setupLocal")(function* (name: string) {
 // The pool would warm four spares, but the fleet budget allows two tasks.
 const fleetBudget = ConfigProvider.layer(
   ConfigProvider.fromUnknown({
-    PATCHY_LIMITS_JSON: '{"execution.fleet.budget":2,"execution.pool.spares":4}'
+    PATCHY_LIMITS_JSON: `{"execution.fleet.budget":${boxes(2)},"execution.pool.spares":4}`
   })
 );
 // A hold that must last across a jump of the clock: with the activity session's liveness check
@@ -1204,7 +1206,7 @@ it.layer(services)("host fleet controller", (it) => {
         assert.strictEqual(warnings.length, 1);
         assert.strictEqual(
           warnings[0],
-          "Execution fleet budget exhausted revision=budget-warn size=full budget=2 target=2 spares=1"
+          `Execution fleet budget exhausted revision=budget-warn size=full budget=${boxes(2)} target=2 spares=1`
         );
         assert.notInclude(warnings[0]!, "\n");
         // Immediate follow-up pass within the housekeeping interval is rate-limited.
@@ -1226,7 +1228,7 @@ it.layer(services)("host fleet controller", (it) => {
             "other-owner",
             999,
             now,
-            2
+            boxes(2)
           ),
           { outcome: "lease_lost" }
         );
@@ -1239,7 +1241,7 @@ it.layer(services)("host fleet controller", (it) => {
             "budget-warn-direct",
             lease.leaseEpoch,
             now,
-            2
+            boxes(2)
           ),
           { outcome: "budget", spares: 1 }
         );
@@ -1453,7 +1455,7 @@ it.layer(services)("host fleet controller", (it) => {
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
-              PATCHY_LIMITS_JSON: '{"execution.fleet.budget":2}'
+              PATCHY_LIMITS_JSON: `{"execution.fleet.budget":${boxes(2)}}`
             })
           )
         )
@@ -2126,7 +2128,7 @@ it.layer(services)("host fleet controller", (it) => {
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
-              PATCHY_LIMITS_JSON: '{"execution.fleet.budget":7,"execution.pool.spares":2}'
+              PATCHY_LIMITS_JSON: `{"execution.fleet.budget":${boxes(7)},"execution.pool.spares":2}`
             })
           )
         )
@@ -2326,7 +2328,7 @@ it.layer(services)("host fleet controller", (it) => {
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
-              PATCHY_LIMITS_JSON: '{"execution.fleet.budget":6,"execution.pool.spares":2}'
+              PATCHY_LIMITS_JSON: `{"execution.fleet.budget":${boxes(6)},"execution.pool.spares":2}`
             })
           )
         )
@@ -3371,6 +3373,46 @@ const capturedLogs = () => {
   return { lines, layer, budget };
 };
 
+it.layer(services)("two releases with boxes of different sizes", (it) => {
+  it.effect("warms the other release's spares at the size it expects, within one budget", () =>
+    Effect.gen(function* () {
+      const { provider, sql } = yield* setupMemory("mixed-old", false);
+      yield* Fleet.setSmallBoxes(true);
+      // What the release before leaves behind: its hosts called these sizes full and small.
+      const now = yield* Clock.currentTimeMillis;
+      yield* sql`UPDATE execution_rollout SET current_revision = 'mixed-old'`;
+      yield* sql`INSERT INTO execution_tasks
+        (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu, memory)
+        VALUES ('mixed-gone', 'mixed-old', 'stopped', ${now}, ${now}, ${now}, 1024, 2048),
+          ('mixed-small', 'mixed-old', 'spare', ${now}, ${now}, ${now}, 512, 2048)`;
+      const candidate = yield* Fleet.make({
+        replicaId: "mixed-candidate",
+        deploymentRevision: "mixed-new",
+        automaticHousekeeping: false
+      }).pipe(Effect.provideService(TaskProvider.TaskProvider, provider));
+      assert.isTrue(yield* candidate.stageDeployment("mixed-new"));
+      yield* candidate.housekeeping();
+      const live = sql`SELECT deployment_revision AS revision, cpu, memory, count(*)::integer AS tasks
+        FROM execution_tasks WHERE state <> 'stopped' GROUP BY 1, 2, 3 ORDER BY 1, 2`;
+      assert.deepStrictEqual(yield* live, [
+        { revision: "mixed-new", cpu: 512, memory: 1024, tasks: 2 },
+        // Its small spare is still small, though this release's full box has no more CPU.
+        { revision: "mixed-old", cpu: 512, memory: 2048, tasks: 1 },
+        { revision: "mixed-old", cpu: 1024, memory: 2048, tasks: 1 }
+      ]);
+      assert.isTrue(yield* candidate.promoteDeployment("mixed-new"));
+      assert.strictEqual(
+        (yield* provider.list).find((task) => task.deploymentRevision === "mixed-old")?.size?.cpu,
+        1024
+      );
+    }).pipe(
+      Effect.scoped,
+      // Room for the staged release's two half-size spares, the small one, and one whole box.
+      Effect.provide(sizing({ "execution.fleet.budget": 2.5, "execution.pool.spares": 2 }))
+    )
+  );
+});
+
 it.layer(services)("recording what a box was used for", (it) => {
   it.effect("gives each finished binding's event to one of the hosts asking at once", () =>
     Effect.gen(function* () {
@@ -3420,16 +3462,18 @@ it.layer(services)("small boxes for one-member companies", (it) => {
       const measured = yield* store.target(now, 900_000, "small-off", false);
       assert.deepStrictEqual([measured.full.waiting, measured.small.waiting], [1, 0]);
       yield* left.housekeeping();
-      assert.deepStrictEqual(
-        starts.find((input) => input.taskId === "legacy-starting")?.size,
-        TaskProvider.full
-      );
-      for (const input of starts) assert.deepStrictEqual(input.size, TaskProvider.full);
+      // The older row's launch is asked for again at the size it holds; new ones at this release's.
+      const legacy = { cpu: 1024, memory: 2048 };
+      for (const input of starts)
+        assert.deepStrictEqual(
+          input.size,
+          input.taskId === "legacy-starting" ? legacy : TaskProvider.full
+        );
       // A one-member company claims a full box, and nothing small exists.
       const binding = yield* left.ensureBinding(companyId);
       assert.strictEqual(yield* cpuOf(binding.taskId), TaskProvider.full.cpu);
       assert.deepStrictEqual(
-        yield* sql`SELECT task_id FROM execution_tasks WHERE cpu <> ${TaskProvider.full.cpu}`,
+        yield* sql`SELECT task_id FROM execution_tasks WHERE cpu < ${TaskProvider.full.cpu}`,
         []
       );
     }).pipe(Effect.scoped)
@@ -3578,8 +3622,8 @@ it.layer(services)("small boxes for one-member companies", (it) => {
       yield* left.housekeeping();
       // Two small spares in the room of one full box: a full spare and two small ones are 2 vCPU.
       assert.deepStrictEqual(yield* livePool, [
-        { state: "spare", cpu: 1024, tasks: 1 },
-        { state: "spare", cpu: 512, tasks: 2 }
+        { state: "spare", cpu: TaskProvider.full.cpu, tasks: 1 },
+        { state: "spare", cpu: TaskProvider.small.cpu, tasks: 2 }
       ]);
       yield* left.ensureBinding(companyId);
       yield* left.ensureBinding(solo);
@@ -3587,28 +3631,28 @@ it.layer(services)("small boxes for one-member companies", (it) => {
       yield* left.housekeeping().pipe(Effect.provide(logs.layer));
       // The full deficit fits in the last vCPU; the small one then has no full box of room.
       assert.deepStrictEqual(yield* livePool, [
-        { state: "bound", cpu: 1024, tasks: 1 },
-        { state: "bound", cpu: 512, tasks: 1 },
-        { state: "spare", cpu: 1024, tasks: 1 },
-        { state: "spare", cpu: 512, tasks: 1 }
+        { state: "bound", cpu: TaskProvider.full.cpu, tasks: 1 },
+        { state: "bound", cpu: TaskProvider.small.cpu, tasks: 1 },
+        { state: "spare", cpu: TaskProvider.full.cpu, tasks: 1 },
+        { state: "spare", cpu: TaskProvider.small.cpu, tasks: 1 }
       ]);
       assert.deepStrictEqual(logs.budget(), [
-        "Execution fleet budget exhausted revision=small-budget size=small budget=3 target=2 spares=1"
+        `Execution fleet budget exhausted revision=small-budget size=small budget=${boxes(3)} target=2 spares=1`
       ]);
       // Off, small spares are surplus and go after their grace; the small binding stays.
       yield* Fleet.setSmallBoxes(false);
       yield* TestClock.adjust(40_000);
       yield* left.housekeeping();
       assert.deepStrictEqual(yield* livePool, [
-        { state: "bound", cpu: 1024, tasks: 1 },
-        { state: "bound", cpu: 512, tasks: 1 },
-        { state: "spare", cpu: 1024, tasks: 1 }
+        { state: "bound", cpu: TaskProvider.full.cpu, tasks: 1 },
+        { state: "bound", cpu: TaskProvider.small.cpu, tasks: 1 },
+        { state: "spare", cpu: TaskProvider.full.cpu, tasks: 1 }
       ]);
     }).pipe(
       Effect.scoped,
       Effect.provide(
         sizing({
-          "execution.fleet.budget": 3,
+          "execution.fleet.budget": boxes(3),
           "execution.pool.spares": 1,
           "execution.pool.smallSpares": 2
         })
@@ -3629,8 +3673,8 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         yield* Fleet.setSmallBoxes(true);
         yield* left.housekeeping();
         assert.deepStrictEqual(yield* livePool, [
-          { state: "spare", cpu: 1024, tasks: 2 },
-          { state: "spare", cpu: 512, tasks: 1 }
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 2 },
+          { state: "spare", cpu: TaskProvider.small.cpu, tasks: 1 }
         ]);
         yield* left.ensureBinding(companyId);
         yield* left.ensureBinding(solo);
@@ -3646,15 +3690,15 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         }
         // Each pass refused the full deficit and never tried the small one.
         assert.deepStrictEqual(logs.budget(), [
-          "Execution fleet budget exhausted revision=small-ceiling size=full budget=3 target=2 spares=1",
-          "Execution fleet budget exhausted revision=small-ceiling size=full budget=3 target=2 spares=1",
-          "Execution fleet budget exhausted revision=small-ceiling size=full budget=3 target=2 spares=1"
+          `Execution fleet budget exhausted revision=small-ceiling size=full budget=${boxes(3)} target=2 spares=1`,
+          `Execution fleet budget exhausted revision=small-ceiling size=full budget=${boxes(3)} target=2 spares=1`,
+          `Execution fleet budget exhausted revision=small-ceiling size=full budget=${boxes(3)} target=2 spares=1`
         ]);
       }).pipe(
         Effect.scoped,
         Effect.provide(
           sizing({
-            "execution.fleet.budget": 3,
+            "execution.fleet.budget": boxes(3),
             "execution.pool.spares": 2,
             "execution.pool.smallSpares": 1
           })
@@ -3670,8 +3714,8 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         yield* Fleet.setSmallBoxes(true);
         yield* left.housekeeping();
         assert.deepStrictEqual(yield* livePool, [
-          { state: "spare", cpu: 1024, tasks: 1 },
-          { state: "spare", cpu: 512, tasks: 1 }
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 1 },
+          { state: "spare", cpu: TaskProvider.small.cpu, tasks: 1 }
         ]);
         yield* sql`DELETE FROM execution_housekeeping`;
         const candidate = yield* Fleet.make({
@@ -3684,7 +3728,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         yield* candidate.housekeeping().pipe(Effect.provide(logs.layer));
         // The staged revision's full spare has no room; nothing small is tried meanwhile.
         assert.deepStrictEqual(logs.budget(), [
-          "Execution fleet budget exhausted revision=small-promote-b size=full budget=2 target=1 spares=0"
+          `Execution fleet budget exhausted revision=small-promote-b size=full budget=${boxes(2)} target=1 spares=0`
         ]);
         assert.isFalse(yield* candidate.promoteDeployment("small-promote-b"));
         // Freeing budget for the promotion: the operator drains the current revision's small spare.
@@ -3708,7 +3752,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         Effect.scoped,
         Effect.provide(
           sizing({
-            "execution.fleet.budget": 2,
+            "execution.fleet.budget": boxes(2),
             "execution.pool.spares": 1,
             "execution.pool.smallSpares": 2
           })
@@ -3801,13 +3845,17 @@ it.layer(services)("small boxes for one-member companies", (it) => {
           .housekeeping()
           .pipe(Effect.provideService(Statement.CurrentTransformer, atReserve.transform));
         assert.isTrue(atReserve.flipped());
-        assert.deepStrictEqual(yield* livePool, [{ state: "spare", cpu: 1024, tasks: 2 }]);
+        assert.deepStrictEqual(yield* livePool, [
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 2 }
+        ]);
         // Reserved on, launched, and the switch went off before it was ready: drained.
         yield* Fleet.setSmallBoxes(true);
         flipDuringLaunch = true;
         yield* left.housekeeping();
         flipDuringLaunch = false;
-        assert.deepStrictEqual(yield* livePool, [{ state: "spare", cpu: 1024, tasks: 2 }]);
+        assert.deepStrictEqual(yield* livePool, [
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 2 }
+        ]);
         assert.deepStrictEqual(
           yield* sql`SELECT state, ready_at FROM execution_tasks WHERE cpu = ${TaskProvider.small.cpu}`,
           [
@@ -3821,7 +3869,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         const now = yield* Clock.currentTimeMillis;
         yield* sql`INSERT INTO execution_tasks
           (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu)
-          VALUES ('small-flip-extra', 'small-flip', 'spare', ${now + 1}, ${now}, ${now}, 512)`;
+          VALUES ('small-flip-extra', 'small-flip', 'spare', ${now + 1}, ${now}, ${now}, ${TaskProvider.small.cpu})`;
         yield* TestClock.adjust(40_000);
         const atTrim = flipBefore(recheck);
         yield* left
@@ -3849,7 +3897,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         const later = yield* Clock.currentTimeMillis;
         yield* sql`INSERT INTO execution_tasks
           (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu)
-          VALUES ('small-flip-surplus', 'small-flip', 'spare', ${later + 1}, ${later}, ${later}, 512)`;
+          VALUES ('small-flip-surplus', 'small-flip', 'spare', ${later + 1}, ${later}, ${later}, ${TaskProvider.small.cpu})`;
         yield* Fleet.setSmallBoxes(false);
         yield* TestClock.adjust(40_000);
         const atOn = flipBefore(recheck, true);
@@ -3898,7 +3946,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         });
         yield* sql`INSERT INTO execution_tasks
           (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu)
-          VALUES ('small-replace-b-small', 'small-replace-b', 'spare', ${now}, ${now}, ${now}, 512)`;
+          VALUES ('small-replace-b-small', 'small-replace-b', 'spare', ${now}, ${now}, ${now}, ${TaskProvider.small.cpu})`;
         yield* sql`UPDATE execution_rollout SET current_revision = 'small-replace-b',
           staged_revision = NULL`;
         // The binding between them is released after the scan and before its lock.
@@ -3967,18 +4015,20 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         // Its launch lost, the small row stays starting and is charged a full box: charged half,
         // 2.5 vCPU would have room for another.
         assert.deepStrictEqual(yield* livePool, [
-          { state: "spare", cpu: 1024, tasks: 1 },
-          { state: "starting", cpu: 512, tasks: 1 }
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 1 },
+          { state: "starting", cpu: TaskProvider.small.cpu, tasks: 1 }
         ]);
-        assert.isFalse(yield* roomFor("small-verify", 2.5));
+        assert.isFalse(yield* roomFor("small-verify", boxes(2.5)));
         yield* left.housekeeping().pipe(Effect.provide(logs.layer));
         const small = starts.filter((input) => TaskProvider.isSmall(input.size));
         assert.strictEqual(small.length, 2);
         assert.strictEqual(small[0]!.taskId, small[1]!.taskId);
         // Ready at full size, it is a full spare now, still within the budget.
-        assert.deepStrictEqual(yield* livePool, [{ state: "spare", cpu: 1024, tasks: 2 }]);
-        assert.isFalse(yield* roomFor("small-verify", 2.5));
-        assert.isTrue(yield* roomFor("small-verify", 3));
+        assert.deepStrictEqual(yield* livePool, [
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 2 }
+        ]);
+        assert.isFalse(yield* roomFor("small-verify", boxes(2.5)));
+        assert.isTrue(yield* roomFor("small-verify", boxes(3)));
         assert.isTrue(
           logs.lines.some(
             (line) =>
@@ -3995,12 +4045,12 @@ it.layer(services)("small boxes for one-member companies", (it) => {
           yield* sql`SELECT state FROM execution_tasks WHERE task_id = ${small[0]!.taskId}`,
           [{ state: "stopped" }]
         );
-        assert.isTrue(yield* roomFor("small-verify", 3));
+        assert.isTrue(yield* roomFor("small-verify", boxes(3)));
       }).pipe(
         Effect.scoped,
         Effect.provide(
           sizing({
-            "execution.fleet.budget": 2,
+            "execution.fleet.budget": boxes(2),
             "execution.pool.spares": 1,
             "execution.pool.smallSpares": 1
           })
@@ -4019,8 +4069,8 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         yield* left.housekeeping();
         // Two small spares and a full one: 2 vCPU of 2.5, half a vCPU of room.
         assert.deepStrictEqual(yield* livePool, [
-          { state: "spare", cpu: 1024, tasks: 1 },
-          { state: "spare", cpu: 512, tasks: 2 }
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 1 },
+          { state: "spare", cpu: TaskProvider.small.cpu, tasks: 2 }
         ]);
         const held = yield* Scope.make();
         assert.strictEqual(
@@ -4042,7 +4092,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         Effect.scoped,
         Effect.provide(
           sizing({
-            "execution.fleet.budget": 2.5,
+            "execution.fleet.budget": boxes(2.5),
             "execution.pool.spares": 1,
             "execution.pool.smallSpares": 2
           })
@@ -4135,7 +4185,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
             "small-recover-probe",
             lease.leaseEpoch,
             now,
-            2.5
+            boxes(2.5)
           ),
           { outcome: "budget", spares: 1 }
         );
@@ -4200,7 +4250,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
           yield* left.housekeeping();
           assert.strictEqual(yield* state, "stopping");
         }
-        assert.isFalse(yield* roomFor("small-lost", 2.5));
+        assert.isFalse(yield* roomFor("small-lost", boxes(2.5)));
         assert.deepStrictEqual((yield* Fleet.smallBoxesStatus).unverified, [
           { taskId: lost!, state: "stopping", cpu: TaskProvider.small.cpu, launchedNothing: false }
         ]);
@@ -4212,19 +4262,19 @@ it.layer(services)("small boxes for one-member companies", (it) => {
           (yield* memory.list).some((task) => task.taskId === lost && task.state === "stopped")
         );
         assert.deepStrictEqual((yield* Fleet.smallBoxesStatus).unverified, []);
-        // A full row that launched nothing drains as it always has, only on a stop ECS confirms;
-        // a small one with the same history has nothing to stop.
+        // A row that counted its launches and has none left has nothing to stop, whatever its size:
+        // the previous release's small box is as big as this one's full.
         const now = yield* Clock.currentTimeMillis;
         yield* sql`INSERT INTO execution_tasks
           (task_id, deployment_revision, state, requested_at, cpu, memory, unrefused_launches)
-          VALUES ('small-lost-full', 'small-lost', 'stopping', ${now}, 1024, 2048, 0),
-            ('small-lost-small', 'small-lost', 'stopping', ${now}, 512, 2048, 0)`;
+          VALUES ('small-lost-full', 'small-lost', 'stopping', ${now}, ${TaskProvider.full.cpu}, ${TaskProvider.full.memory}, 0),
+            ('small-lost-small', 'small-lost', 'stopping', ${now}, ${TaskProvider.small.cpu}, ${TaskProvider.small.memory}, 0)`;
         yield* left.housekeeping();
         assert.deepStrictEqual(
           yield* sql`SELECT task_id, state FROM execution_tasks
             WHERE task_id LIKE 'small-lost-%' ORDER BY task_id`,
           [
-            { task_id: "small-lost-full", state: "stopping" },
+            { task_id: "small-lost-full", state: "stopped" },
             { task_id: "small-lost-small", state: "stopped" }
           ]
         );
@@ -4270,8 +4320,8 @@ it.layer(services)("small boxes for one-member companies", (it) => {
         // Off: the full box with no size is a full spare; the one running small is fenced at the
         // size it runs at, stays stopping when its stop fails, is listed and is charged full.
         assert.deepStrictEqual(yield* livePool, [
-          { state: "spare", cpu: 1024, tasks: 1 },
-          { state: "stopping", cpu: 512, tasks: 1 }
+          { state: "spare", cpu: TaskProvider.full.cpu, tasks: 1 },
+          { state: "stopping", cpu: TaskProvider.small.cpu, tasks: 1 }
         ]);
         assert.deepStrictEqual((yield* Fleet.smallBoxesStatus).unverified, [
           {
@@ -4281,7 +4331,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
             launchedNothing: false
           }
         ]);
-        assert.isFalse(yield* roomFor("small-observed", 2.5));
+        assert.isFalse(yield* roomFor("small-observed", boxes(2.5)));
         // On, a small launch that reports no size is drained, never admitted.
         yield* Fleet.setSmallBoxes(true);
         yield* sql`DELETE FROM execution_housekeeping`;
@@ -4388,8 +4438,8 @@ it.layer(services)("small boxes for one-member companies", (it) => {
       yield* sql`INSERT INTO execution_deployments(revision) VALUES ('claim-waits-b')`;
       yield* sql`INSERT INTO execution_tasks
         (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu)
-        VALUES ('claim-waits-b-full', 'claim-waits-b', 'spare', ${now}, ${now}, ${now}, 1024),
-          ('claim-waits-b-small', 'claim-waits-b', 'spare', ${now}, ${now}, ${now}, 512)`;
+        VALUES ('claim-waits-b-full', 'claim-waits-b', 'spare', ${now}, ${now}, ${now}, ${TaskProvider.definition.cpu}),
+          ('claim-waits-b-small', 'claim-waits-b', 'spare', ${now}, ${now}, ${now}, ${TaskProvider.small.cpu})`;
       assert.isTrue(yield* store.stageDeployment("claim-waits-b"));
       const held = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();

@@ -101,7 +101,13 @@ const prewarmReserve = 1;
 
 /** A revision promotes once this many of its full spares are ready. */
 const minimumSparesOf = (config: Effect.Success<typeof DeploymentConfig.load>) =>
-  Math.max(1, Math.min(config.get("execution.pool.spares"), config.get("execution.fleet.budget")));
+  Math.max(
+    1,
+    Math.min(
+      config.get("execution.pool.spares"),
+      Math.floor((config.get("execution.fleet.budget") * TaskProvider.vcpu) / TaskProvider.full.cpu)
+    )
+  );
 
 /**
  * Turns small boxes on or off for the whole fleet, as the operator command does: one-member
@@ -394,11 +400,11 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
         if (fenced.length === 0) return false;
       }
       yield* checkHousekeeping;
-      // A drain completes only on evidence. A row that asked for a small box and certainly
-      // launched nothing has nothing to stop, unless the provider lists its task after all: then
-      // it is uncertain from now on and stopped like any other. Every other row, a full one
-      // included, waits for the provider to confirm its task stopped.
-      if (TaskProvider.isSmall(task) && task.readyAt === null && task.launchedNothing) {
+      // A drain completes only on evidence. A row that certainly launched nothing, which only one
+      // that asked for a small box can say, has nothing to stop, unless the provider lists its
+      // task after all: then it is uncertain from now on and stopped like any other. Every other
+      // row waits for the provider to confirm its task stopped.
+      if (task.readyAt === null && task.launchedNothing) {
         const seen = (yield* provider.list).some((remote) => remote.taskId === taskId);
         yield* checkHousekeeping;
         if (seen) yield* store.launchSeen([taskId]);
@@ -631,8 +637,10 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
           );
           if (isCurrent) current = measured;
           const target = targetOf(measured.full, TaskProvider.full, isCurrent);
-          if (yield* fill(revision, "full", TaskProvider.full, measured.full.spares, target))
-            fullRefused = true;
+          // Another release's supervisor may expect the definition's memory.
+          const size =
+            revision === options.deploymentRevision ? TaskProvider.full : TaskProvider.definition;
+          if (yield* fill(revision, "full", size, measured.full.spares, target)) fullRefused = true;
           yield* guard;
           if (
             rollout.currentRevision === null &&
@@ -641,6 +649,8 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
             yield* notify;
         }
         if (rollout.currentRevision === null || current === undefined || fullRefused) return;
+        // Another release's small box may be another size: its companies take full spares meanwhile.
+        if (rollout.currentRevision !== options.deploymentRevision) return;
         const target = targetOf(current.small, TaskProvider.small, true);
         yield* fill(
           rollout.currentRevision,

@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalTimersInEffect:off globalDate:off globalJsonInEffect:off -- direct child ownership and wall-clock startup work under TestClock; JSON encodes validated callback config and pinned compatibility flags.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { chown, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { createRequire } from "node:module";
@@ -241,9 +241,21 @@ let clockTicks: Promise<number> | undefined;
 
 export interface ProcessSample {
   readonly rssBytes: number;
+  /**
+   * Memory of its own, without the pages of workerd's binary every process shares: what the box
+   * gets back when it ends. macOS reports only RSS.
+   */
+  readonly privateBytes: number;
   readonly peakRssBytes: number;
   readonly cpuSeconds: number;
 }
+
+/** This process's own private memory, read at once: an admission decides on it. */
+export const ownPrivateBytes = (): number =>
+  process.platform === "linux"
+    ? privateBytes(readFileSync("/proc/self/status", "utf8"))
+    : process.memoryUsage.rss();
+const privateBytes = (status: string) => Number(/^RssAnon:\s+(\d+)/m.exec(status)?.[1] ?? 0) * 1024;
 
 /** Sample before killing; after exit only the supervisor's retained sample remains. */
 export const sampleProcess = (
@@ -262,6 +274,7 @@ export const sampleProcess = (
         if (match === null) return undefined;
         return {
           rssBytes: Number(match[1]) * 1024,
+          privateBytes: Number(match[1]) * 1024,
           peakRssBytes: Number(match[1]) * 1024,
           cpuSeconds:
             Number(match[2] ?? 0) * 86400 +
@@ -288,6 +301,7 @@ export const sampleProcess = (
         return {
           cpuSeconds: (Number(fields[11]) + Number(fields[12])) / ticks,
           rssBytes: Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1] ?? 0) * 1024,
+          privateBytes: privateBytes(status),
           peakRssBytes: Number(/^VmHWM:\s+(\d+)/m.exec(status)?.[1] ?? 0) * 1024
         };
       } catch (cause) {

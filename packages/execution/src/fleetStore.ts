@@ -36,7 +36,8 @@ export class Binding extends Schema.Class<Binding>("Fleet.Binding")({
  */
 export class SizedBinding extends Schema.Class<SizedBinding>("Fleet.SizedBinding")({
   ...Binding.fields,
-  cpu: Schema.Number
+  cpu: Schema.Number,
+  memory: Schema.Number
 }) {}
 export class Task extends Schema.Class<Task>("Fleet.Task")({
   taskId: Schema.String,
@@ -208,20 +209,24 @@ export const make = Effect.gen(function* () {
     sql.literal(`task_id AS "taskId", deployment_revision AS "deploymentRevision", state,
     requested_at AS "requestedAt", started_at AS "startedAt", ready_at AS "readyAt", stopped_at AS "stoppedAt",
     cpu, memory, COALESCE(unrefused_launches = 0, false) AS "launchedNothing"`);
-  // A binding's task's CPU units, by its primary key, beside a row of execution_bindings.
-  const boundCpu = sql.literal(`(SELECT t.cpu FROM execution_tasks t
-    WHERE t.task_id = execution_bindings.task_id) AS cpu`);
+  const smallRow = sql.literal(`(${TaskProvider.smallRow})`);
+  // A binding's task's size, by its primary key, beside a row of execution_bindings.
+  const boundSize = sql.literal(`(SELECT t.cpu FROM execution_tasks t
+    WHERE t.task_id = execution_bindings.task_id) AS cpu, (SELECT t.memory FROM execution_tasks t
+    WHERE t.task_id = execution_bindings.task_id) AS memory`);
   // The CPU units every live task is charged: its own once its size was verified at readiness,
   // a full box's while it was never verified, whether still starting or already stopping.
-  const liveCpu = sql.literal(`(SELECT COALESCE(sum(CASE WHEN ready_at IS NULL THEN ${full.cpu}
+  const liveCpu =
+    sql.literal(`(SELECT COALESCE(sum(CASE WHEN ready_at IS NULL THEN GREATEST(cpu, ${full.cpu})
     ELSE cpu END), 0) FROM execution_tasks WHERE state <> 'stopped')`);
-  // Room for one more reservation within `budget` vCPU: the new starting row is charged as full.
-  const room = (budget: number) => sql`${liveCpu} + ${full.cpu} <= ${budget * full.cpu}`;
+  // Room to reserve `size` within `budget` vCPU: the new starting row is charged at least as full.
+  const room = (size: TaskProvider.Size, budget: number) =>
+    sql`${liveCpu} + ${Math.max(size.cpu, full.cpu)} <= ${budget * TaskProvider.vcpu}`;
   const bindings = SqlSchema.findAll({
     Request: Schema.Void,
     Result: SizedBinding,
     execute: () =>
-      sql`SELECT ${bindingColumns}, ${boundCpu} FROM execution_bindings WHERE state <> 'stopped'`
+      sql`SELECT ${bindingColumns}, ${boundSize} FROM execution_bindings WHERE state <> 'stopped'`
   });
   const tasks = SqlSchema.findAll({
     Request: Schema.Void,
@@ -342,16 +347,21 @@ export const make = Effect.gen(function* () {
     }
     const members = yield* (yield* ActiveMembers.ActiveMembers).count(company);
     const reserve = capacity?.reserve ?? 0;
-    const sized = sql.literal(capacity === undefined ? ">=" : "=");
-    const roomy = capacity === undefined ? sql.literal("true") : room(capacity.budget);
+    // A full box is never less than needed; with `capacity`, only the size needed will do.
+    const sized =
+      capacity === undefined
+        ? sql`((SELECT small FROM rollout) OR NOT ${smallRow})`
+        : sql`${smallRow} = (SELECT small FROM rollout)`;
+    const roomy = capacity === undefined ? sql.literal("true") : room(full, capacity.budget);
     const rows = yield* sql`WITH rollout AS (
-        SELECT current_revision, CASE WHEN small_boxes AND ${members} = 1
-          THEN ${small.cpu}::integer ELSE ${full.cpu}::integer END AS needed
+        SELECT current_revision, small_boxes AND ${members} = 1 AS small,
+          CASE WHEN small_boxes AND ${members} = 1
+            THEN ${small.cpu}::integer ELSE ${full.cpu}::integer END AS needed
         FROM execution_rollout WHERE singleton
       ), ready AS (
         SELECT task_id, cpu, requested_at FROM execution_tasks
         WHERE state = 'spare' AND deployment_revision = (SELECT current_revision FROM rollout)
-          AND cpu ${sized} (SELECT needed FROM rollout)
+          AND ${sized}
         ORDER BY cpu, requested_at FOR UPDATE SKIP LOCKED LIMIT ${reserve + 1}
       ), bound AS (
         UPDATE execution_tasks SET state = 'bound'
@@ -476,7 +486,7 @@ export const make = Effect.gen(function* () {
         : sql`, ${clockOf(caller)} = GREATEST(${clockOf(caller)}, ${now})`
     }
     WHERE binding_epoch = ${binding.bindingEpoch} AND state = 'active' AND ${admissibleTask}
-    RETURNING ${bindingColumns}, ${boundCpu}`.pipe(Effect.flatMap(decodeSized));
+    RETURNING ${bindingColumns}, ${boundSize}`.pipe(Effect.flatMap(decodeSized));
   // Once no caller holds the call's binding, clears its crash protection, draining or not. The
   // exclusive try-lock lasts until the statement commits, so a new holder waits and then
   // protects again.
@@ -565,7 +575,7 @@ export const make = Effect.gen(function* () {
   }, sql.withTransaction);
   /**
    * Records a running task no live row knows, to be stopped, at the size the provider observed
-   * or as a full box when it observed none. A row that was never bound takes that size again
+   * or the definition's when it observed none. A row that was never bound takes that size again
    * when its task is seen running after it was recorded stopped; a bound row keeps its own.
    * Either way its launch history is unknown from then on: it was seen running.
    */
@@ -573,7 +583,7 @@ export const make = Effect.gen(function* () {
     task: TaskProvider.Task,
     now: number
   ) {
-    const size = task.size ?? full;
+    const size = task.size ?? TaskProvider.definition;
     yield* sql`INSERT INTO execution_deployments(revision, retired)
       VALUES (${task.deploymentRevision}, true) ON CONFLICT DO NOTHING`;
     // The insert can race a reservation made after the inventory snapshot.
@@ -611,9 +621,9 @@ export const make = Effect.gen(function* () {
     sql`UPDATE execution_tasks SET unrefused_launches = NULL
     WHERE ${sql.in("task_id", taskIds)} AND unrefused_launches IS NOT NULL`;
   /**
-   * Completes the drain of a row that asked for a small box and certainly launched nothing,
-   * having nothing to stop. Answers whether it did. A row with no attempt left uncounted never
-   * started, so its `cpu` is still the size it asked for.
+   * Completes the drain of a row that certainly launched nothing, having nothing to stop. Answers
+   * whether it did. Only a row that asked for a small box counts its attempts, and what counts as
+   * small differs between releases, so the count alone says so.
    */
   const stopUnlaunched = Effect.fn("FleetStore.stopUnlaunched")(function* (
     taskId: string,
@@ -621,7 +631,7 @@ export const make = Effect.gen(function* () {
   ) {
     const rows = yield* sql`UPDATE execution_tasks SET state = 'stopped', stopped_at = ${stoppedAt}
       WHERE task_id = ${taskId} AND state = 'stopping' AND ready_at IS NULL
-        AND cpu < ${full.cpu} AND unrefused_launches = 0
+        AND unrefused_launches = 0
       RETURNING task_id`;
     return rows.length === 1;
   });
@@ -687,12 +697,12 @@ export const make = Effect.gen(function* () {
   const smallBoxesStatus = sql`SELECT r.small_boxes AS "smallBoxes",
       COALESCE((SELECT json_object_agg(s.state, s.tasks) FROM (
         SELECT state, count(*)::integer AS tasks FROM execution_tasks
-        WHERE cpu < ${full.cpu} AND ready_at IS NOT NULL AND state <> 'stopped' GROUP BY state
+        WHERE ${smallRow} AND ready_at IS NOT NULL AND state <> 'stopped' GROUP BY state
       ) s), '{}'::json) AS small,
       COALESCE((SELECT json_agg(json_build_object('taskId', task_id, 'state', state, 'cpu', cpu,
           'launchedNothing', COALESCE(unrefused_launches = 0, false)) ORDER BY requested_at)
         FROM execution_tasks
-        WHERE cpu < ${full.cpu} AND ready_at IS NULL AND state <> 'stopped'), '[]'::json) AS unverified
+        WHERE ${smallRow} AND ready_at IS NULL AND state <> 'stopped'), '[]'::json) AS unverified
     FROM execution_rollout r WHERE r.singleton`.pipe(
     Effect.flatMap(decodeStatus),
     Effect.map((rows) => rows[0]!)
@@ -716,7 +726,7 @@ export const make = Effect.gen(function* () {
         AND (${!bootstrapOnly} OR current_revision IS NULL)
         AND EXISTS (SELECT 1 FROM execution_deployments WHERE revision = ${revision} AND NOT retired)
         AND (SELECT count(*) FROM execution_tasks WHERE deployment_revision = ${revision}
-          AND state = 'spare' AND cpu >= ${full.cpu}) >= ${minimumSpares}
+          AND state = 'spare' AND NOT ${smallRow}) >= ${minimumSpares}
       RETURNING singleton`.pipe(Effect.map((rows) => rows.length === 1));
   }, sql.withTransaction);
   const retireDeployment = Effect.fn("FleetStore.retireDeployment")(function* (revision: string) {
@@ -728,7 +738,7 @@ export const make = Effect.gen(function* () {
   }, sql.withTransaction);
   // A spare row of this size's kind: full ones serve anyone, smaller ones only a one-member company.
   const ofKind = (size: TaskProvider.Size) =>
-    TaskProvider.isSmall(size) ? sql`cpu < ${full.cpu}` : sql`cpu >= ${full.cpu}`;
+    TaskProvider.isSmall(size) ? smallRow : sql`NOT ${smallRow}`;
   /**
    * Reserves a `starting` row of `size` for `revision` while the leased replica holds its lease
    * and the live charge plus a full box stays within `budget` vCPU. A small one is reserved only
@@ -754,7 +764,7 @@ export const make = Effect.gen(function* () {
     if (!held[0]) return { outcome: "lease_lost" } as const;
     const rows = yield* sql`WITH state AS (
         SELECT
-          ${room(budget)} AS room,
+          ${room(size, budget)} AS room,
           (EXISTS (SELECT 1 FROM execution_deployments WHERE revision = ${revision} AND NOT retired)
             AND EXISTS (SELECT 1 FROM execution_rollout WHERE singleton
               AND (current_revision = ${revision} OR staged_revision = ${revision}))) AS listed,
@@ -781,9 +791,8 @@ export const make = Effect.gen(function* () {
   }, sql.withTransaction);
   /**
    * Admits a launched task as a spare of the size the provider observed, written with its
-   * readiness in one statement; a bound row's size is never rewritten. A full launch sends no
-   * size, so one the provider observed no valid size for runs at the definition's and is
-   * admitted full. A small launch with no valid size observed is fenced to drain, and so is a
+   * readiness in one statement; a bound row's size is never rewritten. A full launch the provider
+   * observed no valid size for is admitted at the size it asked for. A small launch with no valid size observed is fenced to drain, and so is a
    * task that asked for or runs at a small box unless small boxes are on and its revision is
    * current, rechecked under the rollout row's lock. A fenced row records the size it was
    * observed at but stays unverified, so it is charged a full box until it stops. Either way its
@@ -793,7 +802,7 @@ export const make = Effect.gen(function* () {
     task: TaskProvider.Task,
     requested: TaskProvider.Size
   ) {
-    const size = task.size ?? (TaskProvider.isSmall(requested) ? undefined : full);
+    const size = task.size ?? (TaskProvider.isSmall(requested) ? undefined : requested);
     if (
       size === undefined ||
       ((TaskProvider.isSmall(size) || TaskProvider.isSmall(requested)) &&
@@ -862,7 +871,7 @@ export const make = Effect.gen(function* () {
    */
   const fenceSmallSpare = (taskId: string) =>
     sql`UPDATE execution_tasks SET state = 'stopping'
-    WHERE task_id = ${taskId} AND state = 'spare' AND cpu < ${full.cpu}
+    WHERE task_id = ${taskId} AND state = 'spare' AND ${smallRow}
       AND EXISTS (SELECT 1 FROM execution_rollout r WHERE r.singleton
         AND r.current_revision IS DISTINCT FROM execution_tasks.deployment_revision FOR SHARE)
     RETURNING task_id`.pipe(Effect.map((rows) => rows.length === 1));
@@ -874,19 +883,19 @@ export const make = Effect.gen(function* () {
    */
   const target = (now: number, window: number, revision: string, smallBoxes: boolean) =>
     sql`WITH wakes AS (
-      SELECT count(*) FILTER (WHERE t.cpu >= ${full.cpu})::integer AS full,
-        count(*) FILTER (WHERE t.cpu < ${full.cpu})::integer AS small
+      SELECT count(*) FILTER (WHERE NOT ${smallRow})::integer AS full,
+        count(*) FILTER (WHERE ${smallRow})::integer AS small
       FROM execution_binding_history h JOIN execution_tasks t ON t.task_id = h.task_id
       WHERE h.bound_at >= ${now - window}
     ), cold AS (
-      SELECT COALESCE(avg(ready_at - requested_at) FILTER (WHERE cpu >= ${full.cpu}), 0)::double precision AS full,
-        COALESCE(avg(ready_at - requested_at) FILTER (WHERE cpu < ${full.cpu}), 0)::double precision AS small
+      SELECT COALESCE(avg(ready_at - requested_at) FILTER (WHERE NOT ${smallRow}), 0)::double precision AS full,
+        COALESCE(avg(ready_at - requested_at) FILTER (WHERE ${smallRow}), 0)::double precision AS small
       FROM execution_tasks WHERE ready_at IS NOT NULL AND requested_at >= ${now - window}
     ), pool AS (
-      SELECT count(*) FILTER (WHERE cpu >= ${full.cpu})::integer AS full,
-        count(*) FILTER (WHERE cpu < ${full.cpu})::integer AS small,
-        count(*) FILTER (WHERE state = 'spare' AND cpu >= ${full.cpu})::integer AS full_ready,
-        count(*) FILTER (WHERE state = 'spare' AND cpu < ${full.cpu})::integer AS small_ready
+      SELECT count(*) FILTER (WHERE NOT ${smallRow})::integer AS full,
+        count(*) FILTER (WHERE ${smallRow})::integer AS small,
+        count(*) FILTER (WHERE state = 'spare' AND NOT ${smallRow})::integer AS full_ready,
+        count(*) FILTER (WHERE state = 'spare' AND ${smallRow})::integer AS small_ready
       FROM execution_tasks WHERE state IN ('starting', 'spare') AND deployment_revision = ${revision}
     ), waiting AS (
       SELECT count(*) FILTER (WHERE w.cpu >= ${full.cpu} OR NOT ${smallBoxes})::integer AS full,

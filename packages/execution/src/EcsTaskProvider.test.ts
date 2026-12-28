@@ -67,8 +67,8 @@ const cloud = Effect.gen(function* () {
       revision.taskDefinition,
       {
         taskDefinitionArn: revision.taskDefinition,
-        cpu: "1024",
-        memory: "2048",
+        cpu: String(TaskProvider.definition.cpu),
+        memory: String(TaskProvider.definition.memory),
         networkMode: "awsvpc",
         requiresCompatibilities: ["FARGATE"],
         containerDefinitions: [{ name: "exec", user: "0" }]
@@ -601,7 +601,7 @@ it.effect("a replica discovering a task does not rescan retired tasks", () =>
     assert.strictEqual(aws.described() - before, 3);
     const listed = aws.described();
     yield* replica.list;
-    // At one vCPU, even a new lease holder has at most two small boxes to remember.
+    // With room for one full box, even a new lease holder has at most two small boxes to remember.
     assert.strictEqual(aws.described() - listed, 2);
   }).pipe(Effect.provide(budget(1)))
 );
@@ -1058,100 +1058,124 @@ it.effect("never keeps or re-sends a request whose reply was lost or malformed",
   })
 );
 
-it.effect(
-  "launches a full box with today's request, a small one with a size override, and retries at the asked size",
-  () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(1_000_000);
-      const aws = yield* cloud;
-      const provider = yield* EcsTaskProvider.make(options).pipe(
-        Effect.provide([aws.layer, NodeCryptography.layer])
-      );
-      const full = yield* provider.start({
-        taskId: "full-box",
-        deploymentRevision: "current",
-        size: TaskProvider.full
-      });
-      assert.deepStrictEqual(full.size, TaskProvider.full);
-      // A full launch sends today's request exactly, with no size at all: the definition's own is
-      // today's box.
-      const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
-      const startedBy = sha256("test-fleet").slice(0, 36);
-      assert.deepStrictEqual(aws.launches[0], {
-        cluster: "test-cluster",
-        taskDefinition: options.current.taskDefinition,
-        launchType: "FARGATE",
-        platformVersion: "1.4.0",
-        propagateTags: "TASK_DEFINITION",
-        count: 1,
-        clientToken: sha256("test-fleet\0full-box"),
-        startedBy,
-        group: `patchy-exec:${startedBy}`,
-        enableExecuteCommand: false,
-        networkConfiguration: {
-          awsvpcConfiguration: {
-            subnets: ["subnet-private"],
-            securityGroups: ["sg-private"],
-            assignPublicIp: "DISABLED"
-          }
-        },
-        tags: [
-          { key: "patchy:execution-fleet", value: "test-fleet" },
-          { key: "patchy:role", value: "exec" },
-          { key: "patchy:execution-task", value: "full-box" },
-          { key: "patchy:deployment-revision", value: "current" }
-        ],
-        overrides: {
-          containerOverrides: [
-            {
-              name: "exec",
-              environment: [
-                { name: "EXECUTION_TASK_ID", value: "full-box" },
-                { name: "EXECUTION_DEPLOYMENT_REVISION", value: "current" },
-                { name: "EXECUTION_MANAGEMENT_SECRET", value: "current-test-secret" },
-                { name: "EXECUTION_MANAGEMENT_PREVIOUS_SECRET", value: "previous-test-secret" },
-                { name: "EXECUTION_MANAGEMENT_HOST", value: "auto" },
-                { name: "EXECUTION_MANAGEMENT_PORT", value: "8788" },
-                { name: "EXECUTION_MANAGEMENT_PRIVATE_INTERFACE", value: "true" },
-                { name: "EXECUTION_CALLBACK_URLS", value: "[]" }
-              ]
-            }
-          ]
+it.effect("launches each box at the size it was asked for, and retries at the same one", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(1_000_000);
+    const aws = yield* cloud;
+    const provider = yield* EcsTaskProvider.make(options).pipe(
+      Effect.provide([aws.layer, NodeCryptography.layer])
+    );
+    const full = yield* provider.start({
+      taskId: "full-box",
+      deploymentRevision: "current",
+      size: TaskProvider.full
+    });
+    assert.deepStrictEqual(full.size, TaskProvider.full);
+    // The whole request: the size and, since the definition has more, the memory to stay within.
+    const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+    const startedBy = sha256("test-fleet").slice(0, 36);
+    assert.deepStrictEqual(aws.launches[0], {
+      cluster: "test-cluster",
+      taskDefinition: options.current.taskDefinition,
+      launchType: "FARGATE",
+      platformVersion: "1.4.0",
+      propagateTags: "TASK_DEFINITION",
+      count: 1,
+      clientToken: sha256("test-fleet\0full-box"),
+      startedBy,
+      group: `patchy-exec:${startedBy}`,
+      enableExecuteCommand: false,
+      networkConfiguration: {
+        awsvpcConfiguration: {
+          subnets: ["subnet-private"],
+          securityGroups: ["sg-private"],
+          assignPublicIp: "DISABLED"
         }
-      });
-      aws.loseRunReply();
-      const lost = yield* provider
-        .start({ taskId: "small-box", deploymentRevision: "current", size: TaskProvider.small })
-        .pipe(Effect.flip);
-      assert.include(lost, { reason: "provider" });
-      const small = yield* provider.start({
-        taskId: "small-box",
-        deploymentRevision: "current",
-        size: TaskProvider.small
-      });
-      assert.deepStrictEqual(small.size, TaskProvider.small);
-      // The retry carries the same token and the same size, so ECS answers with the one task.
-      assert.strictEqual(aws.launches.length, 3);
-      for (const launch of aws.launches.slice(1))
-        assert.include(launch.overrides, { cpu: "512", memory: "2048" });
-      assert.strictEqual(aws.launches[1]!.clientToken, aws.launches[2]!.clientToken);
-      assert.strictEqual(aws.tasks.size, 2);
-      assert.deepStrictEqual(
-        (yield* provider.list).map((task) => [task.taskId, task.size?.cpu]),
-        [
-          ["full-box", 1024],
-          ["small-box", 512]
+      },
+      tags: [
+        { key: "patchy:execution-fleet", value: "test-fleet" },
+        { key: "patchy:role", value: "exec" },
+        { key: "patchy:execution-task", value: "full-box" },
+        { key: "patchy:deployment-revision", value: "current" }
+      ],
+      overrides: {
+        cpu: "512",
+        memory: "1024",
+        containerOverrides: [
+          {
+            name: "exec",
+            environment: [
+              { name: "EXECUTION_TASK_ID", value: "full-box" },
+              { name: "EXECUTION_TASK_MEMORY", value: "1024" },
+              { name: "EXECUTION_DEPLOYMENT_REVISION", value: "current" },
+              { name: "EXECUTION_MANAGEMENT_SECRET", value: "current-test-secret" },
+              { name: "EXECUTION_MANAGEMENT_PREVIOUS_SECRET", value: "previous-test-secret" },
+              { name: "EXECUTION_MANAGEMENT_HOST", value: "auto" },
+              { name: "EXECUTION_MANAGEMENT_PORT", value: "8788" },
+              { name: "EXECUTION_MANAGEMENT_PRIVATE_INTERFACE", value: "true" },
+              { name: "EXECUTION_CALLBACK_URLS", value: "[]" }
+            ]
+          }
         ]
+      }
+    });
+    aws.loseRunReply();
+    const lost = yield* provider
+      .start({ taskId: "small-box", deploymentRevision: "current", size: TaskProvider.small })
+      .pipe(Effect.flip);
+    assert.include(lost, { reason: "provider" });
+    const small = yield* provider.start({
+      taskId: "small-box",
+      deploymentRevision: "current",
+      size: TaskProvider.small
+    });
+    assert.deepStrictEqual(small.size, TaskProvider.small);
+    // The retry carries the same token and the same size, so ECS answers with the one task.
+    assert.strictEqual(aws.launches.length, 3);
+    for (const launch of aws.launches.slice(1))
+      assert.include(launch.overrides, { cpu: "256", memory: "1024" });
+    assert.strictEqual(aws.launches[1]!.clientToken, aws.launches[2]!.clientToken);
+    assert.strictEqual(aws.tasks.size, 2);
+    assert.deepStrictEqual(
+      (yield* provider.list).map((task) => [task.taskId, task.size?.cpu]),
+      [
+        ["full-box", TaskProvider.full.cpu],
+        ["small-box", TaskProvider.small.cpu]
+      ]
+    );
+    // A task Fargate ran at its definition's size, whatever the launch asked, says so.
+    aws.ignoreSizes();
+    const ignored = yield* provider.start({
+      taskId: "ignored-size",
+      deploymentRevision: "current",
+      size: TaskProvider.small
+    });
+    assert.deepStrictEqual(ignored.size, TaskProvider.definition);
+  })
+);
+
+it.effect("retries a launch from before half-size boxes at the size its host asked for", () =>
+  Effect.gen(function* () {
+    const aws = yield* cloud;
+    const provider = yield* EcsTaskProvider.make(options).pipe(
+      Effect.provide([aws.layer, NodeCryptography.layer])
+    );
+    // Its hosts sent its full box no size, its small one half the CPU, and neither its memory:
+    // ECS refuses a retry's token when anything in the request changed.
+    for (const [taskId, size, sent] of [
+      ["full-before", { cpu: 1024, memory: 2048 }, {}],
+      ["small-before", { cpu: 512, memory: 2048 }, { cpu: "512", memory: "2048" }]
+    ] as const) {
+      const started = yield* provider.start({ taskId, deploymentRevision: "previous", size });
+      assert.deepStrictEqual(started.size, size);
+      const { containerOverrides, ...named } = aws.launches.at(-1)!.overrides!;
+      assert.deepStrictEqual(named, sent);
+      assert.notInclude(
+        containerOverrides![0]!.environment!.map((entry) => entry.name),
+        "EXECUTION_TASK_MEMORY"
       );
-      // A task Fargate ran at its definition's size, whatever the launch asked, says so.
-      aws.ignoreSizes();
-      const ignored = yield* provider.start({
-        taskId: "ignored-size",
-        deploymentRevision: "current",
-        size: TaskProvider.small
-      });
-      assert.deepStrictEqual(ignored.size, TaskProvider.full);
-    })
+    }
+  })
 );
 
 it.effect(
@@ -1213,11 +1237,12 @@ const setupFleet = Effect.fn("EcsFleetTest.setup")(function* () {
   yield* first.controller.housekeeping();
   return { aws, sql, host, ...first };
 });
-const budget = (size: number, spares = 2) =>
+/** A fleet budget that holds `boxes` full boxes. */
+const budget = (boxes: number, spares = 2) =>
   ConfigProvider.layer(
     ConfigProvider.fromUnknown({
       PATCHY_LIMITS_JSON: JSON.stringify({
-        "execution.fleet.budget": size,
+        "execution.fleet.budget": (boxes * TaskProvider.full.cpu) / TaskProvider.vcpu,
         "execution.pool.spares": spares,
         "execution.pool.wakeWindow": 100_000
       })

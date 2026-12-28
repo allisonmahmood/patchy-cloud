@@ -296,7 +296,8 @@ test.describe("fleet bind retry", () => {
   // The local fleet's task provider starts tasks on Linux alone, as production's fleet runs them.
   test.skip(process.platform !== "linux", "The local fleet starts tasks on Linux only.");
   const limits = {
-    "execution.fleet.budget": 1,
+    // One full box: half a vCPU.
+    "execution.fleet.budget": 0.5,
     "execution.pool.spares": 1,
     "execution.pool.wait": 3_000,
     "execution.housekeeping.interval": 250,
@@ -414,7 +415,7 @@ test.describe("fleet bind retry", () => {
     expect(calls(instance)).toEqual([]);
     // A deployment with room for a second task lets the real controller bind this company.
     await instance.restart({
-      PATCHY_LIMITS_JSON: JSON.stringify({ ...limits, "execution.fleet.budget": 2 })
+      PATCHY_LIMITS_JSON: JSON.stringify({ ...limits, "execution.fleet.budget": 1 })
     });
     await expect(cover).toBeHidden();
     await add(frame, instance.wire, "new-after-ready");

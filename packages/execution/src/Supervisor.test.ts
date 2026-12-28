@@ -19,6 +19,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { sampleProcess } from "./process.js";
 import * as Supervisor from "./supervisor.js";
 import { watchedSlots } from "./test/slots.js";
 import * as WorkerHttp from "./workerHttp.js";
@@ -385,10 +386,12 @@ it.live.skipIf(process.platform !== "linux")(
       const { supervisor } = yield* withStandby();
       const loaded = yield* bind(supervisor, "ver_kept_under_pressure");
       const both = yield* childrenWhen((pids) => pids.size === 2);
+      // Both measured: the version alone is under what they take together.
+      const { processes } = yield* supervisor.stats({ bindingEpoch: 1 });
+      const version = (yield* sampleProcess(processes[0]!.pid))!.privateBytes;
       const { aggregateRssBytes } = yield* statsWhen(
         supervisor,
-        (stats) =>
-          stats.processes[0]!.rssBytes > 0 && stats.aggregateRssBytes > stats.processes[0]!.rssBytes
+        (stats) => stats.aggregateRssBytes > version + 8 * 1024 ** 2
       );
       const ceiling = (value: number, overrideRevision: string) =>
         supervisor.bind({
@@ -507,7 +510,30 @@ it.live("rejects a probe interval that cannot enforce the six-second stall bound
 );
 
 it.live(
-  "counts only supervised workerd RSS locally and refuses genuine aggregate pressure",
+  "holds a process within three quarters of its box, whatever limit a host sends",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const box = 1024 ** 3;
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        memoryBytes: box,
+        operatingLimits: { "execution.process.rss": 2 * box }
+      });
+      const loaded = yield* bind(supervisor, "ver_boxed");
+      yield* supervisor.stop({ bindingEpoch: 1, processGeneration: loaded.processGeneration });
+      expect((yield* reportFor(supervisor, loaded.processGeneration!)).event.limits).toContainEqual(
+        expect.objectContaining({ limitId: "execution.process.rss", value: 0.75 * box })
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
+);
+
+it.live(
+  "counts only supervised workerd memory locally and refuses genuine aggregate pressure",
   () =>
     Effect.gen(function* () {
       const reached = Promise.withResolvers<void>();
@@ -529,9 +555,8 @@ it.live(
         .pipe(Effect.result, Effect.forkChild);
       yield* Effect.promise(() => reached.promise);
       const pressured = yield* statsWhen(supervisor, (stats) => stats.aggregateRssBytes >= ceiling);
-      expect(pressured.aggregateRssBytes).toBe(
-        pressured.processes.reduce((bytes, resident) => bytes + resident.rssBytes, 0)
-      );
+      // Its own memory, without the pages of workerd's binary its RSS counts too.
+      expect(pressured.aggregateRssBytes).toBeLessThan(pressured.processes[0]!.rssBytes);
       expect(pressured.processes).toEqual([
         expect.objectContaining({
           processGeneration: loaded.processGeneration,
@@ -2520,13 +2545,12 @@ it.live(
       expect(targetStats.rssBytes).toBeGreaterThan(siblingStats.rssBytes);
       // Real host allocations cross the budget between child samples. No accounting is stubbed.
       const pressure: Buffer[] = [];
-      const childRss = targetStats.rssBytes + siblingStats.rssBytes;
-      const pressuredRss = ceiling + Math.floor(siblingStats.rssBytes / 4);
-      let missing = pressuredRss - process.memoryUsage.rss() - childRss;
-      while (missing > 0) {
-        pressure.push(Buffer.alloc(missing, 165));
-        missing = pressuredRss - process.memoryUsage.rss() - childRss;
-      }
+      const missing = Effect.map(
+        supervisor.stats({ bindingEpoch: 1 }),
+        (stats) => ceiling + 4 * 1024 ** 2 - stats.aggregateRssBytes
+      );
+      for (let bytes = yield* missing; bytes > 0; bytes = yield* missing)
+        pressure.push(Buffer.alloc(bytes, 165));
       expect(yield* supervisor.invoke(invocation(target, host.url))).toMatchObject({
         outcome: "returned",
         reply: { ok: true, value: "alive" }

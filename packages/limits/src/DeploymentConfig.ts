@@ -18,7 +18,7 @@ const MiB = 1024 * 1024;
 /**
  * The per-process RSS a deployment or override may set, in whole MiB. The floor is the execution
  * engine's 192 MiB heap headroom plus the smallest useful 64 MiB V8 heap, so the heap cap stays
- * below the RSS kill; the ceiling is the 2 GiB every execution task has.
+ * below the RSS kill. A box also holds each process within three quarters of its own memory.
  */
 export const processRssBytes = { minimum: 256 * MiB, maximum: 2048 * MiB } as const;
 export const LimitSetting = Schema.Struct({ limitId: Schema.String, value: LimitValue }).check(

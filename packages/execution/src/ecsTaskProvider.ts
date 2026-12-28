@@ -158,7 +158,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
   const endpointLifetime = limits.get("execution.endpoint.lifetime");
   // The most live tasks the fleet's vCPU budget allows, were every one a small box.
   const taskCapacity = Math.ceil(
-    (limits.get("execution.fleet.budget") * TaskProvider.full.cpu) / TaskProvider.small.cpu
+    (limits.get("execution.fleet.budget") * TaskProvider.vcpu) / TaskProvider.small.cpu
   );
   const managementTimeout = registry["tier2.settlement.cleanup"].default + 5_000;
   const managementPort = options.managementPort ?? 8788;
@@ -265,6 +265,8 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
       )
     );
 
+  // Each definition's own size, which a task launched without naming one gets.
+  const ownSizes = new Map<string, TaskProvider.Size>();
   // Do not trust a mutable task family or a definition that supplies guest-accessible credentials.
   for (const revision of revisions) {
     const response = yield* aws(
@@ -292,6 +294,10 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
       )
     )
       return yield* new TaskProvider.TaskProviderError({ operation: "start", reason: "provider" });
+    ownSizes.set(revision.taskDefinition, {
+      cpu: Number(definition.cpu),
+      memory: Number(definition.memory)
+    });
   }
 
   const owned = (value: Task): ManagedTask | undefined => {
@@ -658,10 +664,13 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
               reason: "stopped"
             });
           if (existing.length === 0 && !remembered && !known.has(input.taskId)) {
-            // A full box is the definition's own size, so a full launch sends no size at all.
+            // What a request says of size follows from its row and the definition alone, so another
+            // release's host asks for the same on a retry: ECS refuses a reused token whose request
+            // changed. The supervisor is told its memory only when it isn't the definition's.
+            const own = ownSizes.get(revision.taskDefinition);
+            const sameMemory = own?.memory === input.size.memory;
             const resized =
-              input.size.cpu === TaskProvider.full.cpu &&
-              input.size.memory === TaskProvider.full.memory
+              sameMemory && own.cpu === input.size.cpu
                 ? {}
                 : { cpu: String(input.size.cpu), memory: String(input.size.memory) };
             const response = yield* bounded(
@@ -701,6 +710,11 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
                         name: containerName,
                         environment: [
                           { name: "EXECUTION_TASK_ID", value: input.taskId },
+                          ...(sameMemory
+                            ? []
+                            : [
+                                { name: "EXECUTION_TASK_MEMORY", value: String(input.size.memory) }
+                              ]),
                           {
                             name: "EXECUTION_DEPLOYMENT_REVISION",
                             value: input.deploymentRevision
