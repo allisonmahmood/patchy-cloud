@@ -1,6 +1,7 @@
 import type { IconSource } from "./patch-marks.js";
 import { avatar, menuPost, patchMark, rowMenu, searchField } from "./components.js";
 import { fontFaces, fontPreload } from "./fonts.js";
+import { asset } from "./asset.js";
 import { appStyles } from "./styles/index.js";
 import { button, choiceGroup, field, linkButton, radio, textarea } from "./ui/controls.js";
 import { notice } from "./ui/feedback.js";
@@ -42,6 +43,13 @@ export const switcherTag = (viewer: {
   readonly patchId?: string | undefined;
 }) =>
   `<script defer src="${SWITCHER_PATH}?v=${switcherDigest}" data-viewer="${escapeAttribute(viewer.userId)}" data-company="${escapeAttribute(viewer.companyId)}"${viewer.patchId === undefined ? "" : ` data-patch="${escapeAttribute(viewer.patchId)}"`}></script>`;
+
+/**
+ * Where every host serves `appStyles`. It was inline in every page, more than half of each and sent
+ * again on every click; by its digest, a browser fetches it once a release.
+ */
+export const stylesAsset = asset("/~shell/app.css", appStyles);
+const stylesLink = `<link rel="stylesheet" href="${stylesAsset.src}">`;
 
 /** One accessible personal shortcut; the hosting adapter supplies its current title and address. */
 export interface PinnedPatch extends IconSource {
@@ -329,21 +337,22 @@ export function htmlPage(options: {
   ${fontPreload}
   ${options.app ? switcherTag({ userId: options.app.viewer.user.id, companyId: options.app.viewer.company.id }) : ""}
   ${options.head ?? ""}
-  <style>
-    ${appStyles}
-  </style>
+  ${stylesLink}
 </head>
 <body>${options.app ? appBody(options.app, options.body) : options.body}</body>
 </html>`;
 }
 /**
- * A first-party document without the app's fonts and enhancer, for one drawn under a policy that
- * refuses them, such as a refusal at a content URL inside the frame's sandbox. Its text falls
+ * A first-party document without the app's fonts and enhancer and with its styles inline, for one
+ * drawn under a policy that refuses to fetch them, such as a refusal at a content URL inside the frame's sandbox. Its text falls
  * back to the system fonts the stack names after Geist, and it works without script as every
  * page does.
  */
 export const withoutAppAssets = (html: string) =>
-  html.replace(fontPreload, "").replace(fontFaces, "").replace(uiScriptTag, "");
+  html
+    .replace(fontPreload, "")
+    .replace(stylesLink, () => `<style>${appStyles.replace(fontFaces, "")}</style>`)
+    .replace(uiScriptTag, "");
 export { escapeAttribute, escapeHtml } from "./escape.js";
 /** "a, b and c", escaped, as when a page names a company's admins. */
 export const sentenceList = (items: readonly string[]): string => {

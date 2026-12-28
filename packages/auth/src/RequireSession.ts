@@ -5,7 +5,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Users } from "@patchy/companies";
-import { type PinnedPatch, copyLine, copyScriptPath, escapeHtml, linkButton } from "@patchy/core";
+import { type PinnedPatch, copyLine, copyScriptTag, escapeHtml, linkButton } from "@patchy/core";
 import * as Receipt from "./Receipt.js";
 import * as Session from "./Session.js";
 import * as TermsPrompt from "./TermsPrompt.js";
@@ -69,7 +69,7 @@ export function door(
   const { waitlistUrl } = session;
   const setup =
     !failed && new URL(path, session.publicBaseUrl).pathname === "/"
-      ? `<p>Setting up with an agent? Give it this line:</p>${copyLine(`Set up Patchy using ${new URL("/llms.txt", session.publicBaseUrl).href}`, "Setup line", "the setup line")}<script defer src="${copyScriptPath}"></script>`
+      ? `<p>Setting up with an agent? Give it this line:</p>${copyLine(`Set up Patchy using ${new URL("/llms.txt", session.publicBaseUrl).href}`, "Setup line", "the setup line")}${copyScriptTag}`
       : undefined;
   return doorResponse(
     failed

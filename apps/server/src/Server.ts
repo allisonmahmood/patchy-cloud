@@ -108,7 +108,7 @@ import {
 } from "@patchy/patches";
 import { Fonts, Gallery, PortalPages } from "@patchy/portal";
 import { Tables, TableOperations, Files, Members, SubscriptionReads } from "@patchy/primitives";
-import { Pages, servingHeaders, TrustedProxies } from "@patchy/serving";
+import { compressed, Pages, servingHeaders, TrustedProxies } from "@patchy/serving";
 import {
   FileStaging,
   GrantedGuests,
@@ -578,7 +578,7 @@ const api = Layer.mergeAll(HttpApiBuilder.layer(PatchyApi), ApiGuard.notFound).p
  * so everything after it keys on the client's address rather than the proxy's;
  * the serving headers, so a refusal is covered as well as a page; the API
  * guard; then the moved pages' rewrite, which hands an old POST to the
- * router under its new URL. One global middleware rather than five, so
+ * router under its new URL. One global middleware rather than six, so
  * the order is written down instead of left to how layers build.
  */
 const middleware = HttpRouter.middleware(
@@ -586,7 +586,7 @@ const middleware = HttpRouter.middleware(
     const events = yield* RequestEvents.edge;
     const trustedProxies = yield* TrustedProxies.make;
     const guard = yield* ApiGuard.make;
-    return (app) => events(trustedProxies(servingHeaders(guard(Moved.rewrite(app)))));
+    return (app) => events(trustedProxies(compressed(servingHeaders(guard(Moved.rewrite(app))))));
   }),
   { global: true }
 );

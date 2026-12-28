@@ -35,7 +35,7 @@ import {
   choiceLinks,
   computerMark,
   copyLine,
-  copyScriptPath,
+  copyScriptTag,
   dateLabel,
   dialog,
   dot,
@@ -698,7 +698,7 @@ const connectApp = Effect.gen(function* () {
       title: "Connect an app",
       app: { viewer, section: "agents" },
       heading: flow.heading,
-      body: `${flow.body}<script defer src="${copyScriptPath}"></script>`
+      body: `${flow.body}${copyScriptTag}`
     },
     session
   );
@@ -757,7 +757,7 @@ const addComputer = (noAgent: boolean) =>
         title: noAgent ? "Get an agent" : "Add a computer",
         app: { viewer, section: "agents", overlay: noAgent ? getAnAgentDialog : undefined },
         heading: flow.heading,
-        body: `${flow.body}<script defer src="${copyScriptPath}"></script>`
+        body: `${flow.body}${copyScriptTag}`
       },
       session
     );

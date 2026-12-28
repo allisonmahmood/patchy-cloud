@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import { PUBLIC_BASE_URL } from "@patchy/auth/testing";
 import { sha256 } from "../../../test/crypto.js";
-import { unopenedName } from "@patchy/core";
+import { copyScriptTag, unopenedName } from "@patchy/core";
 import { GuestGrants, Patches } from "@patchy/patches";
 import {
   DAY,
@@ -69,7 +69,7 @@ it.layer(socket)("all patches on a socket", (it) => {
       );
       assert.notInclude(all, "<script>alert(1)</script>");
       assert.include(all, "&lt;script&gt;alert(1)&lt;/script&gt; Shout-outs");
-      assert.include(all, `<script defer src="/assets/copy.js"></script>`);
+      assert.include(all, copyScriptTag);
       // The page has no search of its own; the sidebar's searches it.
       assert.strictEqual(all.match(/role="search"/g)?.length, 1);
       assert.include(all, '<form class="app-search" method="get" action="/patches" role="search">');

@@ -13,7 +13,8 @@ const noticePolicy = (scripts: string, more: ReadonlyArray<string> = []) =>
   [
     "default-src 'none'",
     `script-src ${scripts}`,
-    "style-src 'unsafe-inline'",
+    // The app's stylesheet, by its digest URL.
+    "style-src 'self' 'unsafe-inline'",
     "img-src https: data:",
     // The app's fonts, which a notice draws in like every first-party page.
     "font-src 'self'",

@@ -19,13 +19,14 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as SqlClient from "effect/sql/SqlClient";
 import { DEV_SEED } from "@patchy/auth/seed";
 import {
+  copyAsset,
   fontFile,
-  fontUrl,
   fonts,
+  fontUrl,
   galleryPages,
   galleryPath,
-  uiScript,
-  uiScriptPath
+  stylesAsset,
+  uiAsset
 } from "@patchy/core";
 import {
   FRONTEND_API_HOST,
@@ -181,13 +182,39 @@ it.layer(
     })
   );
 
+  it.effect(
+    "lets a browser keep the stylesheet and scripts a page names, and rechecks any other",
+    () =>
+      Effect.gen(function* () {
+        for (const file of [stylesAsset, uiAsset, copyAsset]) {
+          const kept = yield* send(HttpClientRequest.get(file.src));
+          assert.strictEqual(kept.status, 200);
+          assert.strictEqual(kept.headers["cache-control"], "public, max-age=31536000, immutable");
+          assert.strictEqual(yield* kept.text, file.text);
+          // A page from another release, or none, names other bytes or no bytes at all.
+          for (const url of [file.path, `${file.path}?v=${"0".repeat(64)}`])
+            assert.strictEqual(
+              (yield* send(HttpClientRequest.get(url))).headers["cache-control"],
+              "no-cache"
+            );
+        }
+        const unchanged = yield* send(
+          HttpClientRequest.get(uiAsset.path).pipe(
+            HttpClientRequest.setHeader("if-none-match", `"${uiAsset.digest}"`)
+          )
+        );
+        assert.strictEqual(unchanged.status, 304);
+        assert.strictEqual(yield* unchanged.text, "");
+      })
+  );
+
   it.effect("serves the enhancer to anyone, and no /~ui gallery without dev personas", () =>
     Effect.gen(function* () {
-      const script = yield* send(HttpClientRequest.get(uiScriptPath));
+      const script = yield* send(HttpClientRequest.get(uiAsset.path));
       assert.strictEqual(script.status, 200);
       assert.strictEqual(script.headers["content-type"], "text/javascript");
       assert.isUndefined(script.headers["set-cookie"]);
-      assert.strictEqual(yield* script.text, uiScript);
+      assert.strictEqual(yield* script.text, uiAsset.text);
       // A production server has no personas, so it has no gallery either: its paths are the 404.
       for (const page of galleryPages) {
         const path = page === "" ? galleryPath : `${galleryPath}/${page}`;
@@ -626,7 +653,7 @@ it.layer(
           );
           assert.strictEqual(anyone.status, 200);
           assert.strictEqual(anyone.headers["cache-control"], "public, max-age=60");
-          assert.strictEqual(anyone.headers.vary, "Cookie");
+          assert.strictEqual(anyone.headers.vary, "Cookie, Accept-Encoding");
           assert.deepStrictEqual(Cookies.toSetCookieHeaders(anyone.cookies), []);
           assert.deepStrictEqual(scripts(yield* anyone.text), ["/~shell/broker.js"]);
 
@@ -891,7 +918,7 @@ it.layer(
           const response = yield* send(HttpClientRequest.get(path));
           assert.strictEqual(response.status, 200, path);
           assert.include(response.headers["content-security-policy"]!, "script-src 'self'");
-          assert.include(yield* response.text, `<script defer src="${uiScriptPath}"></script>`);
+          assert.include(yield* response.text, `<script defer src="${uiAsset.src}"></script>`);
         }
       })
   );

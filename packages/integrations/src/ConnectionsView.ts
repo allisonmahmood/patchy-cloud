@@ -7,7 +7,7 @@ import {
   checkbox,
   choiceGroup,
   copyLine,
-  copyScriptPath,
+  copyScriptTag,
   detailPage,
   dialog,
   dot,
@@ -1156,7 +1156,7 @@ export const renderConnection = (input: {
     ...(admin ? { actions: headerActions(connection, input.actions) } : {}),
     // The page's one notice or receipt sits under its header, above the tabs.
     tabs: `${connectionNotice(connection, admin, input.notice)}${navigation}`,
-    main: `${content.main}<script defer src="${copyScriptPath}"></script>`,
+    main: `${content.main}${copyScriptTag}`,
     ...("aside" in content ? { aside: content.aside } : {})
   });
 };

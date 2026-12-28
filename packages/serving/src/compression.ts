@@ -1,11 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Effect has no brotli or gzip; zlib is Node's.
 /**
- * Fixed bodies compressed once and served by `Accept-Encoding`: the shell's broker, compressed at
- * startup, and patch content documents, compressed when the host keeps them. Shell HTML, API
- * JSON, refusals and event streams go uncompressed.
+ * Fixed bodies compressed once and served by `Accept-Encoding`: the shell's scripts and the app's
+ * stylesheet, compressed at startup, and patch content documents, compressed when the host keeps
+ * them. Pages and API JSON are compressed as they are sent. Event streams and files are not.
  */
 import { brotliCompress, constants, gzip } from "node:zlib";
 import * as Effect from "effect/Effect";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpMiddleware from "effect/http/HttpMiddleware";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 /** The compressed codings on offer, in the order Patchy prefers them. */
 const codings = ["br", "gzip"] as const;
@@ -72,3 +76,64 @@ export const negotiate = (acceptEncoding: string | undefined): ContentCoding => 
   );
   return weight(best) > 0 && weight(best) >= weight("identity") ? best : "identity";
 };
+
+/** Under this, a response fits in the first packet or so either way. */
+const worthwhile = 1024;
+/**
+ * What `compressed` spends on each kind of body, as a brotli quality or gzip level. A page is read
+ * once and mostly repeated markup: quality 4 takes 62 KB to 11 in 0.5 ms. A call's JSON goes out
+ * on the busiest path, where quality 1 is a tenth of that and nearly as small.
+ */
+const effortOf = (contentType: string) =>
+  contentType.startsWith("text/html") || contentType.startsWith("text/javascript")
+    ? 4
+    : contentType.startsWith("application/json")
+      ? 1
+      : undefined;
+
+/**
+ * Compresses the pages and JSON a request can take compressed, whatever route made them. A body
+ * already encoded, a stream or a file goes out as it is. Private pages are safe to compress: none
+ * carries a token an attacker could guess at from its length, and another site's requests for one
+ * go without the session's cookie, apart from a visible navigation.
+ */
+export const compressed = HttpMiddleware.make((httpEffect) =>
+  Effect.gen(function* () {
+    const response = yield* httpEffect;
+    const { body } = response;
+    if (body._tag !== "Uint8Array" || body.body.byteLength < worthwhile) return response;
+    const effort = effortOf(body.contentType);
+    if (effort === undefined || response.headers["content-encoding"] !== undefined) return response;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const { vary } = response.headers;
+    const varied = /\baccept-encoding\b/i.test(vary ?? "")
+      ? response
+      : HttpServerResponse.setHeader(
+          response,
+          "vary",
+          vary === undefined ? "Accept-Encoding" : `${vary}, Accept-Encoding`
+        );
+    const coding = negotiate(request.headers["accept-encoding"]);
+    if (coding === "identity") return varied;
+    const bytes = yield* onThreadpool(
+      coding === "br"
+        ? (input, done) =>
+            brotliCompress(
+              input,
+              {
+                params: {
+                  [constants.BROTLI_PARAM_QUALITY]: effort,
+                  [constants.BROTLI_PARAM_SIZE_HINT]: input.byteLength
+                }
+              },
+              done
+            )
+        : (input, done) => gzip(input, { level: effort }, done),
+      body.body
+    );
+    return varied.pipe(
+      HttpServerResponse.setBody(HttpBody.uint8Array(bytes, body.contentType)),
+      HttpServerResponse.setHeader("content-encoding", coding)
+    );
+  })
+);

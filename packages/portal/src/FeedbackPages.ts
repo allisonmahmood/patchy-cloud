@@ -31,6 +31,7 @@ import {
 import { pageResponse, Receipt, RequireSession, Session } from "@patchy/auth";
 import type { Companies, Users } from "@patchy/companies";
 import {
+  asset,
   agentMark,
   ago,
   avatar,
@@ -57,6 +58,7 @@ import {
   tellPatchyScriptPath
 } from "@patchy/core";
 import { Feedback } from "@patchy/feedback";
+import { serveAsset } from "./Assets.js";
 import { errors } from "./shared/handlers.js";
 
 /** A feedback note's 4,000 characters, each up to four UTF-8 bytes percent-encoded, with room. */
@@ -916,10 +918,7 @@ export const layer: Layer.Layer<
     yield* router.add(
       "GET",
       tellPatchyScriptPath,
-      HttpServerResponse.text(tellScript, {
-        contentType: "text/javascript",
-        headers: { "cache-control": "no-cache", "x-content-type-options": "nosniff" }
-      })
+      serveAsset(asset(tellPatchyScriptPath, tellScript))
     );
   })
 );

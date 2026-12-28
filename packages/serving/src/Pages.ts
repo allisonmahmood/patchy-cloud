@@ -33,7 +33,13 @@ import {
   pageResponse
 } from "@patchy/auth";
 import { WIRE_VERSION, handlerKinds } from "@patchy/api";
-import { Cryptography, isWelcomePage, SWITCHER_PATH, switcherRelay } from "@patchy/core";
+import {
+  Cryptography,
+  isWelcomePage,
+  stylesAsset,
+  SWITCHER_PATH,
+  switcherRelay
+} from "@patchy/core";
 import { switcherDigest, switcherScript } from "@patchy/core/switcher-script";
 import type { Companies, Users } from "@patchy/companies";
 import { DeploymentConfig } from "@patchy/limits";
@@ -539,12 +545,13 @@ const patches = HttpRouter.use((router) =>
 const otherPages = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const publicBaseUrl = yield* PatchesConfig.publicBaseUrl;
-    // Shell scripts by URL. Mixed releases share each path during a rolling deploy: only bytes
+    // Shell scripts and the app's stylesheet by URL. Mixed releases share each path during a rolling deploy: only bytes
     // whose digest is `v` are kept for good, and a page from another release, or none,
     // revalidates every load.
-    for (const [path, text, digest] of [
-      ["/~shell/broker.js", brokerScript, brokerDigest],
-      [SWITCHER_PATH, switcherScript, switcherDigest]
+    for (const [path, contentType, text, digest] of [
+      ["/~shell/broker.js", "text/javascript", brokerScript, brokerDigest],
+      [SWITCHER_PATH, "text/javascript", switcherScript, switcherDigest],
+      [stylesAsset.path, "text/css", stylesAsset.text, stylesAsset.digest]
     ] as const) {
       const bytes = yield* compress(encoder.encode(text));
       yield* router.add(
@@ -555,7 +562,7 @@ const otherPages = HttpRouter.use((router) =>
           const coding = negotiate(request.headers["accept-encoding"]);
           const current = new URL(request.url, publicBaseUrl).searchParams.get("v") === digest;
           return HttpServerResponse.uint8Array(bytes[coding], {
-            contentType: "text/javascript",
+            contentType,
             headers: {
               "cache-control": current ? "public, max-age=31536000, immutable" : "no-cache",
               vary: "Accept-Encoding",

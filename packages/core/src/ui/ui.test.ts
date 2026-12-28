@@ -34,11 +34,10 @@ import {
 
 /** Exports that draw nothing a page shows: the enhancer and copy scripts, the gallery and ids. */
 const notDrawn = [
-  "uiScript",
-  "uiScriptPath",
+  "uiAsset",
   "uiScriptTag",
-  "copyScript",
-  "copyScriptPath",
+  "copyAsset",
+  "copyScriptTag",
   "galleryPage",
   "galleryPages",
   "galleryPath",

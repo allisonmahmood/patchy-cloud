@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { negotiate } from "./compression.js";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { compressed, negotiate } from "./compression.js";
 
 // The route's tests in Pages.test.ts cover ordinary browser headers end to end.
 describe("negotiate", () => {
@@ -17,4 +21,64 @@ describe("negotiate", () => {
   ] as const)("%s sends %s", (header, coding) => {
     expect(negotiate(header)).toBe(coding);
   });
+});
+
+describe("compressed", () => {
+  const page = "<p>Same again.</p>".repeat(200);
+  const send = (response: HttpServerResponse.HttpServerResponse, accept?: string) =>
+    compressed(Effect.succeed(response)).pipe(
+      Effect.provideService(
+        HttpServerRequest.HttpServerRequest,
+        HttpServerRequest.fromWeb(
+          new Request("http://localhost/", {
+            headers: accept === undefined ? {} : { "accept-encoding": accept }
+          })
+        )
+      )
+    );
+  const bytesOf = (response: HttpServerResponse.HttpServerResponse) =>
+    response.body._tag === "Uint8Array" ? response.body.body : new Uint8Array();
+
+  it.effect("sends a page and JSON in the coding the request takes, the same underneath", () =>
+    Effect.gen(function* () {
+      for (const response of [
+        HttpServerResponse.text(page, { contentType: "text/html" }),
+        HttpServerResponse.jsonUnsafe({ page })
+      ]) {
+        const plain = Buffer.from(bytesOf(response));
+        for (const [accept, decode] of [
+          ["gzip, br", brotliDecompressSync],
+          ["gzip", gunzipSync]
+        ] as const) {
+          const sent = yield* send(response, accept);
+          expect(sent.headers["content-encoding"]).toBe(accept === "gzip" ? "gzip" : "br");
+          expect(sent.headers.vary).toBe("Accept-Encoding");
+          expect(bytesOf(sent).byteLength).toBeLessThan(plain.byteLength / 10);
+          expect(sent.headers["content-length"] ?? String(bytesOf(sent).byteLength)).toBe(
+            String(bytesOf(sent).byteLength)
+          );
+          expect(Buffer.from(decode(bytesOf(sent)))).toEqual(plain);
+        }
+        // A cache must still tell the two apart when nothing was compressed.
+        const untouched = yield* send(response);
+        expect(untouched.headers).not.toHaveProperty("content-encoding");
+        expect(untouched.headers.vary).toBe("Accept-Encoding");
+      }
+    })
+  );
+
+  it.effect("leaves short bodies, files, streams and encoded bodies alone", () =>
+    Effect.gen(function* () {
+      for (const response of [
+        HttpServerResponse.text("<p>Short.</p>", { contentType: "text/html" }),
+        HttpServerResponse.uint8Array(new Uint8Array(4096), { contentType: "font/woff2" }),
+        HttpServerResponse.text(page, { contentType: "text/event-stream" }),
+        HttpServerResponse.text(page, {
+          contentType: "text/html",
+          headers: { "content-encoding": "br" }
+        })
+      ])
+        expect(yield* send(response, "br")).toBe(response);
+    })
+  );
 });

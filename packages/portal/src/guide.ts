@@ -3,7 +3,7 @@ import {
   button,
   copyButton,
   copyLine,
-  copyScriptPath,
+  copyScriptTag,
   dialog,
   disclosure,
   escapeAttribute,
@@ -246,7 +246,7 @@ export const renderGuide = (input: Parameters<typeof renderSetupSteps>[0]): Temp
     title: "Final step",
     meta: [`<span class="hide-sm">${lede(input.viewer)}</span>`],
     sections: [],
-    outcome: `${setupBody(input)}<script defer src="${copyScriptPath}"></script>`,
+    outcome: `${setupBody(input)}${copyScriptTag}`,
     submit: ""
   });
 

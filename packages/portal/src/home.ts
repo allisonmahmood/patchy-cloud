@@ -7,7 +7,7 @@ import {
   attentionRow,
   avatar,
   copyButton,
-  copyScriptPath,
+  copyScriptTag,
   dateLabel,
   emptyState,
   escapeAttribute,
@@ -248,7 +248,7 @@ export const renderHome = (input: HomeInput): Template => {
   const page = (content: string) =>
     indexPage({
       title: "Home",
-      content: `${notes}${needs}${content}${sharedSection(input.shared, opens)}<script defer src="${copyScriptPath}"></script>`
+      content: `${notes}${needs}${content}${sharedSection(input.shared, opens)}${copyScriptTag}`
     });
 
   if (live.length === 0)
