@@ -11,7 +11,12 @@ export interface Size {
 }
 /** CPU units in one vCPU, which the fleet budget counts in. */
 export const vcpu = 1024;
-/** A team's box, the exec task definition's own size; a full launch asks for nothing else. */
+/**
+ * The exec task definition's own size (`apps/infra`), which a launch naming no size gets. Releases
+ * before half-size boxes call it a full box, so a host launches any other release's spares at it.
+ */
+export const definition: Size = { cpu: 1024, memory: 2048 };
+/** A team's box. */
 export const full: Size = { cpu: 512, memory: 1024 };
 /** A one-member company's box: half the CPU with the same memory, so it holds as many tools. */
 export const small: Size = { cpu: 256, memory: 1024 };

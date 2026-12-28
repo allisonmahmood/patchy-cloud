@@ -3372,6 +3372,43 @@ const capturedLogs = () => {
   return { lines, layer, budget };
 };
 
+it.layer(services)("two releases with boxes of different sizes", (it) => {
+  it.effect("warms the other release's spares at the size it expects, within one budget", () =>
+    Effect.gen(function* () {
+      const { provider, sql } = yield* setupMemory("mixed-old", false);
+      yield* Fleet.setSmallBoxes(true);
+      // What the release before leaves behind: its hosts called these sizes full and small.
+      const now = yield* Clock.currentTimeMillis;
+      yield* sql`UPDATE execution_rollout SET current_revision = 'mixed-old'`;
+      yield* sql`INSERT INTO execution_tasks
+        (task_id, deployment_revision, state, requested_at, started_at, ready_at, cpu, memory)
+        VALUES ('mixed-gone', 'mixed-old', 'stopped', ${now}, ${now}, ${now}, 1024, 2048)`;
+      const candidate = yield* Fleet.make({
+        replicaId: "mixed-candidate",
+        deploymentRevision: "mixed-new",
+        automaticHousekeeping: false
+      }).pipe(Effect.provideService(TaskProvider.TaskProvider, provider));
+      assert.isTrue(yield* candidate.stageDeployment("mixed-new"));
+      yield* candidate.housekeeping();
+      const live = sql`SELECT deployment_revision AS revision, cpu, memory, count(*)::integer AS tasks
+        FROM execution_tasks WHERE state <> 'stopped' GROUP BY 1, 2, 3 ORDER BY 1, 2`;
+      assert.deepStrictEqual(yield* live, [
+        { revision: "mixed-new", cpu: 512, memory: 1024, tasks: 2 },
+        { revision: "mixed-old", cpu: 1024, memory: 2048, tasks: 1 }
+      ]);
+      assert.isTrue(yield* candidate.promoteDeployment("mixed-new"));
+      assert.strictEqual(
+        (yield* provider.list).find((task) => task.deploymentRevision === "mixed-old")?.size?.cpu,
+        1024
+      );
+    }).pipe(
+      Effect.scoped,
+      // Two vCPU: the staged release's two half-size spares, and one whole box beside them.
+      Effect.provide(sizing({ "execution.fleet.budget": 2, "execution.pool.spares": 2 }))
+    )
+  );
+});
+
 it.layer(services)("recording what a box was used for", (it) => {
   it.effect("gives each finished binding's event to one of the hosts asking at once", () =>
     Effect.gen(function* () {
@@ -4221,8 +4258,8 @@ it.layer(services)("small boxes for one-member companies", (it) => {
           (yield* memory.list).some((task) => task.taskId === lost && task.state === "stopped")
         );
         assert.deepStrictEqual((yield* Fleet.smallBoxesStatus).unverified, []);
-        // A full row that launched nothing drains as it always has, only on a stop ECS confirms;
-        // a small one with the same history has nothing to stop.
+        // A row that counted its launches and has none left has nothing to stop, whatever its size:
+        // the previous release's small box is as big as this one's full.
         const now = yield* Clock.currentTimeMillis;
         yield* sql`INSERT INTO execution_tasks
           (task_id, deployment_revision, state, requested_at, cpu, memory, unrefused_launches)
@@ -4233,7 +4270,7 @@ it.layer(services)("small boxes for one-member companies", (it) => {
           yield* sql`SELECT task_id, state FROM execution_tasks
             WHERE task_id LIKE 'small-lost-%' ORDER BY task_id`,
           [
-            { task_id: "small-lost-full", state: "stopping" },
+            { task_id: "small-lost-full", state: "stopped" },
             { task_id: "small-lost-small", state: "stopped" }
           ]
         );

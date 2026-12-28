@@ -1585,7 +1585,7 @@ export const registry = {
     unit: "bytes",
     scope: "patch",
     measure:
-      "Process RSS at termination; memory configured in whole MiB, 256 MiB to 2 GiB; V8's heap is capped 192 MiB below it",
+      "Process RSS at termination; memory configured in whole MiB, 256 MiB to 2 GiB, and at most three quarters of the box's; V8's heap is capped 192 MiB below it",
     refusal: null,
     overridable: true
   },
@@ -1632,7 +1632,7 @@ export const registry = {
     unit: "bytes",
     scope: "company",
     measure:
-      "Company task memory, 1024 MiB. Not read: every box has the exec task definition's memory; the id stays so existing configuration loads",
+      "Company task memory. Not read: every box has 1024 MiB; the id stays so existing configuration loads",
     refusal: null,
     overridable: true
   },

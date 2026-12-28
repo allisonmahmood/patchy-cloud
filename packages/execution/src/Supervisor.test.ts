@@ -510,6 +510,29 @@ it.live("rejects a probe interval that cannot enforce the six-second stall bound
 );
 
 it.live(
+  "holds a process within three quarters of its box, whatever limit a host sends",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const box = 1024 ** 3;
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        memoryBytes: box,
+        operatingLimits: { "execution.process.rss": 2 * box }
+      });
+      const loaded = yield* bind(supervisor, "ver_boxed");
+      yield* supervisor.stop({ bindingEpoch: 1, processGeneration: loaded.processGeneration });
+      expect((yield* reportFor(supervisor, loaded.processGeneration!)).event.limits).toContainEqual(
+        expect.objectContaining({ limitId: "execution.process.rss", value: 0.75 * box })
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
+);
+
+it.live(
   "counts only supervised workerd memory locally and refuses genuine aggregate pressure",
   () =>
     Effect.gen(function* () {

@@ -193,7 +193,10 @@ export interface Options {
   readonly residencyAccounting?: "host-and-workerd" | "workerd-only";
   readonly deploymentRevision?: string;
   readonly taskId?: string;
-  /** The box's memory. Residency stays within three quarters of it, whatever limit a host sends. */
+  /**
+   * The box's memory, when it isn't the task definition's. Residency, and any one process, stay
+   * within three quarters of it, whatever limit a host sends.
+   */
   readonly memoryBytes?: number;
   readonly configRevision?: {
     readonly deploymentRevision: string;
@@ -371,10 +374,12 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     )
   );
   // The rest of the box's memory is the kernel's, and room for a process to pass its next sample.
-  const residencyCeiling = ((options.memoryBytes ?? Number.POSITIVE_INFINITY) * 3) / 4;
+  const memoryCeiling = ((options.memoryBytes ?? Number.POSITIVE_INFINITY) * 3) / 4;
   const limit = (id: SupervisorLimitId): number => {
     const value = operatingLimits[id] ?? registry[id].default;
-    return id === "execution.residency.bytes" ? Math.min(value, residencyCeiling) : value;
+    return id === "execution.residency.bytes" || id === "execution.process.rss"
+      ? Math.min(value, memoryCeiling)
+      : value;
   };
   const deploymentRevision = options.deploymentRevision ?? "local";
   let configRevision = options.configRevision ?? {

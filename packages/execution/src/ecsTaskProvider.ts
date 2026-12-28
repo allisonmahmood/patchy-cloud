@@ -265,7 +265,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
       )
     );
 
-  // Each definition's own size, which its release calls a full box and launches without naming.
+  // Each definition's own size, which a task launched without naming one gets.
   const ownSizes = new Map<string, TaskProvider.Size>();
   // Do not trust a mutable task family or a definition that supplies guest-accessible credentials.
   for (const revision of revisions) {
@@ -664,14 +664,13 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
               reason: "stopped"
             });
           if (existing.length === 0 && !remembered && !known.has(input.taskId)) {
-            // A full box is the definition's own size, so a full launch sends no size at all. A row
-            // the previous release reserved holds its full size, which its definition still has: a
-            // retry must repeat the first request, or ECS refuses the token as reused.
+            // What a request says of size follows from its row and the definition alone, so another
+            // release's host asks for the same on a retry: ECS refuses a reused token whose request
+            // changed. The supervisor is told its memory only when it isn't the definition's.
             const own = ownSizes.get(revision.taskDefinition);
-            const isOwn = (size: TaskProvider.Size | undefined) =>
-              size?.cpu === input.size.cpu && size.memory === input.size.memory;
+            const sameMemory = own?.memory === input.size.memory;
             const resized =
-              isOwn(TaskProvider.full) || isOwn(own)
+              sameMemory && own.cpu === input.size.cpu
                 ? {}
                 : { cpu: String(input.size.cpu), memory: String(input.size.memory) };
             const response = yield* bounded(
@@ -711,7 +710,11 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
                         name: containerName,
                         environment: [
                           { name: "EXECUTION_TASK_ID", value: input.taskId },
-                          { name: "EXECUTION_TASK_MEMORY", value: String(input.size.memory) },
+                          ...(sameMemory
+                            ? []
+                            : [
+                                { name: "EXECUTION_TASK_MEMORY", value: String(input.size.memory) }
+                              ]),
                           {
                             name: "EXECUTION_DEPLOYMENT_REVISION",
                             value: input.deploymentRevision

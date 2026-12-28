@@ -634,12 +634,12 @@ PGlite dev has one connection. It does not reproduce production connection conte
 | `company.admission.rate` | operating | 100 | calls/second | company | Company tier 1 operations and tier 2 calls per host replica, worker agents' calls included; excludes public me, callbacks and re-runs | `limit_exceeded` | Yes | deployment |
 | `company.admission.burst` | operating | 200 | calls | company | Company admission burst per host replica | `limit_exceeded` | Yes | deployment |
 | `execution.management.bodyBytes` | operating | 16777216 | bytes | host | Serialized private management request, including pushed bundle source | `too_large` | No | deployment |
-| `execution.process.rss` | operating | 536870912 | bytes | patch | Process RSS at termination; memory configured in whole MiB, 256 MiB to 2 GiB; V8's heap is capped 192 MiB below it | None | Yes | deployment |
+| `execution.process.rss` | operating | 536870912 | bytes | patch | Process RSS at termination; memory configured in whole MiB, 256 MiB to 2 GiB, and at most three quarters of the box's; V8's heap is capped 192 MiB below it | None | Yes | deployment |
 | `execution.breaker.kills` | operating | 3 | kills | patch | Kills across all versions of one patch within the breaker window | `patch_paused` | Yes | deployment |
 | `execution.breaker.window` | operating | 600000 | milliseconds | patch | Window counting process kills; breaker is off in dev | None | Yes | deployment |
 | `execution.breaker.pause` | operating | 600000 | milliseconds | patch | Pause after repeated kills; a publish clears it | `patch_paused` | Yes | deployment |
 | `execution.task.cpu` | operating | 1 | vCPU | company | Company task CPU. Not read: a full box is the exec task definition's size and a small box half its CPU; the id stays so existing configuration loads | None | Yes | deployment |
-| `execution.task.memory` | operating | 2147483648 | bytes | company | Company task memory, 1024 MiB. Not read: every box has the exec task definition's memory; the id stays so existing configuration loads | None | Yes | deployment |
+| `execution.task.memory` | operating | 2147483648 | bytes | company | Company task memory. Not read: every box has 1024 MiB; the id stays so existing configuration loads | None | Yes | deployment |
 | `execution.residency.processes` | operating | 12 | processes | company | Loaded version processes; idle processes evicted first | `busy` | Yes | deployment |
 | `execution.residency.bytes` | operating | 1610612736 | bytes | company | Aggregate private memory including supervisor, bundles and overlapping versions, and at most three quarters of the box's memory | `busy` | Yes | deployment |
 | `execution.process.idle` | operating | 600000 | milliseconds | company | Ready process idle window before reap, since its last call or touch; residency still evicts idle processes first | None | Yes | deployment |

@@ -1726,23 +1726,24 @@ target. The run's promote step
 fails after five minutes, and the promote task's log says `Deployment revision
 <sha> did not reach <n> ready spares in time; it stays staged.` The budget counts
 vCPU in CPU units, 1024 to a vCPU: each task its own `cpu`, and one never verified
-at readiness (`ready_at` null) at least a full 512. The floor counts full spares only. A
+at readiness (`ready_at` null) at least a full box. The floor counts full spares only. A
 release from before box sizes counts tasks instead. Count on the platform database,
-with the staged release's budget and floor for `<budget>` and `<floor>`:
+with the staged release's budget and floor for `<budget>` and `<floor>`, and its full
+box in CPU units for `<full>`: 512, or 1024 for a release from before half-size boxes:
 
 ```sql
 SELECT r.current_revision, r.staged_revision,
-  COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN GREATEST(t.cpu, 512) ELSE t.cpu END)
+  COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN GREATEST(t.cpu, <full>) ELSE t.cpu END)
     FILTER (WHERE t.state <> 'stopped'), 0) / 1024.0 AS charged_vcpu,
   count(*) FILTER (WHERE t.state = 'stopping') AS stopping,
   count(*) FILTER (WHERE t.state = 'spare'
     AND t.deployment_revision = r.current_revision) AS current_spares,
-  count(*) FILTER (WHERE t.state IN ('starting', 'spare') AND t.cpu >= 512
+  count(*) FILTER (WHERE t.state IN ('starting', 'spare') AND t.cpu >= <full>
     AND t.deployment_revision = r.staged_revision) AS staged_spares,
-  greatest(0, COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN GREATEST(t.cpu, 512) ELSE t.cpu END)
+  greatest(0, COALESCE(sum(CASE WHEN t.ready_at IS NULL THEN GREATEST(t.cpu, <full>) ELSE t.cpu END)
       FILTER (WHERE t.state <> 'stopped'), 0) / 1024.0
-    + 0.5 * greatest(0, <floor> - count(*) FILTER (WHERE t.state IN ('starting', 'spare')
-      AND t.cpu >= 512 AND t.deployment_revision = r.staged_revision))
+    + <full> / 1024.0 * greatest(0, <floor> - count(*) FILTER (WHERE t.state IN ('starting', 'spare')
+      AND t.cpu >= <full> AND t.deployment_revision = r.staged_revision))
     - <budget>) AS stops_vcpu
 FROM execution_rollout r LEFT JOIN execution_tasks t ON true
 GROUP BY r.current_revision, r.staged_revision;
@@ -1752,7 +1753,7 @@ GROUP BY r.current_revision, r.staged_revision;
 floor. It counts every task not yet `stopped`, of either revision and `stopping`
 ones included, as the budget does, so it covers a fleet already over the staged
 budget, and it credits the staged revision's full spares, starting ones included,
-each of which needs half a vCPU. A `stopping` task stays charged until ECS confirms
+each of which needs a full box. A `stopping` task stays charged until ECS confirms
 its stop; when `stopping` is above zero, let a pass or two confirm those stops and
 count again before fencing more. When `stops_vcpu` is zero, the next housekeeping
 passes warm the staged spares on their own.
@@ -1901,10 +1902,13 @@ keep the new slot.
 
 ### Small boxes
 
-A company with exactly one active member can run on a small box: the exec task
-definition launched at a quarter vCPU (256 CPU units) with the same 1 GiB. Its idle window is a
-limit of its own (`execution.company.smallIdle`), two minutes like the full box's. A full launch sends the request it always has; a small one adds only the
-task-level `cpu` and `memory` overrides. One switch, the `small_boxes` flag on the
+A company with exactly one active member can run on a small box: a quarter vCPU
+(256 CPU units) with the full box's 1 GiB. Its idle window is a limit of its own
+(`execution.company.smallIdle`), two minutes like the full box's. Every launch names
+its size in the task-level `cpu` and `memory` overrides, over the exec task
+definition's 1 vCPU and 2 GiB. While a deploy or rollback has two releases running,
+the newer hosts warm the other's full spares at the definition's size, which every
+release's supervisor fits, and none of its small ones. One switch, the `small_boxes` flag on the
 platform database's `execution_rollout` row, turns this on for every host at once,
 whatever release it runs, with no deploy. Production has had it on since
 2026-11-29, and a release keeps whatever it is set to; a newly initialized fleet

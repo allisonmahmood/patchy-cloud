@@ -216,8 +216,9 @@ export const make = Effect.gen(function* () {
   const liveCpu =
     sql.literal(`(SELECT COALESCE(sum(CASE WHEN ready_at IS NULL THEN GREATEST(cpu, ${full.cpu})
     ELSE cpu END), 0) FROM execution_tasks WHERE state <> 'stopped')`);
-  // Room for one more reservation within `budget` vCPU: the new starting row is charged as full.
-  const room = (budget: number) => sql`${liveCpu} + ${full.cpu} <= ${budget * TaskProvider.vcpu}`;
+  // Room to reserve `size` within `budget` vCPU: the new starting row is charged at least as full.
+  const room = (size: TaskProvider.Size, budget: number) =>
+    sql`${liveCpu} + ${Math.max(size.cpu, full.cpu)} <= ${budget * TaskProvider.vcpu}`;
   const bindings = SqlSchema.findAll({
     Request: Schema.Void,
     Result: SizedBinding,
@@ -344,7 +345,7 @@ export const make = Effect.gen(function* () {
     const members = yield* (yield* ActiveMembers.ActiveMembers).count(company);
     const reserve = capacity?.reserve ?? 0;
     const sized = sql.literal(capacity === undefined ? ">=" : "=");
-    const roomy = capacity === undefined ? sql.literal("true") : room(capacity.budget);
+    const roomy = capacity === undefined ? sql.literal("true") : room(full, capacity.budget);
     const rows = yield* sql`WITH rollout AS (
         SELECT current_revision, CASE WHEN small_boxes AND ${members} = 1
           THEN ${small.cpu}::integer ELSE ${full.cpu}::integer END AS needed
@@ -566,7 +567,7 @@ export const make = Effect.gen(function* () {
   }, sql.withTransaction);
   /**
    * Records a running task no live row knows, to be stopped, at the size the provider observed
-   * or as a full box when it observed none. A row that was never bound takes that size again
+   * or the definition's when it observed none. A row that was never bound takes that size again
    * when its task is seen running after it was recorded stopped; a bound row keeps its own.
    * Either way its launch history is unknown from then on: it was seen running.
    */
@@ -574,7 +575,7 @@ export const make = Effect.gen(function* () {
     task: TaskProvider.Task,
     now: number
   ) {
-    const size = task.size ?? full;
+    const size = task.size ?? TaskProvider.definition;
     yield* sql`INSERT INTO execution_deployments(revision, retired)
       VALUES (${task.deploymentRevision}, true) ON CONFLICT DO NOTHING`;
     // The insert can race a reservation made after the inventory snapshot.
@@ -612,9 +613,9 @@ export const make = Effect.gen(function* () {
     sql`UPDATE execution_tasks SET unrefused_launches = NULL
     WHERE ${sql.in("task_id", taskIds)} AND unrefused_launches IS NOT NULL`;
   /**
-   * Completes the drain of a row that asked for a small box and certainly launched nothing,
-   * having nothing to stop. Answers whether it did. A row with no attempt left uncounted never
-   * started, so its `cpu` is still the size it asked for.
+   * Completes the drain of a row that certainly launched nothing, having nothing to stop. Answers
+   * whether it did. Only a row that asked for a small box counts its attempts, and what counts as
+   * small differs between releases, so the count alone says so.
    */
   const stopUnlaunched = Effect.fn("FleetStore.stopUnlaunched")(function* (
     taskId: string,
@@ -622,7 +623,7 @@ export const make = Effect.gen(function* () {
   ) {
     const rows = yield* sql`UPDATE execution_tasks SET state = 'stopped', stopped_at = ${stoppedAt}
       WHERE task_id = ${taskId} AND state = 'stopping' AND ready_at IS NULL
-        AND cpu < ${full.cpu} AND unrefused_launches = 0
+        AND unrefused_launches = 0
       RETURNING task_id`;
     return rows.length === 1;
   });
@@ -755,7 +756,7 @@ export const make = Effect.gen(function* () {
     if (!held[0]) return { outcome: "lease_lost" } as const;
     const rows = yield* sql`WITH state AS (
         SELECT
-          ${room(budget)} AS room,
+          ${room(size, budget)} AS room,
           (EXISTS (SELECT 1 FROM execution_deployments WHERE revision = ${revision} AND NOT retired)
             AND EXISTS (SELECT 1 FROM execution_rollout WHERE singleton
               AND (current_revision = ${revision} OR staged_revision = ${revision}))) AS listed,
@@ -782,9 +783,8 @@ export const make = Effect.gen(function* () {
   }, sql.withTransaction);
   /**
    * Admits a launched task as a spare of the size the provider observed, written with its
-   * readiness in one statement; a bound row's size is never rewritten. A full launch sends no
-   * size, so one the provider observed no valid size for runs at the definition's and is
-   * admitted full. A small launch with no valid size observed is fenced to drain, and so is a
+   * readiness in one statement; a bound row's size is never rewritten. A full launch the provider
+   * observed no valid size for is admitted at the size it asked for. A small launch with no valid size observed is fenced to drain, and so is a
    * task that asked for or runs at a small box unless small boxes are on and its revision is
    * current, rechecked under the rollout row's lock. A fenced row records the size it was
    * observed at but stays unverified, so it is charged a full box until it stops. Either way its
@@ -794,7 +794,7 @@ export const make = Effect.gen(function* () {
     task: TaskProvider.Task,
     requested: TaskProvider.Size
   ) {
-    const size = task.size ?? (TaskProvider.isSmall(requested) ? undefined : full);
+    const size = task.size ?? (TaskProvider.isSmall(requested) ? undefined : requested);
     if (
       size === undefined ||
       ((TaskProvider.isSmall(size) || TaskProvider.isSmall(requested)) &&

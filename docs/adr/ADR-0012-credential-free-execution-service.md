@@ -602,11 +602,13 @@ The **app stack** is one release, pinned to an image digest:
   100/200 percent with circuit-breaker rollback, as user 1000 with a 120-second
   stop timeout. Settings come from the host secret by key. The host task role is
   the fleet policy in [Operations](../OPERATIONS.md#ecs-provider-configuration).
-- **Exec.** A task definition at half a vCPU and 1 GiB, a full box, with no service
+- **Exec.** A task definition at 1 vCPU and 2 GiB, with no service
   and no task role, as user 0 with the spike's capability drops, and an execution
-  role that only pulls the image and ships logs. A small box is the same
-  definition launched with a task-level size override; the container sets no
-  size of its own. Replaced revisions stay registered so hosts still on the
+  role that only pulls the image and ships logs. The host launches it with a
+  task-level size: half a vCPU and 1 GiB for a full box, a quarter vCPU for a small
+  one. The container sets no size of its own. The definition keeps the size
+  releases before half-size boxes launch without naming, so either release's
+  hosts can warm the other's spares during a deploy or a rollback. Replaced revisions stay registered so hosts still on the
   previous release can launch from theirs. The hosts set a fleet budget of 24
   vCPU, sized to the account's Fargate vCPU quota, and a floor of three full
   spares; small boxes are on, with a floor of two small spares.

@@ -77,7 +77,7 @@ _Avoid_: cold start (the task launch the spare pool measures), bind wait (`bindW
 _Avoid_: spare wait (`spareWaitMs`, the binding's own), cold start
 
 **Box cpu**:
-`cpu` on a binding, process, request or re-run event: the CPU units of the company task it ran on, 1024 for a full box and 512 for a [small box](../runtime/GLOSSARY.md). The host adds it to a process event its supervisor reported, and to a call's event once admission protects its binding, so process starts, query deadlines and pauses compare by box size. Events from before box sizes, and calls refused before admission, leave it unset.
+`cpu` on a binding, process, request or re-run event: the CPU units of the company task it ran on, 512 for a full box and 256 for a [small box](../runtime/GLOSSARY.md). The host adds it to a process event its supervisor reported, and to a call's event once admission protects its binding, so process starts, query deadlines and pauses compare by box size. Before half-size boxes they were 1024 and 512. Events from before box sizes, and calls refused before admission, leave it unset.
 _Avoid_: `cpuSeconds` (a process's CPU time), vCPU count
 
 **Agent-only binding**:
