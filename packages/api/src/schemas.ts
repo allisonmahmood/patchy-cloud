@@ -11,6 +11,7 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import { registry } from "@patchy/limits/registry";
 import { ModelRoleKind } from "./modelsSnapshot.js";
+import { invalidPostgresText, isContentType } from "./text.js";
 import { RepoKind, RepoSnapshot, RepoSummary } from "./repo.js";
 import {
   HandlerDescriptors,
@@ -363,9 +364,6 @@ const column = <const K extends string, S extends Schema.Top>(kind: K, value: S)
     default: Schema.optionalKey(value)
   });
 
-// PostgreSQL text has no NUL; jsonb also rejects unpaired UTF-16 surrogates.
-const invalidPostgresText =
-  /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const everyInvalidPostgresText = new RegExp(invalidPostgresText, "g");
 export const PostgresText = Schema.String.check(
   Schema.makeFilter(
@@ -491,8 +489,7 @@ export const isShared = (definition: { readonly shared?: boolean | undefined }):
 export const FileContentType = Schema.String.check(
   Schema.makeFilter(
     (value) =>
-      /^[a-zA-Z0-9!#$%&'*+.^_`|~-]+\/[a-zA-Z0-9!#$%&'*+.^_`|~-]+(?:;[\x20-\x7e]+)?$/.test(value) ||
-      "Content-Type must be a media type without control characters."
+      isContentType(value) || "Content-Type must be a media type without control characters."
   )
 );
 /** Opaque staged authority; the host resolves metadata before invoking an action. */

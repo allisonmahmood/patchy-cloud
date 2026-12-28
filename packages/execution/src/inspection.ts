@@ -99,7 +99,7 @@ const describe = Effect.fn("Execution.Inspection.describe")(function* (
       })
   });
   const reply = yield* decodeReply(answer.body).pipe(
-    Effect.mapError((cause) => new InspectionError({ reason: "protocol", cause }))
+    Effect.mapError((cause) => new InspectionError({ reason: "load", cause }))
   );
   // The loader passes the guest's own answer through; a guest that loaded and refuses its
   // modules answers invalid_request, while a bundle that failed to load is handler_failed.

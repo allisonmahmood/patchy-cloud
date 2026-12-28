@@ -1,60 +1,10 @@
 import * as Schema from "effect/Schema";
-import { canonicalArgs } from "./canonicalArgs.js";
 import { HandlerDescriptors, HandlerName } from "./handlers.js";
 import { FileBody, RuntimeFailure, RuntimeReply } from "./runtime.js";
 import { Identity } from "./schemas.js";
-import { limitRefusal } from "./limits.js";
+import { executionRefusalLimit, wireVersion } from "./guestWire.js";
 
-/** Private execution wire, never mounted on the public HttpApi. Stored versions retain it. */
-export const wireVersion = 1;
-export const compatibilityDate = "2026-09-24";
-export const workerdVersion = "1.20261128.1";
-// This date enables Node compatibility by default; wire 1 explicitly refuses it.
-export const compatibilityFlags = ["no_nodejs_compat", "no_nodejs_compat_v2"] as const;
-export const callbackFileLimit = limitRefusal("tier2.callbacks.fileBytes");
-/** The refusal of a callback body over the cap, given inside workerd before the host sees it. */
-export const callbackFileTooLarge = {
-  ok: false,
-  source: "patchy",
-  error: "The file exceeds the callback byte limit.",
-  ...callbackFileLimit
-} as const satisfies RuntimeFailure;
-
-/** What one model call's arguments may take, refused before they are read or sent anywhere. */
-export const modelIngressLimit = limitRefusal("models.ingress.bytes");
-/**
- * The refusal of a model call past `models.ingress.bytes`, with nothing sent: the loader gives it
- * before sending, and the host as it reads, in these words.
- */
-export const modelIngressTooLarge = {
-  ok: false,
-  source: "patchy",
-  error: "The model call exceeds models.ingress.bytes, so nothing was sent.",
-  ...modelIngressLimit,
-  details: { sent: false }
-} as const satisfies RuntimeFailure;
-/**
- * The execution task's proxy's own refusal of a model call past the cap, before or as it reads:
- * only a loader that didn't measure the call sends one, so its words say where it was stopped.
- */
-export const modelIngressAtProxy = {
-  ...modelIngressTooLarge,
-  error:
-    "The model call exceeds models.ingress.bytes at the execution task's proxy, so nothing was sent."
-} as const satisfies RuntimeFailure;
-/** The status a page sees for a refusal an execution task gave, by its code. */
-export const refusalStatus = (code: RuntimeFailure["code"]): number =>
-  code === "busy"
-    ? 429
-    : code === "too_large"
-      ? 413
-      : code === "access_denied"
-        ? 403
-        : code === "invalid_request"
-          ? 400
-          : code === "timeout"
-            ? 504
-            : 503;
+export * from "./guestWire.js";
 
 const identity = Schema.NonEmptyString;
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -153,15 +103,6 @@ export const ExecutionRefusal = Schema.Struct({
   operation: identity
 });
 export type ExecutionRefusal = typeof ExecutionRefusal.Type;
-/** The distinct refusals one attempt's record holds; past it, a further one isn't relayed. */
-export const executionRefusalLimit = 32;
-/**
- * What makes a record's refusal distinct: its words and its operation, so two operations given
- * the same refusal are both kept and a host can see it can't tell which one a guest relayed.
- */
-export const refusalKey = (refusal: ExecutionRefusal): string =>
-  canonicalArgs([refusal.operation, refusal.failure]);
-
 /** Engine observations are separate from guest claims; only the host classifies settlement. */
 export const InvokeReply = Schema.Union([
   Schema.Struct({

@@ -16,6 +16,11 @@
       "types": "./dist/guest.d.ts",
       "import": "./dist/guest.js"
     },
+    "./guest-wire": {
+      "development": "./src/guestWire.ts",
+      "types": "./dist/guestWire.d.ts",
+      "import": "./dist/guestWire.js"
+    },
     "./management": {
       "development": "./src/management.ts",
       "types": "./dist/management.d.ts",
