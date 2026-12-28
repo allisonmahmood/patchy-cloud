@@ -4,6 +4,39 @@ import type { Page } from "@playwright/test";
 
 const primary = (page: Page) => page.getByRole("navigation", { name: "Primary" });
 
+test("a running patch goes Back to Home or the filtered All patches page", async ({
+  page,
+  instance
+}) => {
+  await instance.publish(
+    "company",
+    "<!doctype html><title>Desk map</title><h1>Desk map</h1>",
+    undefined,
+    { tier: 1, tables: {}, files: {} }
+  );
+  for (const path of ["/", "/patches?q=Desk"]) {
+    await page.goto(instance.origin + path);
+    await page.getByRole("link", { name: "Desk map", exact: true }).click();
+    const back = page.getByRole("link", { name: "Back", exact: true });
+    await expect(back).toHaveAttribute("href", path);
+    await back.click();
+    await expect(page).toHaveURL(instance.origin + path);
+  }
+});
+
+test("a public patch opened directly offers Home to a signed-out viewer", async ({
+  page,
+  instance
+}) => {
+  const patch = await instance.publish("public");
+  await instance.session(page.context(), "none");
+  await page.goto(patch.address);
+  const home = page.getByRole("link", { name: "Home", exact: true });
+  await expect(home).toHaveAttribute("href", "/");
+  await home.click();
+  await expect(page).toHaveURL(instance.origin + "/");
+});
+
 test("the sidebar lights the page's place and opens Settings around its pages, for an admin and a member", async ({
   page,
   instance

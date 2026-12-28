@@ -85,11 +85,12 @@ window.download = client.download; window.outcome = "idle";`,
       expect(card!.y).toBeGreaterThanOrEqual(0);
       expect(card!.x + card!.width).toBeLessThanOrEqual(viewport.width);
       expect(card!.y + card!.height).toBeLessThanOrEqual(viewport.height);
+      const navigation = await page.getByRole("navigation", { name: "Patchy" }).boundingBox();
       expect(await page.locator("#patch").boundingBox()).toEqual({
         x: 0,
-        y: 0,
+        y: navigation!.height,
         width: viewport.width,
-        height: viewport.height
+        height: viewport.height - navigation!.height
       });
       await cards
         .getByRole("button", { name: "Download", exact: true })
