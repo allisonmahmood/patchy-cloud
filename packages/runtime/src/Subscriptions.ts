@@ -68,7 +68,8 @@ interface Subscription {
   /** Keys woken during a run, with each one's first arrival; the run's result decides which matter. */
   readonly duringRun: Map<string, number>;
   vector: RevisionVector | undefined;
-  result: string | undefined;
+  /** The digest of the last result sent, to tell an unchanged one by without keeping it. */
+  resultDigest: string | undefined;
   revision: bigint;
   /** A rebind advances it, so a run it overtakes is thrown away. */
   epoch: number;
@@ -195,6 +196,7 @@ const reachesFence = (vector: RevisionVector, fence: RevisionVector) =>
     ([key, value]) => vector[key] === undefined || BigInt(vector[key]!) >= BigInt(value)
   );
 const encodeResult = Schema.encodeUnknownEffect(Schema.Json);
+const stringify = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const encoder = new TextEncoder();
 const isCallbackRefusal = Schema.is(Invocation.CallbackRefusal);
 const codeOf = (error: Runtime.RuntimeError | SubscriptionReads.HandlerRefusal) =>
@@ -476,8 +478,8 @@ export const make = Effect.gen(function* () {
         const result = yield* encodeResult(snapshot.result).pipe(
           Effect.mapError((cause) => new InvalidSnapshot({ cause }))
         );
-        const json = canonicalArgs(result);
-        const size = encoder.encode(json).byteLength;
+        const json = encoder.encode(stringify(result));
+        const size = json.byteLength;
         yield* WideEvents.enrich({
           resultBytes: size,
           limits: [
@@ -522,7 +524,8 @@ export const make = Effect.gen(function* () {
         sub.vector = snapshot.vector;
         sub.failures = 0;
         sub.retryAt = 0;
-        if (sub.result === json) {
+        const resultDigest = cryptography.sha256Unsafe(json, "base64");
+        if (sub.resultDigest === resultDigest) {
           answer({
             type: "up-to-date",
             id: sub.input.id,
@@ -531,7 +534,7 @@ export const make = Effect.gen(function* () {
           });
           yield* WideEvents.enrich({ disposition: "unchanged" });
         } else {
-          sub.result = json;
+          sub.resultDigest = resultDigest;
           sub.revision++;
           answer({
             type: "snapshot",
@@ -728,7 +731,7 @@ export const make = Effect.gen(function* () {
               // Replacements acknowledge received data, not the last frame we sent.
               previous.vector = input.vector;
               if (input.revision === undefined || BigInt(input.revision) !== previous.revision)
-                previous.result = undefined;
+                previous.resultDigest = undefined;
               // A running read keeps its work; the run answers this replace or ends dirty.
               previous.replaces++;
               if (previous.running) previous.replacedAt ??= now;
@@ -766,7 +769,7 @@ export const make = Effect.gen(function* () {
               dependencies: new Set(),
               duringRun: new Map(),
               vector: input.vector,
-              result: undefined,
+              resultDigest: undefined,
               revision: BigInt(input.revision ?? "0"),
               dirty: true,
               dirtyAt: now,
