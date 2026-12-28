@@ -108,6 +108,32 @@ async function treeFiles(root: string, prefix = ""): Promise<Map<string, Buffer>
   return files;
 }
 
+/** Remove what stands in the way of the file `name` in `root`: a folder there, or a file above it. */
+async function makeWay(root: string, name: string): Promise<void> {
+  const parts = name.split("/");
+  for (let depth = 1; depth <= parts.length; depth++) {
+    const target = path.join(root, ...parts.slice(0, depth));
+    const found = await info(target);
+    if (!found) return;
+    if (found.isDirectory() === (depth === parts.length)) {
+      await fs.rm(target, { recursive: true });
+      return;
+    }
+  }
+}
+
+/** Remove every file of `root` that isn't in `files`, and every folder left without one. */
+async function prune(root: string, files: readonly string[], prefix = ""): Promise<void> {
+  for (const entry of await fs.readdir(path.join(root, prefix), { withFileTypes: true })) {
+    const name = `${prefix}${entry.name}`;
+    const kept = entry.isDirectory()
+      ? files.some((file) => file.startsWith(`${name}/`))
+      : files.includes(name);
+    if (!kept) await fs.rm(path.join(root, name), { recursive: true });
+    else if (entry.isDirectory()) await prune(root, files, `${name}/`);
+  }
+}
+
 /**
  * Make `target` hold exactly `source`'s files, and answer the names that differed. Each changed file
  * is moved over the one it replaces, so none is ever missing: a running `patchy dev` rebuilds the
@@ -124,12 +150,13 @@ async function replaceTree(source: string, target: string): Promise<string[]> {
   for (const name of changed) {
     if (!after.has(name)) continue;
     const file = path.join(target, name);
+    await makeWay(target, name);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.rename(path.join(source, name), file);
   }
   // Removals come last: until the new files are in place, the old ones can still name these.
-  for (const name of changed) if (!after.has(name)) await fs.rm(path.join(target, name));
   if (after.size === 0) await fs.rm(target, { recursive: true, force: true });
+  else await prune(target, [...after.keys()]);
   return changed;
 }
 
