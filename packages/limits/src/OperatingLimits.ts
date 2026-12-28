@@ -79,10 +79,10 @@ const decodeSet = Schema.decodeUnknownEffect(
 );
 const decodeSetting = Schema.decodeUnknownEffect(DeploymentConfig.LimitSetting);
 /**
- * How long a host answers from the overrides it last read for a company. One call asks for limits
- * at three to five places within a few milliseconds.
+ * How long a host answers from the overrides it last read for a company, in milliseconds from when
+ * it asked for them. One call asks for limits at three to five places within a few milliseconds.
  */
-const remembered = "500 millis";
+const remembered = 500;
 class State extends Schema.Class<State>("Limits.State")({
   overrides: Schema.Record(Schema.String, DeploymentConfig.LimitValue),
   overrideRevision: Schema.String
@@ -179,9 +179,30 @@ export const make = Effect.gen(function* () {
     readState(companyId).pipe(Effect.catchTags({ SchemaError: Effect.die }));
   // Every override a company has, so whatever a call asks next is already here. A company that
   // isn't there yet, or a failed read, is asked again.
-  const states = yield* Cache.makeWith(load, {
-    capacity: 4096,
-    timeToLive: (exit) => (Exit.isSuccess(exit) && Option.isSome(exit.value) ? remembered : 0)
+  const states = yield* Cache.makeWith(
+    Effect.fnUntraced(function* (companyId: string) {
+      const askedAt = yield* Clock.currentTimeMillis;
+      const state = yield* load(companyId);
+      return { state, askedAt, tookMs: (yield* Clock.currentTimeMillis) - askedAt };
+    }),
+    {
+      capacity: 4096,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && Option.isSome(exit.value.state)
+          ? Math.max(0, remembered - exit.value.tookMs)
+          : 0
+    }
+  );
+  const recent = Effect.fnUntraced(function* (companyId: string) {
+    // A transaction sees changes nobody else may until it commits, so it reads for itself.
+    if (Option.isSome(yield* Effect.serviceOption(sql.transactionService)))
+      return yield* load(companyId);
+    const since = yield* Clock.currentTimeMillis;
+    const { state, askedAt } = yield* Cache.get(states, companyId);
+    // Only joining a read that was already slow gives neither a fresh answer nor a recent one.
+    return askedAt >= since || (yield* Clock.currentTimeMillis) - askedAt <= remembered
+      ? state
+      : yield* load(companyId);
   });
   const resolve = Effect.fn("OperatingLimits.resolve")(function* <
     const Limits extends Readonly<Record<string, string>>
@@ -237,7 +258,7 @@ export const make = Effect.gen(function* () {
     <const Limits extends Readonly<Record<string, string>>>(input: {
       readonly companyId: string;
       readonly limits: Limits;
-    }) => resolve(input, Cache.get(states, input.companyId))
+    }) => resolve(input, recent(input.companyId))
   );
   const get = Effect.fn("OperatingLimits.get")(function* (input: LimitRef) {
     const result = yield* getMany({
@@ -298,9 +319,11 @@ export const make = Effect.gen(function* () {
       })
     });
   }, sql.withTransaction);
-  // Whoever makes a change reads it back at once; everyone else within `remembered`.
+  // This host sees a change as soon as it commits; every other within `remembered`.
   const changed = (input: typeof Change.Type, remove: boolean) =>
-    change(input, remove).pipe(Effect.ensuring(Cache.invalidate(states, input.companyId)));
+    change(input, remove).pipe(
+      Effect.tap(sql.afterCommit(Cache.invalidate(states, input.companyId)))
+    );
   const history = Effect.fn("OperatingLimits.history")(function* (input: LimitRef) {
     yield* get(input);
     return yield* readHistory(input).pipe(Effect.catchTags({ SchemaError: Effect.die }));

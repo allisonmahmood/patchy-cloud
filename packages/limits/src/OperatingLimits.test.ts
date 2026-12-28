@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { ddl } from "@patchy/sql";
 import * as Testing from "@patchy/sql/testing";
 import * as DeploymentConfig from "./DeploymentConfig.js";
@@ -142,6 +143,53 @@ it.layer(services)("operating limits", (it) => {
           ]
         );
       })
+  );
+
+  it.effect(
+    "never remembers a change that didn't commit, and forgets the old value once one does",
+    () =>
+      Effect.gen(function* () {
+        const limits = yield* OperatingLimits.OperatingLimits;
+        const sql = yield* SqlClient.SqlClient;
+        const { companyId } = yield* createCompany("limits-rolled-back");
+        const rate = { companyId, limitId: "company.admission.rate" } as const;
+        const before = (yield* limits.get(rate)).value;
+        const inside = limits
+          .setOverride({ ...rate, value: 7, actor: "operator" })
+          .pipe(Effect.andThen(limits.get(rate)));
+        yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              assert.strictEqual((yield* inside).value, 7);
+              return yield* Effect.fail("undone" as const);
+            })
+          )
+          .pipe(Effect.flip);
+        assert.strictEqual((yield* limits.get(rate)).value, before);
+        yield* sql.withTransaction(inside);
+        assert.strictEqual((yield* limits.get(rate)).value, 7);
+      })
+  );
+
+  it.effect("counts half a second from when it asked, however long the answer took", () =>
+    Effect.gen(function* () {
+      const here = yield* OperatingLimits.OperatingLimits;
+      const other = yield* OperatingLimits.make;
+      const { companyId } = yield* createCompany("limits-slow-read");
+      const rate = { companyId, limitId: "company.admission.rate" } as const;
+      const before = (yield* here
+        .get(rate)
+        .pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) =>
+            Effect.as(TestClock.adjust("400 millis"), statement)
+          )
+        )).value;
+      yield* other.setOverride({ ...rate, value: 7, actor: "operator" });
+      yield* TestClock.adjust("99 millis");
+      assert.strictEqual((yield* here.get(rate)).value, before);
+      yield* TestClock.adjust("1 millis");
+      assert.strictEqual((yield* here.get(rate)).value, 7);
+    })
   );
 
   it.effect("rejects invalid batch IDs before resolving the company", () =>
