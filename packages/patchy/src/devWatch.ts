@@ -32,8 +32,10 @@ export const watch = Effect.fn("Dev.watch")(function* (
   yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
-        const refreshed = await refreshedFile(root);
-        await writeFile(refreshed, "");
+        // Where it can't be made, as in a read-only folder, a refresh is seen as any other edit is.
+        const refreshed = await refreshedFile(root)
+          .then((file) => writeFile(file, "").then(() => file))
+          .catch(() => undefined);
         const loaded = await runToolchain(root, toolchain, {
           clearScreen: false,
           build: {
@@ -46,7 +48,7 @@ export const watch = Effect.fn("Dev.watch")(function* (
               name: "patchy-dev-completed-bundle",
               enforce: "post",
               buildStart() {
-                this.addWatchFile(refreshed);
+                if (refreshed !== undefined) this.addWatchFile(refreshed);
               },
               writeBundle(_options, bundle) {
                 const output = bundle["index.html"];

@@ -400,6 +400,21 @@ it.live(
           yield* Effect.sleep("25 millis");
       }).pipe(Effect.raceFirst(Fiber.join(server)), Effect.timeout("10 seconds"));
       assert.include(yield* (yield* http.get(content)).text, "Second local build");
+      // A refresh marks its end and the page rebuilds. One that comes out the same reloads nobody.
+      const written = fs.stat(path.join(stateDir, "build/index.html")).pipe(
+        Effect.map((stat) => Option.getOrUndefined(stat.mtime)?.getTime()),
+        Effect.orElseSucceed(() => undefined)
+      );
+      const second = yield* written;
+      yield* fs.writeFileString(path.join(stateDir, "refreshed"), "done");
+      yield* Effect.gen(function* () {
+        for (let at = second; at === undefined || at === second; at = yield* written)
+          yield* Effect.sleep("25 millis");
+        yield* fs.writeFileString(path.join(root, "index.html"), document("Third local build"));
+        while (!(yield* (yield* http.get(content)).text).includes("Third local build"))
+          yield* Effect.sleep("25 millis");
+      }).pipe(Effect.raceFirst(Fiber.join(server)), Effect.timeout("10 seconds"));
+      assert.strictEqual(yield* (yield* http.get("/~dev/build")).text, "3");
       assert.strictEqual((yield* http.get(`${base}/notes/7`)).status, 200);
     }).pipe(
       Effect.provide(NodeHttpClient.layerNodeHttp),

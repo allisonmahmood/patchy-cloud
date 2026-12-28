@@ -468,13 +468,15 @@ export const serve = Effect.fn("Dev.serve")(function* (
   return yield* Effect.forever(
     nextBuild(prepared.manifest).pipe(
       Effect.tap((bundle) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
+          // A reload drops what someone has typed, so a build that changed nothing asks for none.
+          if (bundle.html === html) return Console.log("Page unchanged; no reload needed.");
           html = bundle.html;
           title = documentTitle(bundle.html);
           revision++;
+          return Console.log(`Build ${revision} ready; reloading local shells.`);
         })
       ),
-      Effect.tap(() => Console.log(`Build ${revision} ready; reloading local shells.`)),
       Effect.tap((bundle) => warn(bundle.warnings)),
       Effect.catch((error) => Console.error(error.message))
     )
