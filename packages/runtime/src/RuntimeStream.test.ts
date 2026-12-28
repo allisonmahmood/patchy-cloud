@@ -1154,7 +1154,7 @@ const items: RuntimeSubscription = {
   op: "server.call",
   args: { handler: "items.list", args: {} }
 };
-const window = "10 minutes";
+const window = documentIdle;
 type Change<R = RuntimeSubscriptionRequest> = R extends unknown
   ? Omit<R, "patchId" | "versionId" | "documentId" | "generation">
   : never;
