@@ -170,7 +170,12 @@ it.layer(parts, { excludeTestServices: true })("the host's count lane", (it) => 
       fresh(
         Effect.scoped(
           Effect.gen(function* () {
-            const counts = yield* Counts.make;
+            // A deadline far off, so a slow machine can't cancel the held write before its release.
+            const counts = yield* lane(yield* Effect.scope, {
+              "models.counts.inFlight": 1,
+              "models.counts.waiting": 1,
+              "models.counts.deadline": 60_000
+            });
             const { entered, release } = yield* holding;
             yield* counts.count(count("role_first"));
             yield* entered;
