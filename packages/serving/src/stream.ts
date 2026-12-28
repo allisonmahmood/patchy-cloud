@@ -19,6 +19,15 @@ const decodeFrame = Schema.decodeUnknownSync(RuntimeStreamFrame);
 const decodeFailure = Schema.decodeUnknownSync(RuntimeFailure);
 type RuntimeSnapshot = Extract<RuntimeStreamFrame, { readonly type: "snapshot" }>;
 
+interface Desired {
+  subscription: RuntimeSubscription;
+  answered: boolean;
+  fenceSequence: number;
+  readonly bytes: number;
+  /** The result at `subscription.revision`, which later changes are told against. */
+  result?: RuntimeSnapshot["result"];
+}
+
 export interface DocumentStream {
   replay(): void;
   subscribe(subscription: RuntimeSubscription, bytes: number): void;
@@ -88,17 +97,7 @@ export function openDocumentStream(options: {
   let sequence = 0;
   let admitted = -1;
   let generation: string | undefined;
-  const desired = new Map<
-    string,
-    {
-      subscription: RuntimeSubscription;
-      answered: boolean;
-      fenceSequence: number;
-      bytes: number;
-      /** The result at `subscription.revision`, which later changes are told against. */
-      result?: RuntimeSnapshot["result"];
-    }
-  >();
+  const desired = new Map<string, Desired>();
   const reconciliation = createReconciliation(() => replace());
   // Tells the reconciliation timer where the desired set stands after any change to it.
   const reconciled = () => {
@@ -203,6 +202,17 @@ export function openDocumentStream(options: {
     });
     reconciled();
   };
+  /**
+   * Asks for a result again, whole, after a frame that builds on one this document doesn't
+   * have. The revision it does have tells this host so, and starts another host's answers
+   * past what the page has seen; without a vector neither can call it up to date.
+   */
+  const askWhole = (entry: Desired) => {
+    const { id, op, args, revision } = entry.subscription;
+    entry.subscription = { id, op, args, ...(revision === undefined ? {} : { revision }) };
+    delete entry.result;
+    replace();
+  };
   /** The whole result a `changes` frame describes, since patches only ever get whole ones. */
   const rebuild = ({
     from,
@@ -217,12 +227,7 @@ export function openDocumentStream(options: {
         ? undefined
         : applyChanges(entry.result, { result, lists });
     if (next !== undefined) return { ...frame, type: "snapshot", result: next };
-    // Told against a result this document doesn't have. Asking again without a revision or
-    // vector gets it whole.
-    const { revision: _revision, vector: _vector, ...subscription } = entry.subscription;
-    entry.subscription = subscription;
-    delete entry.result;
-    replace();
+    askWhole(entry);
     return undefined;
   };
   const startExecution = () => {
@@ -366,6 +371,10 @@ export function openDocumentStream(options: {
               BigInt(frame.revision) < BigInt(entry.subscription.revision)
             )
               continue;
+            if (frame.type === "up-to-date" && frame.revision !== entry.subscription.revision) {
+              askWhole(entry);
+              continue;
+            }
             entry.subscription = {
               ...entry.subscription,
               revision: frame.revision,

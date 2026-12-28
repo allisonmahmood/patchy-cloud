@@ -741,10 +741,12 @@ test("an open page is told what changed, and gets it whole again after losing an
   page,
   instance
 }) => {
-  // Reads the shell's own stream as it arrives, and can lose an update on the way.
+  // Reads the shell's own stream as it arrives, and can lose a change on the way: without a
+  // trace, or behind a frame saying the page already has it.
   await page.addInitScript(() => {
     const updates: string[] = [];
-    Object.assign(window, { updates, loseChanges: false });
+    const state: { updates: string[]; lose?: "silently" | "as received" } = { updates };
+    Object.assign(window, { stream: state });
     const { fetch } = window;
     window.fetch = async (...input) => {
       const response = await fetch(...input);
@@ -757,11 +759,14 @@ test("an open page is told what changed, and gets it whole again after losing an
             for (let end = text.indexOf("\n\n"); end !== -1; end = text.indexOf("\n\n")) {
               const event = text.slice(0, end + 2);
               text = text.slice(end + 2);
-              const { type } = JSON.parse(event.slice("data: ".length)) as { type: string };
+              const { type, id, revision, vector } = JSON.parse(event.slice("data: ".length));
               if (type === "snapshot" || type === "changes") updates.push(type);
-              const state = window as unknown as { loseChanges: boolean };
-              if (type === "changes" && state.loseChanges) state.loseChanges = false;
-              else controller.enqueue(event);
+              if (type !== "changes" || state.lose === undefined) controller.enqueue(event);
+              else if (state.lose === "as received")
+                controller.enqueue(
+                  `data: ${JSON.stringify({ type: "up-to-date", id, revision, vector })}\n\n`
+                );
+              if (type === "changes") delete state.lose;
             }
           }
         })
@@ -777,24 +782,50 @@ test("an open page is told what changed, and gets it whole again after losing an
       label
     );
   const updates = () =>
-    page.evaluate(() => (window as unknown as { updates: string[] }).updates.splice(0));
+    page.evaluate(() =>
+      (window as unknown as { stream: { updates: string[] } }).stream.updates.splice(0)
+    );
+  const commands: RuntimeSubscriptionRequest[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/runtime/subscriptions")
+      commands.push(decodeSubscriptionRequest(request.postDataJSON()));
+  });
+  // What the page last said it has. It keeps its revision, or a host that takes over would
+  // number the whole result below what the page has seen, and the page would ignore it.
+  const asked = () => {
+    const command = commands.splice(0).findLast(({ type }) => type === "replace");
+    if (command?.type !== "replace") return undefined;
+    return command.subscriptions.map(({ revision, vector }) => ({ revision, vector }));
+  };
+  const lose = (how: "silently" | "as received") =>
+    page.evaluate((how) => {
+      (window as unknown as { stream: { lose?: string } }).stream.lose = how;
+    }, how);
   for (const label of ["one", "two", "three"]) await insert(label);
   await frame.evaluate(() => (window as unknown as FixtureWindow).harness.subscribeRows());
   const rows = frame.locator("#subscription-rows");
-  await expect(rows).toHaveText('["one","two","three"]');
+  await expect(rows).toHaveText('["three","two","one"]');
   expect(await updates()).toEqual(["snapshot"]);
   await insert("four");
-  await expect(rows).toHaveText('["one","two","three","four"]');
+  await expect(rows).toHaveText('["four","three","two","one"]');
   expect(await updates()).toEqual(["changes"]);
-  await page.evaluate(() => Object.assign(window, { loseChanges: true }));
+
+  await lose("silently");
   await insert("lost");
   await expect.poll(updates).toEqual(["changes"]);
-  await expect(rows).toHaveText('["one","two","three","four"]');
+  await expect(rows).toHaveText('["four","three","two","one"]');
   await insert("five");
-  await expect(rows).toHaveText('["one","two","three","four","lost","five"]');
+  await expect(rows).toHaveText('["five","lost","four","three","two","one"]');
   expect(await updates()).toEqual(["changes", "snapshot"]);
+  expect(asked()).toEqual([{ revision: "2", vector: undefined }]);
+
+  await lose("as received");
   await insert("six");
-  await expect(rows).toHaveText('["one","two","three","four","lost","five","six"]');
+  await expect(rows).toHaveText('["six","five","lost","four","three","two","one"]');
+  expect(await updates()).toEqual(["changes", "snapshot"]);
+  expect(asked()).toEqual([{ revision: "5", vector: undefined }]);
+  await insert("seven");
+  await expect(rows).toHaveText('["seven","six","five","lost","four","three","two","one"]');
   expect(await updates()).toEqual(["changes"]);
 });
 
