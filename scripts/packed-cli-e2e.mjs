@@ -1168,12 +1168,14 @@ async function waitForServerReadyStdout({ publicBaseUrl, readyPromise, serverLif
 
 function serverStartupErrorFromClose(publicBaseUrl, result, output) {
   const combinedOutput = `${output.stdout}\n${output.stderr}`;
+  // The server runs on Bun, which says a taken port this way and never prints EADDRINUSE.
+  const portTaken = combinedOutput.includes(`Is port ${new URL(publicBaseUrl).port} in use?`);
   return new ServerStartupError(
     `server exited before exact ready stdout (${result.code ?? result.signal}) for ${publicBaseUrl}${formatServerDiagnostics(
       output.stdout,
       output.stderr
     )}`,
-    { code: combinedOutput.includes("EADDRINUSE") ? "EADDRINUSE" : undefined }
+    { code: portTaken ? "EADDRINUSE" : undefined }
   );
 }
 
