@@ -178,7 +178,20 @@ describe("the guest wire's checks agree with its schemas", () => {
     class Row {
       a = 1;
     }
-    const made = [new Row(), Object.create(null), () => 1, Symbol("a"), holed];
+    const inheriting = (from: object | null) => Object.assign(Object.create(from), { a: 1 });
+    const made = [
+      new Row(),
+      Object.create(null),
+      () => 1,
+      Symbol("a"),
+      holed,
+      cyclic,
+      // A record of defaults behind a record, and what another realm's plain object looks like.
+      inheriting(Object.create(null)),
+      inheriting({}),
+      inheriting(inheriting(null)),
+      { [Symbol("hidden")]: 1n, a: 1 }
+    ];
     for (const value of [...odd, ...cloned, ...made])
       for (const at of [value, [value], { a: value }, { a: [{ b: value }] }])
         expect(GuestWire.isJson(at)).toBe(isJson(at));

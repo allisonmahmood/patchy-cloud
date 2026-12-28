@@ -209,6 +209,22 @@ it("fails a handler whose answer or error details JSON would change", async () =
   }
 });
 
+it("returns a record that takes its defaults from another", async () => {
+  const definition = server.action({
+    args: {},
+    result: t.json(),
+    handler: () => {
+      const answer = Object.create(Object.create(null)) as Record<string, string>;
+      answer.status = "ready";
+      return answer;
+    }
+  });
+  assert.deepStrictEqual(await invoke(definition, async () => ({ ok: true, value: null })), {
+    ok: true,
+    value: { status: "ready" }
+  });
+});
+
 it("says what is wrong with a file the host would refuse", async () => {
   const messages: unknown[] = [];
   const run = (name: string, contentType: string) =>

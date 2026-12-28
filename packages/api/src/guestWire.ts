@@ -100,9 +100,11 @@ const holds = (value: unknown): boolean => {
     for (let index = 0; index < value.length; index++) if (!holds(value[index])) return false;
     return true;
   }
+  // Effect's rule for a plain object, another realm's included: nothing behind its prototype.
   const prototype: unknown = Object.getPrototypeOf(value);
   return (
-    (prototype === Object.prototype || prototype === null) && Object.values(value).every(holds)
+    (prototype === null || Object.getPrototypeOf(prototype) === null) &&
+    Object.values(value).every(holds)
   );
 };
 /**
