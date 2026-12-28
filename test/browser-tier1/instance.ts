@@ -120,15 +120,6 @@ async function listen(server: Server | Http2SecureServer): Promise<number> {
   if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
   return address.port;
 }
-/** A port free right now; the caller must bind it before something else does. */
-async function freePort(): Promise<number> {
-  const reservation = createServer();
-  const port = await listen(reservation);
-  await stopServer(reservation);
-  return port;
-}
-/** A reserved port another process bound before the server did. */
-class PortTaken extends Error {}
 async function stopServer(server: Server) {
   const closed = Promise.withResolvers<void>();
   server.close(() => closed.resolve());
@@ -386,9 +377,8 @@ export async function startInstance(options: {
   try {
     database = await options.cluster.clonePlatform();
     const databaseUrl = database.url;
-    const serverReservation = createServer();
-    // The proxy follows the backend if a launch has to move to another port.
-    let port = await listen(serverReservation);
+    // The current backend's port, which the proxy follows: every launch gets its own.
+    let port: number;
     // Like an ingress that routes only to healthy targets. A starting host binds its
     // port before it attaches its handler, and a request in that gap hangs forever.
     let backendReady = true;
@@ -608,8 +598,7 @@ export async function startInstance(options: {
     });
     const origin = `${options.tls ? "https" : "http"}://127.0.0.1:${await listen(proxy)}`;
     const backendOrigin = () => `http://127.0.0.1:${port}`;
-    await stopServer(serverReservation);
-    const launch = async (serverPort: number, replica = false) => {
+    const launch = async (replica = false) => {
       const fleet = environment.EXECUTION_PROVIDER === "local-fleet";
       if (fleet && callbackPorts === undefined) {
         const reservations = [createServer(), createServer()];
@@ -631,7 +620,8 @@ export async function startInstance(options: {
           NODE_ENV: "test",
           ...clerkEnv(),
           CLERK_AUTHORIZED_PARTIES: origin,
-          PORT: String(serverPort),
+          // The server binds a port of its own and announces it, so nothing can take it first.
+          PORT: "0",
           DATABASE_URL: databaseUrl,
           PATCHY_COMPANY_DB_ADMIN_URL: databaseUrl,
           PATCHY_COMPANY_DB_URL: databaseUrl,
@@ -659,28 +649,15 @@ export async function startInstance(options: {
         log += chunk.toString();
       });
       const deadline = Date.now() + 30_000;
-      while (!log.includes("Patchy Cloud server listening on")) {
-        if (server.exitCode !== null && log.includes("EADDRINUSE")) {
-          children.delete(server);
-          throw new PortTaken(`Port ${serverPort} was taken before the server bound it`);
-        }
+      let announced: RegExpExecArray | null;
+      while (!(announced = /^Patchy Cloud server listening on http:\/\/\S+:(\d+)\n/m.exec(log))) {
         if (server.exitCode !== null || Date.now() > deadline)
           throw new Error(`Tier 1 server failed to start: ${log}`);
         await delay(50);
       }
-      return server;
+      return { server, port: Number(announced[1]) };
     };
-    // Between reservation and bind, any outbound connection can take an ephemeral port.
-    const launchOnFreePort = async (first: number, replica = false) => {
-      for (let attempt = 1, serverPort = first; ; attempt++, serverPort = await freePort()) {
-        try {
-          return { server: await launch(serverPort, replica), port: serverPort };
-        } catch (error) {
-          if (!(error instanceof PortTaken) || attempt === 3) throw error;
-        }
-      }
-    };
-    ({ server: child, port } = await launchOnFreePort(port));
+    ({ server: child, port } = await launch());
     const health = await fetch(`${backendOrigin()}/healthz`);
     if (!health.ok) throw new Error(`Tier 1 health returned ${health.status}`);
     platform = new Client({ connectionString: databaseUrl });
@@ -739,14 +716,11 @@ export async function startInstance(options: {
         backendReady = false;
         await stopChild(child!);
         children.delete(child!);
-        ({ server: child, port } = await launchOnFreePort(port));
+        ({ server: child, port } = await launch());
         backendReady = true;
       },
       async startReplica() {
-        const { server: replica, port: replicaPort } = await launchOnFreePort(
-          await freePort(),
-          true
-        );
+        const { server: replica, port: replicaPort } = await launch(true);
         return {
           origin: `http://127.0.0.1:${replicaPort}`,
           async stop(signal) {
