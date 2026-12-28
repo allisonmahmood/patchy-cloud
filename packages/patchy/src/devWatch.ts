@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Vite build-watch consumes Node filesystem paths.
+import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -6,6 +7,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type { Manifest, ReleaseToolchain } from "@patchy/api";
 import { LocalError } from "./CliError.js";
+import { refreshedFile } from "./ManagedProject.js";
 import { validateRepoBundle } from "./repoBuild.js";
 import { runToolchain } from "./toolchain.js";
 
@@ -30,6 +32,7 @@ export const watch = Effect.fn("Dev.watch")(function* (
   yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
+        await writeFile(refreshedFile(root), "");
         const loaded = await runToolchain(root, toolchain, {
           clearScreen: false,
           build: {
@@ -41,6 +44,9 @@ export const watch = Effect.fn("Dev.watch")(function* (
             {
               name: "patchy-dev-completed-bundle",
               enforce: "post",
+              buildStart() {
+                this.addWatchFile(refreshedFile(root));
+              },
               writeBundle(_options, bundle) {
                 const output = bundle["index.html"];
                 const html =
