@@ -1547,7 +1547,7 @@ export class RuntimeStreamGroup extends HttpApiGroup.make("runtimeStream", { top
           "Replacing an open document requires its latest generation in " +
           "`X-Patchy-Generation`; a stale replacement is `invalid_request` (409). " +
           "With `X-Patchy-Changes: 1`, an update most of which the document already has arrives as " +
-          "`{type:'changes',from,...}`: `result` with some of its lists left empty and, by field, the " +
+          "`{type:'changes',from,...}`: `result` with some of its lists left empty and, by field (`''` when the result is a list), the " +
           "`lists` pieces that fill them, each `[from,count]` items of the result at revision `from` or new " +
           "`{items}`. Without the header, every update is a whole `snapshot`. " +
           "The server sets no routing cookie. Multi-replica ingress must keep a browser on one " +

@@ -194,11 +194,12 @@ without a read, and unchanged results advance their vectors without sending data
 Every update is still a re-run as the viewer, and only its telling is shorter: a shell
 that asks for changes gets the list items its last result lacks and positions for the
 rest, taken against the last result sent on this stream, and rebuilds the whole snapshot
-for the frame. The host keeps digests of that result, never the result. A first answer,
-an answer after a reconnect or after a replace naming another revision, and one that
-shares less than half its bytes with the last are sent whole. A shell that can't place
-a change asks for the whole result again. Older shells don't ask, so they get whole
-snapshots.
+for the frame. The host keeps digests of that result's items, never the result. An
+answer goes whole when the stream has none before it, when the shell sends no vector or
+names another revision, when the result passes 1 MiB, and when the items already held
+make up less than half of it. A shell that can't place a change asks for the whole
+result again, once for everything it missed. Older shells don't ask for changes, so
+they get whole snapshots.
 A replace that names a running subscription unchanged keeps its read. The result
 answers the replace only if its revisions still match a fence taken after the
 replace; otherwise the subscription runs again, so a replace recovering a write

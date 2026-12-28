@@ -1249,7 +1249,7 @@ it.effect("tells a document that asks for changes only what its last result lack
       from: "1",
       revision: "2",
       result: { rows: [], cursor: null },
-      lists: { rows: [[0, 2], { items: [f.state.value.rows[2]] }, [3, 1]] },
+      lists: { rows: [[0, 2], { items: [f.state.value.rows[2]!] }, [3, 1]] },
       vector: f.vector()
     });
     // Most of it is new, so the whole result is no longer than what changed.
@@ -1259,6 +1259,45 @@ it.effect("tells a document that asks for changes only what its last result lack
     const whole = yield* f.next;
     assert(whole.type === "snapshot");
     assert.deepStrictEqual(whole.result, f.state.value);
+  }).pipe(Effect.scoped)
+);
+
+it.effect("sends a result whole to a document that asks without a vector or reconnects", () =>
+  Effect.gen(function* () {
+    const f = yield* fixtureWith({ changes: true });
+    f.state.value = board("a", "b", "c", "d");
+    yield* f.update({ type: "subscribe", sequence: 1, subscription: query });
+    yield* f.next;
+    const first = yield* f.next;
+    assert(first.type === "snapshot");
+    const replace = (subscription: Partial<RuntimeSubscription>) =>
+      f.update({ type: "replace", sequence: 1, subscriptions: [{ ...query, ...subscription }] });
+    // It names the revision this host sent last, and still wants the result.
+    yield* replace({ revision: first.revision });
+    yield* f.next;
+    const again = yield* f.next;
+    assert(again.type === "snapshot");
+    assert.deepStrictEqual(again.result, f.state.value);
+
+    // As a reconnect does: the host has nothing to tell a change against, then it has.
+    yield* f.update({ type: "unsubscribe", sequence: 2, id: query.id });
+    yield* f.next;
+    yield* f.update({
+      type: "subscribe",
+      sequence: 3,
+      subscription: { ...query, revision: again.revision, vector: again.vector }
+    });
+    yield* f.next;
+    assert.strictEqual((yield* f.next).type, "up-to-date");
+    for (const [value, type] of [
+      ["edited", "snapshot"],
+      ["edited again", "changes"]
+    ] as const) {
+      f.state.revision++;
+      f.state.value = board("a", "b", value, "d");
+      yield* f.document.reconcile("invalidation", [key]);
+      assert.strictEqual((yield* f.next).type, type);
+    }
   }).pipe(Effect.scoped)
 );
 

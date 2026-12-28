@@ -4,6 +4,12 @@ import type * as Schema from "effect/Schema";
 type Json = Schema.Json;
 type Fields = { readonly [field: string]: Json };
 
+/**
+ * The largest result changes are told for or against, as JSON. A shell keeps no larger one, so
+ * its 64 subscriptions hold at most 64 MiB of it.
+ */
+export const maximumChangedBytes = 1_048_576;
+
 const isList = (value: Json | undefined): value is readonly Json[] => Array.isArray(value);
 const isFields = (value: Json | undefined): value is Fields =>
   value !== null && typeof value === "object" && !Array.isArray(value);

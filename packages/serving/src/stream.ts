@@ -6,6 +6,7 @@ import {
   RuntimeStreamFrame,
   applyChanges,
   limitRefusal,
+  maximumChangedBytes,
   type RuntimePrincipal,
   type RuntimeSubscription,
   type RuntimeSubscriptionRequest
@@ -24,9 +25,14 @@ interface Desired {
   answered: boolean;
   fenceSequence: number;
   readonly bytes: number;
-  /** The result at `subscription.revision`, which later changes are told against. */
+  /** The result at `subscription.revision`, while the host may tell changes against it. */
   result?: RuntimeSnapshot["result"];
+  /** The whole result was asked for and is on its way. */
+  asked: boolean;
 }
+
+/** The longest frame whose result is kept: the largest one changes are told for, and its vector. */
+const keptFrameLength = maximumChangedBytes + 65_536;
 
 export interface DocumentStream {
   replay(): void;
@@ -202,16 +208,25 @@ export function openDocumentStream(options: {
     });
     reconciled();
   };
+  let asking = false;
   /**
    * Asks for a result again, whole, after a frame that builds on one this document doesn't
-   * have. The revision it does have tells this host so, and starts another host's answers
-   * past what the page has seen; without a vector neither can call it up to date.
+   * have. The revision it does have starts another host's answers past what the page has seen;
+   * without a vector no host answers that it's up to date. One request asks for every result
+   * missed at once, and the reconciliation timer repeats it if it's lost.
    */
   const askWhole = (entry: Desired) => {
+    if (entry.asked) return;
+    entry.asked = true;
     const { id, op, args, revision } = entry.subscription;
     entry.subscription = { id, op, args, ...(revision === undefined ? {} : { revision }) };
     delete entry.result;
-    replace();
+    if (asking) return;
+    asking = true;
+    queueMicrotask(() => {
+      asking = false;
+      replace();
+    });
   };
   /** The whole result a `changes` frame describes, since patches only ever get whole ones. */
   const rebuild = ({
@@ -380,7 +395,11 @@ export function openDocumentStream(options: {
               revision: frame.revision,
               vector: frame.vector
             };
-            if (frame.type === "snapshot") entry.result = frame.result;
+            entry.asked = false;
+            if (frame.type === "snapshot") {
+              if (data.length <= keptFrameLength) entry.result = frame.result;
+              else delete entry.result;
+            }
             entry.answered = admitted >= entry.fenceSequence;
             reconciled();
           } else if (frame.type === "error") {
@@ -422,7 +441,11 @@ export function openDocumentStream(options: {
         generation = undefined;
         admitted = -1;
         reconciliation.stop();
-        for (const entry of desired.values()) entry.answered = false;
+        for (const entry of desired.values()) {
+          entry.answered = false;
+          // The next generation's first change comes whole.
+          delete entry.result;
+        }
         if (!closed && !suspended) {
           status.connecting();
           // A successful refresh is not a failure: it reconnects at once unless a bind
@@ -498,6 +521,7 @@ export function openDocumentStream(options: {
       desired.set(subscription.id, {
         subscription,
         answered: false,
+        asked: false,
         fenceSequence: generation === undefined ? 0 : sequence + 1,
         bytes
       });

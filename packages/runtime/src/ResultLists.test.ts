@@ -1,17 +1,24 @@
 import { createHash } from "node:crypto";
 import { assert, it } from "@effect/vitest";
-import { applyChanges, RuntimeStreamFrame } from "@patchy/api";
+import { applyChanges, maximumChangedBytes, RuntimeStreamFrame } from "@patchy/api";
 import * as Schema from "effect/Schema";
-import { describeResult } from "./SentResult.js";
+import { compareLists } from "./ResultLists.js";
 
-const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("base64");
-const sent = (result: Schema.Json) => describeResult(result, undefined, sha256).sent;
+const sha256 = (data: string) => createHash("sha256").update(data).digest("base64");
+/** What a host that sent `previous`, if anything, makes of `next`. */
+const compared = (next: Schema.Json, previous?: Schema.Json): ReturnType<typeof compareLists> =>
+  compareLists(
+    next,
+    new TextEncoder().encode(JSON.stringify(next)).byteLength,
+    previous === undefined ? undefined : compared(previous).lists,
+    sha256
+  );
 const wire = Schema.fromJsonString(RuntimeStreamFrame);
 const encodeFrame = Schema.encodeSync(wire);
 const decodeFrame = Schema.decodeSync(wire);
 /** What a document holding `previous` makes of `next`, over the wire. */
 const received = (previous: Schema.Json, next: Schema.Json) => {
-  const { changes } = describeResult(next, sent(previous), sha256);
+  const { changes } = compared(next, previous);
   if (changes === undefined) return undefined;
   const frame = decodeFrame(
     encodeFrame({ type: "changes", id: "items", from: "1", revision: "2", vector: {}, ...changes })
@@ -98,31 +105,31 @@ it("gives a repeated row an object of its own each time", () => {
   assert.strictEqual(new Set(result as readonly unknown[]).size, next.length);
 });
 
-it("tells the whole of a list too long, or of items too small, to match one by one", () => {
-  for (const list of [many(5_001, () => row(1)), many(5_000, () => 1.5)]) {
-    const described = describeResult({ points: [...list, 1] }, sent({ points: list }), sha256);
-    assert.isUndefined(described.changes);
-    assert.strictEqual(described.sent.items.size, 0);
+it("tells the whole of what costs more to match than to send", () => {
+  const item = "x".repeat(80);
+  const whole: Readonly<Record<string, Schema.Json>> = {
+    "small items": { points: many(4_000, () => 1.5) },
+    "too many items": { rows: many(5_001, () => item) },
+    "a result too large": { rows: many(3, () => "x".repeat(maximumChangedBytes / 3)) }
+  };
+  for (const [name, result] of Object.entries(whole)) {
+    const { lists, changes } = compared(result, result);
+    assert.isUndefined(changes, name);
+    assert.strictEqual(lists.size, 0, name);
   }
+  // The limit is a result's, however many lists its items are in.
+  const lists = Object.fromEntries(many(3, () => many(2_000, () => item)).entries());
+  assert.deepStrictEqual([...compared(lists).lists.keys()], ["0", "1"]);
 });
 
 it("tells the whole result when changes would save less than half", () => {
   const next = { rows: rows.map((item) => (item.id < 6 ? row(item.id, "new") : item)) };
-  assert.isUndefined(describeResult(next, sent({ rows }), sha256).changes);
+  assert.isUndefined(compared(next, { rows }).changes);
 });
 
 it("refuses changes told against a result the document doesn't have", () => {
-  const { changes } = describeResult({ rows: [...rows, row(1)] }, sent({ rows }), sha256);
+  const { changes } = compared({ rows: [row(99), ...rows] }, { rows });
   assert.isDefined(changes);
   assert.isUndefined(applyChanges({ rows: rows.slice(0, 5) }, changes!));
   assert.isUndefined(applyChanges({}, changes!));
-});
-
-it("counts a result's bytes as its JSON has them", () => {
-  for (const [previous, next] of Object.values(cases))
-    for (const result of [previous, next, "é", null, { rows: [] }, []])
-      assert.strictEqual(
-        describeResult(result, undefined, sha256).bytes,
-        new TextEncoder().encode(JSON.stringify(result)).byteLength
-      );
 });
