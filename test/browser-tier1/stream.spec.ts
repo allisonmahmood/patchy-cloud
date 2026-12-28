@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import type { Frame, Page, Route } from "@playwright/test";
 import type { FixtureWindow } from "./fixture-client.js";
 import type { Instance } from "./instance.js";
@@ -22,6 +24,28 @@ const generations = (frame: Frame) =>
       reply.event === "stream" && reply.data?.type === "hello" ? [reply.data.generation] : []
     )
   );
+
+/** Publishes the next version of a patch with a server, as tier 2. */
+const publishWithServer = async (instance: Instance, html: string, patchId: string) => {
+  const server = await build({
+    stdin: {
+      contents: `import { createGuest } from "patchy/server"; export default createGuest({});`,
+      resolveDir: fileURLToPath(new URL("../../packages/patchy", import.meta.url)),
+      sourcefile: "empty-server.ts"
+    },
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "esm"
+  });
+  return instance.publish(
+    "company",
+    html,
+    patchId,
+    { tier: 2, handlers: {} },
+    { server: server.outputFiles[0]!.text }
+  );
+};
 
 test("a page that never handshakes renders without a notice and opens no stream", async ({
   page,
@@ -80,13 +104,7 @@ test("a served tier upgrade cannot be dismissed and rollback clears its saving n
   const patch = await instance.publish();
   const frame = await open(page, patch);
   await expect.poll(() => generations(frame)).toHaveLength(1);
-  const next = await instance.publish("company", instance.html, patch.patchId);
-  // Tier 2 publishing lands separately; seed its stored tier to exercise the real served frame.
-  await instance.platform.query(
-    "UPDATE patch_versions SET tier = 2, manifest = jsonb_set(manifest, '{tier}', '2') WHERE id = $1",
-    [next.versionId]
-  );
-  await instance.lifecycle(patch.patchId, "rollback", 2);
+  await publishWithServer(instance, instance.html, patch.patchId);
   await expect(page.getByText(/^.+ was updated\. Reload to keep saving\.$/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Not now", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Hide", exact: true }).click();
@@ -116,22 +134,21 @@ for (const scenario of [
     await expect(page).toHaveURL(
       `${patch.address}${scenario.suffix}/reports/weekly/caf%C3%A9${queryAndHash}`
     );
-    const next = await instance.publish(
-      "company",
-      instance.html.replace("<h1>Tier one acceptance</h1>", "<h1>Current published version</h1>"),
-      patch.patchId
+    const html = instance.html.replace(
+      "<h1>Tier one acceptance</h1>",
+      "<h1>Current published version</h1>"
     );
-    if (scenario.tier === 2) {
-      // Tier 2 publishing lands separately; the stored tier drives the real served notice.
-      await instance.platform.query(
-        "UPDATE patch_versions SET tier = 2, manifest = jsonb_set(manifest, '{tier}', '2') WHERE id = $1",
-        [next.versionId]
-      );
-      await instance.lifecycle(patch.patchId, "rollback", 3);
-      await expect(page.getByText(/^.+ was updated\. Reload to keep saving\.$/)).toBeVisible();
-    } else {
-      await expect(page.getByText(/^A new version of .+ is available\.$/)).toBeVisible();
-    }
+    const next =
+      scenario.tier === 2
+        ? await publishWithServer(instance, html, patch.patchId)
+        : await instance.publish("company", html, patch.patchId);
+    await expect(
+      page.getByText(
+        scenario.tier === 2
+          ? /^.+ was updated\. Reload to keep saving\.$/
+          : /^A new version of .+ is available\.$/
+      )
+    ).toBeVisible();
     await page.getByRole("button", { name: "Reload", exact: true }).click();
     await expect(page).toHaveURL(`${patch.address}/reports/weekly/caf%C3%A9${queryAndHash}`);
     await expect(page.locator("#patch")).toHaveAttribute("data-version-id", next.versionId);

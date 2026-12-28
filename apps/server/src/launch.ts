@@ -104,5 +104,7 @@ export const launch = <E, F>(
       )
         yield* S3ContentStore.config;
       return yield* Layer.launch(server(mail, models));
-    })
+      // Nothing exports spans. Building one for every function and statement cost CPU on every
+      // call, and each held its function's result, a model's answer included, until it was freed.
+    }).pipe(Effect.withTracerEnabled(false))
   );

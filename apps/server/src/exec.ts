@@ -48,6 +48,8 @@ NodeRuntime.runMain(
     yield* Console.log(`Patchy execution supervisor listening on ${listener.url}`);
     return yield* Effect.never;
   }).pipe(
+    // Nothing exports spans, here or on the host.
+    Effect.withTracerEnabled(false),
     Effect.scoped,
     Effect.provide([
       FetchHttpClient.layer,

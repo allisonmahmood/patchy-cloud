@@ -122,9 +122,9 @@ export const make = Effect.gen(function* () {
           const sql = held.sql;
           return yield* held
             .run(
-              sql.withTransaction(
+              CompanyDatabases.readSnapshot(
+                sql,
                 Effect.gen(function* () {
-                  yield* sql.unsafe("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
                   watermark = Object.freeze(yield* ResourceRevisions.read([...keys]));
                   const snapshot = ReadSnapshot.ReadSnapshot.of({
                     companyId: capability.binding.companyId,

@@ -272,13 +272,22 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
             Effect.gen(function* () {
               const sql = yield* SqlClient.SqlClient;
               yield* sql.withTransaction(TestClock.adjust("5 millis"));
-              yield* sql
-                .withTransaction(
-                  sql
-                    .unsafe("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .pipe(Effect.andThen(Effect.fail("close snapshot")))
-                )
-                .pipe(Effect.exit);
+              yield* CompanyDatabases.readSnapshot(
+                sql,
+                Effect.gen(function* () {
+                  assert.deepStrictEqual(
+                    yield* sql`SELECT current_setting('transaction_isolation') AS isolation,
+                      current_setting('transaction_read_only') AS "readOnly"`,
+                    [{ isolation: "repeatable read", readOnly: "on" }]
+                  );
+                  // A transaction begun inside on another client is an ordinary one.
+                  assert.isUndefined(yield* SqlClient.BeginTransaction);
+                  return yield* Effect.fail("close snapshot");
+                })
+              ).pipe(
+                Effect.flip,
+                Effect.map((error) => assert.strictEqual(error, "close snapshot"))
+              );
             })
           )
         );
