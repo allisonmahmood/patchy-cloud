@@ -956,26 +956,36 @@ it.live(
   "foreground streams incremental chunks; interruption stops only a session it started and JSON remains clean",
   () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
       const { root, instance, stateDir } = yield* fixture;
+      const log = path.join(stateDir, "dev.log");
+      const streamsTheLog = Effect.fn("test.lifecycle.streamsTheLog")(function* (running: Running) {
+        const streamed = running.stderr();
+        assert.strictEqual((yield* fs.readFileString(log)).slice(0, streamed.length), streamed);
+      });
       const owner = yield* cli(root, instance, ["--foreground"]);
       yield* output(owner, "stdout", "Stop:");
       assert.notInclude(owner.stdout(), "Joined");
       const record = (yield* Effect.promise(() => readRecord(stateDir)))!;
-      yield* Effect.promise(() =>
-        nodeFs.appendFile(path.join(stateDir, "dev.log"), "first chunk without newline")
-      );
+      yield* Effect.promise(() => nodeFs.appendFile(log, "first chunk without newline"));
       yield* output(owner, "stderr", "first chunk without newline");
-      yield* Effect.promise(() =>
-        nodeFs.appendFile(path.join(stateDir, "dev.log"), " and second chunk\n")
+      // The daemon writes this log too, so its lines can land between the chunks; a rebuild's do.
+      yield* fs.writeFileString(
+        path.join(root, "index.html"),
+        "<!doctype html><html><head><title>Lifecycle</title></head><body>Edited</body></html>"
       );
-      yield* output(owner, "stderr", "first chunk without newline and second chunk\n");
+      yield* output(owner, "stderr", "Build 2 ready");
+      yield* Effect.promise(() => nodeFs.appendFile(log, " and second chunk\n"));
+      yield* output(owner, "stderr", " and second chunk\n");
+      yield* streamsTheLog(owner);
       const attached = yield* cli(root, instance, ["--foreground"]);
       yield* output(
         attached,
         "stdout",
         "Joined the running session; nothing was pulled from Patchy. To bring in look or description changes, run `pnpm patchy refresh`"
       );
-      yield* output(attached, "stderr", "first chunk without newline and second chunk\n");
+      yield* output(attached, "stderr", " and second chunk\n");
+      yield* streamsTheLog(attached);
       attached.child.kill("SIGINT");
       assert.strictEqual((yield* exited(attached)).code, 130);
       assert.isTrue(yield* Effect.promise(() => sameProcess(record)));
@@ -983,9 +993,7 @@ it.live(
       yield* output(json, "stdout", "\n");
       const reported = JSON.parse(json.stdout());
       assert.strictEqual(reported.pid, record.pid);
-      yield* Effect.promise(() =>
-        nodeFs.appendFile(path.join(stateDir, "dev.log"), "after JSON attachment\n")
-      );
+      yield* Effect.promise(() => nodeFs.appendFile(log, "after JSON attachment\n"));
       yield* output(owner, "stderr", "after JSON attachment\n");
       json.child.kill("SIGINT");
       assert.strictEqual((yield* exited(json)).code, 130);
