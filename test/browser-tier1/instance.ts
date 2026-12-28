@@ -379,9 +379,9 @@ export async function startInstance(options: {
     const databaseUrl = database.url;
     // The current backend's port, which the proxy follows: every launch gets its own.
     let port: number;
-    // Like an ingress that routes only to healthy targets. A starting host binds its
-    // port before it attaches its handler, and a request in that gap hangs forever.
-    let backendReady = true;
+    // Like an ingress that routes only to healthy targets: the proxy answers 502 until a launch
+    // has announced its port.
+    let backendReady = false;
     const runtimeRequests: Instance["runtimeRequests"] = [];
     const streamConnections = new Set<string>();
     const streamClosers = new Set<() => void>();
@@ -609,7 +609,8 @@ export async function startInstance(options: {
         }
       }
       if (fleet) fleetStarted = true;
-      let log = "";
+      let stdout = "";
+      let stderr = "";
       // The server runs on production's runtime, the Bun the root package.json pins.
       const bun = path.join(root, "node_modules/bun/bun");
       const server = spawn(bun, [path.join(root, "apps/server/dist/start.js")], {
@@ -643,21 +644,24 @@ export async function startInstance(options: {
       });
       children.add(server);
       server.stdout!.on("data", (chunk: Buffer) => {
-        log += chunk.toString();
+        stdout += chunk.toString();
       });
       server.stderr!.on("data", (chunk: Buffer) => {
-        log += chunk.toString();
+        stderr += chunk.toString();
       });
       const deadline = Date.now() + 30_000;
       let announced: RegExpExecArray | null;
-      while (!(announced = /^Patchy Cloud server listening on http:\/\/\S+:(\d+)\n/m.exec(log))) {
+      while (
+        !(announced = /^Patchy Cloud server listening on http:\/\/\S+:(\d+)\n/m.exec(stdout))
+      ) {
         if (server.exitCode !== null || Date.now() > deadline)
-          throw new Error(`Tier 1 server failed to start: ${log}`);
+          throw new Error(`Tier 1 server failed to start: ${stdout}${stderr}`);
         await delay(50);
       }
       return { server, port: Number(announced[1]) };
     };
     ({ server: child, port } = await launch());
+    backendReady = true;
     const health = await fetch(`${backendOrigin()}/healthz`);
     if (!health.ok) throw new Error(`Tier 1 health returned ${health.status}`);
     platform = new Client({ connectionString: databaseUrl });
