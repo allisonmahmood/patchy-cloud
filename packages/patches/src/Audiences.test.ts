@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 import { Analytics } from "@patchy/analytics";
 import { Companies, Teams, Users } from "@patchy/companies";
@@ -189,6 +190,34 @@ it.layer(services)("Patch audiences", (it) => {
         yield* sharing(teamAudience([narrow.id]), true);
         yield* sharing({ kind: "company" });
       })
+  );
+
+  it.effect("reads who asks and the audience in one statement, so both were true together", () =>
+    Effect.gen(function* () {
+      const patches = yield* Patches.Patches;
+      const theirs = yield* team("Read together", [uploader.user.id, reader.user.id]);
+      const input = Fixtures.recordInput(uploader, { audience: teamAudience([theirs.id]) });
+      yield* Fixtures.record(input);
+      const asked = { companyId: viewer.companyId, userId: reader.user.id };
+      yield* patches.findForViewer(input.patchId, asked);
+      const statements: string[] = [];
+      const seen = yield* patches.findForViewer(input.patchId, asked).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            statements.push(statement.compile()[0]);
+            return statement;
+          })
+        )
+      );
+      assert.isTrue(Option.isSome(seen));
+      assert.strictEqual(statements.length, 1);
+      yield* (yield* Teams.Teams).setMemberships({
+        ...viewer,
+        teamId: theirs.id,
+        remove: [reader.user.id]
+      });
+      assert.isTrue(Option.isNone(yield* patches.findForViewer(input.patchId, asked)));
+    })
   );
 
   it.effect("defaults omitted first-publish audiences to Company", () =>

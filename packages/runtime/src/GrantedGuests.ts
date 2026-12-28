@@ -55,12 +55,6 @@ export const viewerOf = Effect.fnUntraced(function* (
   }));
 });
 
-/** An admitted viewer with the account details, and the admin role, `person` has now. */
-export const refreshed = (viewer: Viewer, person: RequireSession.Viewer["Service"]): Viewer =>
-  viewer.guest === true
-    ? { ...viewer, user: person.user }
-    : { user: person.user, company: person.company, admin: person.role === "admin" };
-
 /**
  * `viewerOf` once more for a viewer admitted to `loaded`. A member's answer stays with that
  * version, against the patch's current audience; a guest's follows the patch's current version,

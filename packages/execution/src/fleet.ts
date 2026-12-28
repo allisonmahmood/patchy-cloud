@@ -981,32 +981,6 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
     if (Exit.isSuccess(clocked)) yield* store.release(settled.binding);
     else yield* Effect.logWarning("A settled call's idle clock was not run", clocked.cause);
   }, Effect.orDie);
-  /**
-   * The bindings this host's admitted calls hold now. `protect` returned each one active and its
-   * lock keeps it from being released or rebound, so its calls go to its server without reading
-   * the row again. A server that died since fails the call as it did, and refuses a stale epoch.
-   */
-  const admitted = (() => {
-    const counts = new Map<string, number>();
-    const key = (companyId: string, binding: Executor.ExecutionBinding) =>
-      `${companyId}/${binding.taskId}/${binding.bindingEpoch}`;
-    return {
-      holds: (companyId: string, binding: Executor.ExecutionBinding) =>
-        counts.has(key(companyId, binding)),
-      hold: (companyId: string, binding: Executor.ExecutionBinding) => {
-        const id = key(companyId, binding);
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-        let held = true;
-        return () => {
-          if (!held) return;
-          held = false;
-          const left = counts.get(id)! - 1;
-          if (left === 0) counts.delete(id);
-          else counts.set(id, left);
-        };
-      }
-    };
-  })();
   const lifecycle = ExecutionLifecycle.ExecutionLifecycle.of({
     connect: Effect.fn("Fleet.connect")(function* (companyId) {
       const now = yield* Clock.currentTimeMillis;
@@ -1135,13 +1109,9 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
             if (protectedBinding[0]) {
               yield* WideEvents.enrich({ cpu: protectedBinding[0].cpu });
               yield* searched;
-              const letGo = admitted.hold(companyId, binding);
               return {
                 binding: { taskId: binding.taskId, bindingEpoch: binding.bindingEpoch },
-                release: Effect.suspend(() => {
-                  letGo();
-                  return releaseActivity(companyId, unlock, { binding, caller });
-                })
+                release: releaseActivity(companyId, unlock, { binding, caller })
               };
             }
             yield* unlock.pipe(Effect.mapError(lifecycleFailure));
@@ -1173,7 +1143,6 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
     ) {
       if (!selected)
         return yield* new Executor.ExecutionError({ operation, reason: "binding_conflict" });
-      if (admitted.holds(companyId, selected)) return selected;
       const binding = (yield* store.findTask(selected.taskId))[0];
       if (
         !binding ||
