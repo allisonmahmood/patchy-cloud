@@ -76,6 +76,16 @@ describe("compressed", () => {
         HttpServerResponse.text(page, {
           contentType: "text/html",
           headers: { "content-encoding": "br" }
+        }),
+        // Someone's upload, whatever type they gave it.
+        HttpServerResponse.text(page, {
+          contentType: "application/json",
+          headers: { "content-disposition": "attachment" }
+        }),
+        // Its route looked at the request and chose to send it plain.
+        HttpServerResponse.text(page, {
+          contentType: "text/html",
+          headers: { vary: "Accept-Encoding" }
         })
       ])
         expect(yield* send(response, "br")).toBe(response);

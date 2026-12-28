@@ -200,10 +200,12 @@ it.layer(
         }
         const unchanged = yield* send(
           HttpClientRequest.get(uiAsset.path).pipe(
-            HttpClientRequest.setHeader("if-none-match", `"${uiAsset.digest}"`)
+            HttpClientRequest.setHeader("if-none-match", `W/"${uiAsset.digest}"`)
           )
         );
         assert.strictEqual(unchanged.status, 304);
+        // One tag for every coding, so a cache is still told to keep them apart.
+        assert.strictEqual(unchanged.headers.vary, "Accept-Encoding");
         assert.strictEqual(yield* unchanged.text, "");
       })
   );

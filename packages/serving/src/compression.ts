@@ -92,8 +92,10 @@ const effortOf = (contentType: string) =>
       : undefined;
 
 /**
- * Compresses the pages and JSON a request can take compressed, whatever route made them. A body
- * already encoded, a stream or a file goes out as it is. Private pages are safe to compress: none
+ * Compresses the pages and JSON a request can take compressed, whatever route made them. A stream
+ * or a file goes out as it is, whatever type a file was uploaded as: one that doesn't compress
+ * would grow past the size a page may receive. So does a body whose route already chose its coding,
+ * which its `Vary` says. Private pages are safe to compress: none
  * carries a token an attacker could guess at from its length, and another site's requests for one
  * go without the session's cookie, apart from a visible navigation.
  */
@@ -103,16 +105,20 @@ export const compressed = HttpMiddleware.make((httpEffect) =>
     const { body } = response;
     if (body._tag !== "Uint8Array" || body.body.byteLength < worthwhile) return response;
     const effort = effortOf(body.contentType);
-    if (effort === undefined || response.headers["content-encoding"] !== undefined) return response;
+    const { vary, "content-disposition": file, "content-encoding": encoded } = response.headers;
+    if (
+      effort === undefined ||
+      file !== undefined ||
+      encoded !== undefined ||
+      /\baccept-encoding\b/i.test(vary ?? "")
+    )
+      return response;
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const { vary } = response.headers;
-    const varied = /\baccept-encoding\b/i.test(vary ?? "")
-      ? response
-      : HttpServerResponse.setHeader(
-          response,
-          "vary",
-          vary === undefined ? "Accept-Encoding" : `${vary}, Accept-Encoding`
-        );
+    const varied = HttpServerResponse.setHeader(
+      response,
+      "vary",
+      vary === undefined ? "Accept-Encoding" : `${vary}, Accept-Encoding`
+    );
     const coding = negotiate(request.headers["accept-encoding"]);
     if (coding === "identity") return varied;
     const bytes = yield* onThreadpool(
