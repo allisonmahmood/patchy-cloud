@@ -966,9 +966,10 @@ only the guest's own call. The engine's own `cloudflare:workers`,
 `cloudflare:durable-objects` modules load too, and are unsupported.
 `cloudflare:workers` sees only the guest's empty environment and its own
 exports; the others are classes, constants, markers and clients that need a
-binding the guest lacks or the network it is refused. Before loading
-either a bound or inspected guest, the loader scans the artifact for imports,
-re-exports and dynamic imports to give an early closed-module error. This lexer
+binding the guest lacks or the network it is refused. Inspection scans the
+artifact for imports, re-exports and dynamic imports to give an early
+closed-module error. A bind doesn't scan again: publish inspected the exact
+stored bytes whose hash it checks, and the scan was half of every load. This lexer
 is not a containment boundary. In particular, JavaScript's ambiguous
 division/regular-expression syntax can hide an import from it. Loaded Workers
 receive no ambient network capability regardless of that result. Regressions
