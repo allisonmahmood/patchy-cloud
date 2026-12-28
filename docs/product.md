@@ -982,7 +982,8 @@ On insert, omitted optional columns become null and omitted defaulted columns
 take their defaults. Explicit null on a required or defaulted column is refused.
 On update, omitted fields stay unchanged; null clears an optional field.
 Unknown and system fields are refused. Updating a missing id is `row_not_found`;
-deleting it succeeds idempotently. `insertMany` is all-or-nothing. Writes are
+deleting it succeeds idempotently. `insertMany` is all-or-nothing and creates its
+rows in the order given, so a list by creation time keeps it. Writes are
 last-write-wins, with no cross-table transaction or mutation replay key.
 
 ### Member directory

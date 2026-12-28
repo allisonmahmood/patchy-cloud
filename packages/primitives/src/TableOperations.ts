@@ -209,6 +209,8 @@ const sqlFailure = (table: string, cause: SqlError): Runtime.RuntimeError => {
     : new Runtime.SourceUnavailable({ cause });
 };
 const jsonBytes = (value: unknown) => Buffer.byteLength(encodeJson(value), "utf8");
+/** Rows sent to one INSERT, which holds them all, and its reply, in memory at once. */
+const maxStatementBytes = 1024 * 1024;
 const byteLimit = Effect.fn("TableOperations.byteLimit")(function* (
   value: unknown,
   maxBytes: number,
@@ -416,6 +418,7 @@ export const make = Effect.gen(function* () {
         return yield* new InvalidRow({ table: name, column, problem: "invalid value" });
     }
   });
+  /** Runs a write and its revision as one transaction, so a refused write leaves nothing behind. */
   const withWriteTable = <A>(name: string, run: TableQuery<A>) =>
     Effect.gen(function* () {
       const binding = yield* Binding.Binding;
@@ -435,27 +438,87 @@ export const make = Effect.gen(function* () {
       else yield* wakes.publish([resource]);
       return result;
     });
-  const insert = Effect.fn("TableOperations.insertRow")(function* (
+  /**
+   * Inserts rows and returns them in order, in one statement for each set of columns they name: a
+   * column a row leaves out takes the database's default, which a NULL would replace.
+   *
+   * Lists run in creation order, so the rows are created a microsecond apart in the order given,
+   * whichever statement each is in, and so is any time they default to. Writing a row takes
+   * longer than that, so later rows still sort later.
+   */
+  const insert = Effect.fn("TableOperations.insert")(function* (
     sql: SqlClient.SqlClient,
     table: Table,
     qualified: string,
-    row: Row
+    rows: readonly Row[]
   ) {
-    const keys = Object.keys(row);
-    const values: unknown[] = [
-      yield* newId,
-      ...keys.map((key) => dbValue(table.columns[key]!, row[key]))
-    ];
-    const columns = [Inventory.quoteIdentifier("id"), ...keys.map(Inventory.quoteIdentifier)];
-    const params = ["$1", ...keys.map((key, index) => parameter(table.columns[key]!, index + 2))];
-    const rows = yield* queryRows(
-      sql,
-      `INSERT INTO ${qualified} AS stored (${columns.join(", ")}) VALUES (${params.join(", ")}) RETURNING ${projection(table)}, to_jsonb(stored) AS "__storedRow"`,
-      values
+    // What defaults may add to each row, so a statement's reply stays near its share.
+    const defaults = jsonBytes(
+      Object.values(table.columns).map((column) => column.default ?? null)
     );
-    const { __storedRow, ...result } = rows[0]!;
-    yield* byteLimit(__storedRow, settings.rowBytes, "runtime.row.bytes");
-    return result;
+    const batches: Array<{
+      readonly names: readonly string[];
+      readonly rows: Row[];
+      readonly order: number[];
+      bytes: number;
+    }> = [];
+    const open = new Map<string, (typeof batches)[number]>();
+    const ids: string[] = [];
+    for (const [index, row] of rows.entries()) {
+      const id = yield* newId;
+      ids.push(id);
+      const names = Object.keys(row).sort();
+      const key = names.join();
+      const bytes = jsonBytes(row) + defaults;
+      let batch = open.get(key);
+      if (batch === undefined || batch.bytes + bytes > maxStatementBytes) {
+        batch = { names: ["id", ...names], rows: [], order: [], bytes: 0 };
+        batches.push(batch);
+        open.set(key, batch);
+      }
+      batch.rows.push({ ...row, id });
+      batch.order.push(index);
+      batch.bytes += bytes;
+    }
+    const inserted = new Map<unknown, Row>();
+    let bytes = 2;
+    for (const batch of batches) {
+      const columns = batch.names.map(Inventory.quoteIdentifier);
+      const stamped = [
+        "createdAt",
+        "updatedAt",
+        ...Object.keys(table.columns).filter(
+          (name) =>
+            table.columns[name]!.kind === "timestamp" &&
+            table.columns[name]!.default === "now" &&
+            !batch.names.includes(name)
+        )
+      ].map(Inventory.quoteIdentifier);
+      // Later statements count from the first row's time, not their own.
+      const first = inserted.get(ids[0])?.createdAt ?? null;
+      const stored = yield* queryRows(
+        sql,
+        `INSERT INTO ${qualified} AS stored (${[...columns, ...stamped].join(", ")})
+        SELECT ${[...columns.map((column) => `"__cells".${column}`), ...stamped.map(() => '"__at"')].join(", ")}
+        FROM json_array_elements($1::json) WITH ORDINALITY AS "__input"("__row", "__position"),
+          LATERAL json_populate_record(NULL::${qualified}, "__row") AS "__cells",
+          LATERAL (SELECT COALESCE($2::timestamptz, statement_timestamp())
+            + ($3::integer[])["__position"] * interval '1 microsecond' AS "__at") AS "__time"
+        RETURNING ${projection(table)}, to_jsonb(stored) AS "__storedRow"`,
+        [encodeJson(batch.rows), first, batch.order]
+      );
+      for (const { __storedRow, ...row } of stored) {
+        yield* byteLimit(__storedRow, settings.rowBytes, "runtime.row.bytes");
+        bytes += (inserted.size === 0 ? 0 : 1) + jsonBytes(row);
+        if (bytes > settings.resultBytes)
+          return yield* new Runtime.TooLarge({
+            maxBytes: settings.resultBytes,
+            limitId: "runtime.result.bytes"
+          });
+        inserted.set(row.id, row);
+      }
+    }
+    return ids.map((id) => inserted.get(id)!);
   });
   const getRow = (sql: SqlClient.SqlClient, table: Table, qualified: string, id: string) =>
     Effect.map(
@@ -526,7 +589,7 @@ export const make = Effect.gen(function* () {
           yield* byteLimit(args.row, settings.rowBytes, "runtime.row.bytes");
           yield* validateRow(args.table, table, args.row, true);
           yield* validateMembers({ companyId, patchId }, args.table, table, [args.row]);
-          return yield* sql.withTransaction(insert(sql, table, qualified, args.row));
+          return (yield* insert(sql, table, qualified, [args.row]))[0]!;
         })
       )
   );
@@ -549,23 +612,7 @@ export const make = Effect.gen(function* () {
             yield* validateRow(args.table, table, row, true);
           }
           yield* validateMembers({ companyId, patchId }, args.table, table, args.rows);
-          return yield* sql.withTransaction(
-            Effect.gen(function* () {
-              const result: Row[] = [];
-              let bytes = 2;
-              for (const row of args.rows) {
-                const inserted = yield* insert(sql, table, qualified, row);
-                bytes += (result.length === 0 ? 0 : 1) + jsonBytes(inserted);
-                if (bytes > settings.resultBytes)
-                  return yield* new Runtime.TooLarge({
-                    maxBytes: settings.resultBytes,
-                    limitId: "runtime.result.bytes"
-                  });
-                result.push(inserted);
-              }
-              return result;
-            })
-          );
+          return yield* insert(sql, table, qualified, args.rows);
         })
       )
   );
@@ -593,34 +640,30 @@ export const make = Effect.gen(function* () {
                       `${Inventory.quoteIdentifier(key)} = ${parameter(table.columns[key]!, index + 1)}`
                   )
                   .join(", ");
-          return yield* sql.withTransaction(
-            Effect.gen(function* () {
-              if (Object.keys(args.patch).some((key) => table.columns[key]?.kind === "member")) {
-                const previous = yield* queryRows(
-                  sql,
-                  `SELECT ${projection(table)} FROM ${qualified} WHERE "id" = $1 FOR UPDATE`,
-                  [args.id]
-                );
-                if (previous.length === 0) return yield* new RowNotFound({ table: args.table });
-                yield* validateMembers(
-                  { companyId, patchId },
-                  args.table,
-                  table,
-                  [args.patch],
-                  previous[0]!
-                );
-              }
-              const rows = yield* queryRows(
-                sql,
-                `UPDATE ${qualified} AS stored SET ${assignments} WHERE "id" = $${values.length + 1} RETURNING ${projection(table)}, to_jsonb(stored) AS "__storedRow"`,
-                [...values, args.id]
-              );
-              if (rows.length === 0) return yield* new RowNotFound({ table: args.table });
-              const { __storedRow, ...result } = rows[0]!;
-              yield* byteLimit(__storedRow, settings.rowBytes, "runtime.row.bytes");
-              return result;
-            })
+          if (Object.keys(args.patch).some((key) => table.columns[key]?.kind === "member")) {
+            const previous = yield* queryRows(
+              sql,
+              `SELECT ${projection(table)} FROM ${qualified} WHERE "id" = $1 FOR UPDATE`,
+              [args.id]
+            );
+            if (previous.length === 0) return yield* new RowNotFound({ table: args.table });
+            yield* validateMembers(
+              { companyId, patchId },
+              args.table,
+              table,
+              [args.patch],
+              previous[0]!
+            );
+          }
+          const rows = yield* queryRows(
+            sql,
+            `UPDATE ${qualified} AS stored SET ${assignments} WHERE "id" = $${values.length + 1} RETURNING ${projection(table)}, to_jsonb(stored) AS "__storedRow"`,
+            [...values, args.id]
           );
+          if (rows.length === 0) return yield* new RowNotFound({ table: args.table });
+          const { __storedRow, ...result } = rows[0]!;
+          yield* byteLimit(__storedRow, settings.rowBytes, "runtime.row.bytes");
+          return result;
         })
       )
   );

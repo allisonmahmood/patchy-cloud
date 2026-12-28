@@ -18,6 +18,7 @@ import * as TestWakes from "./test/wakes.js";
 import * as TestMemberDirectory from "./test/memberDirectory.js";
 import { Binding, LoadedVersions } from "@patchy/runtime";
 import {
+  batchContract,
   boundsContract,
   expandedResultsContract,
   indexKeyContract,
@@ -48,6 +49,9 @@ it.layer(postgres)("TableOperations / Postgres", (it) => {
     "checks changed member assignments and atomic batches",
     () => memberAssignmentsContract("cmp_dev"),
     60_000
+  );
+  it.effect("inserts a mixed batch in order, exactly, with a statement for each shape of row", () =>
+    batchContract("cmp_dev")
   );
   it.effect("commits revisions and wakes atomically and reads subscription snapshots", () =>
     revisionsContract("cmp_dev")

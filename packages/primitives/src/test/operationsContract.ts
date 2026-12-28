@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as SqlError from "effect/sql/SqlError";
@@ -1246,4 +1247,68 @@ export const uuidContract = Effect.fn("test.uuidContract")(function* (companyId:
     assert.strictEqual(bytes.readUIntBE(0, 6), stamped, String(millis));
     assert.strictEqual(bytes[6]! >>> 4, 7);
   }
+});
+
+/** A batch goes in as JSON the database unpacks, so what a row leaves out must stay left out. */
+export const batchContract = Effect.fn("test.batchContract")(function* (companyId: string) {
+  const { call } = yield* setup(companyId, "batch0000001");
+  const at = "2026-09-10T12:00:00.000001Z";
+  const values = [
+    { data: 'a "quoted" \\ line\n\u2028 🙂' },
+    { data: { nested: [1, 1e21, 1e-7, -0.1, true, null, "null"], "": {} } },
+    { data: [], rank: -2147483648, body: "" },
+    { data: false, rank: null, enabled: false, at },
+    { data: 0, body: "null", at },
+    { rank: 2147483647, body: "1", enabled: true },
+    {}
+  ];
+  const input = Array.from({ length: 210 }, (_, index) => ({
+    title: `Row ${index}`,
+    slug: `batch-${index}`,
+    ...values[index % values.length]
+  }));
+  const inserts: string[] = [];
+  const transform: Statement.Transformer = (statement) =>
+    Effect.sync(() => {
+      const text = statement.compile()[0];
+      if (text.startsWith("INSERT")) inserts.push(text);
+      return statement;
+    });
+  const rows = yield* call("tables.insertMany", { table: "notes", rows: input }).pipe(
+    Effect.flatMap(decodeRows),
+    Effect.provideService(Statement.CurrentTransformer, transform)
+  );
+  // One statement for each set of columns the rows name.
+  assert.strictEqual(inserts.length, 6);
+  assert.strictEqual(rows.length, input.length);
+  rows.forEach(({ id, createdAt, updatedAt, at: stamped, ...stored }, index) => {
+    const { at: given, ...named } = { at: undefined, ...input[index]! };
+    assert.isString(id);
+    assert.strictEqual(updatedAt, createdAt);
+    assert.strictEqual(stamped, given ?? createdAt);
+    assert.deepStrictEqual(stored, {
+      rank: null,
+      body: null,
+      noteId: null,
+      enabled: true,
+      data: null,
+      ...named
+    });
+  });
+  // Newest first by default, so the batch reads back in the order it was given, reversed.
+  const newest = yield* call("tables.list", { table: "notes", limit: 1000 }).pipe(
+    Effect.flatMap(decodePage)
+  );
+  assert.deepStrictEqual(newest.rows, rows.toReversed());
+  // A row written straight after still sorts after all of them.
+  const later = yield* call("tables.insert", {
+    table: "notes",
+    row: { title: "later", slug: "later" }
+  }).pipe(Effect.flatMap(decodeRow));
+  const top = yield* call("tables.list", { table: "notes", limit: 1 }).pipe(
+    Effect.flatMap(decodePage)
+  );
+  assert.strictEqual(top.rows[0]!.id, later.id);
+  for (const row of rows.slice(0, values.length))
+    assert.deepStrictEqual(yield* call("tables.get", { table: "notes", id: row.id }), row);
 });
