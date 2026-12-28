@@ -1112,6 +1112,43 @@ export const expandedResultsContract = Effect.fn("test.expandedResultsContract")
     );
 });
 
+/** Postgres writes a page's rows as JSON, and one row's columns by themselves. */
+export const pageTextContract = Effect.fn("test.pageTextContract")(function* (companyId: string) {
+  const { call } = yield* setup(companyId, "pagetext0001");
+  const moments = [
+    ["2026-09-10T12:00:00Z", "2026-09-10T12:00:00.000000Z"],
+    ["2026-09-10T12:00:00.5Z", "2026-09-10T12:00:00.500000Z"],
+    ["2026-09-10T12:00:00.120000Z", "2026-09-10T12:00:00.120000Z"],
+    ["2026-09-10T12:00:00.000001+05:30", "2026-09-10T06:30:00.000001Z"],
+    ["0001-01-01T00:00:00Z", "0001-01-01T00:00:00.000000Z"],
+    // In UTC these fall just outside the years the wire can write.
+    ["0001-01-01T00:00:00+14:00", undefined],
+    ["9999-12-31T23:59:59.25-14:00", undefined]
+  ] as const;
+  const data = [null, 1e21, 1e-7, 0.1, 'é \u2028 "\\', { b: 1, a: [true, null] }, []];
+  const rows = yield* call("tables.insertMany", {
+    table: "notes",
+    rows: moments.map(([at], index) => ({
+      title: `Line\n${index} 🙂`,
+      slug: `text-${index}`,
+      at,
+      data: data[index]
+    }))
+  }).pipe(Effect.flatMap(decodeRows));
+  rows.forEach((row, index) => {
+    const written = moments[index]![1];
+    if (written !== undefined) assert.strictEqual(row.at, written);
+  });
+  const ids = rows.map((row) => row.id);
+  for (const row of rows)
+    assert.deepStrictEqual(yield* call("tables.get", { table: "notes", id: row.id }), row);
+  assert.deepStrictEqual(yield* call("tables.getMany", { table: "notes", ids }), rows);
+  const page = yield* call("tables.list", { table: "notes", index: "bySlug" }).pipe(
+    Effect.flatMap(decodePage)
+  );
+  assert.deepStrictEqual(page.rows, rows);
+});
+
 export const indexKeyContract = Effect.fn("test.indexKeyContract")(function* (companyId: string) {
   const { call, databases, tables, binding } = yield* setup(companyId, "indexkeys001");
   const large = Array.from({ length: 128 }, (_, index) =>

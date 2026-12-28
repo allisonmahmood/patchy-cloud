@@ -9,6 +9,7 @@ export * from "./models.js";
 export * from "./devRead.js";
 export * from "./limits.js";
 export * from "./handlers.js";
+export * from "./handlerValueCheck.js";
 export * from "./agentTools.js";
 export * from "./canonicalArgs.js";
 export * as GuestProtocol from "./guest.js";
