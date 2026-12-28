@@ -994,6 +994,8 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
           value: 1,
           actor: "test"
         });
+        // The pools see a change within half a second.
+        yield* TestClock.adjust("500 millis");
         const refused = yield* Queue.unbounded<CompanyDatabases.Busy>();
         const next = yield* Effect.forEach([0, 1], () =>
           service
@@ -1433,6 +1435,7 @@ it.layer(Testing.layer({ maxBackends: 2 }).pipe(Layer.provideMerge(Testing.resou
           value: 6,
           actor: "test"
         });
+        yield* TestClock.adjust("500 millis");
         const next = yield* nextAdmission(owner!);
         yield* Scope.close(hold, Exit.void);
         assert.strictEqual(next.outcome, "queued");

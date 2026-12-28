@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
@@ -32,6 +33,8 @@ const retrySchedule = Schedule.min([
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  /** When this host last pruned the run ids that make a retried settlement count once. */
+  let prunedAt = Number.NEGATIVE_INFINITY;
   const record = Effect.fn("QueryRollups.record")(function* (input: Record) {
     // This single statement commits the run id and counters together. A retry
     // after a lost acknowledgement adds nothing, without a separate COMMIT.
@@ -61,6 +64,10 @@ export const make = Effect.gen(function* () {
           callbacks = runtime_query_rollups.callbacks + EXCLUDED.callbacks,
           args_bytes = runtime_query_rollups.args_bytes + EXCLUDED.args_bytes,
           result_bytes = runtime_query_rollups.result_bytes + EXCLUDED.result_bytes`;
+    // Once a minute is plenty for rows kept an hour, and most calls then settle in one statement.
+    const now = yield* Clock.currentTimeMillis;
+    if (now - prunedAt < 60_000) return;
+    prunedAt = now;
     // Pruning is independent: its failure must not turn an acknowledged increment
     // into another settlement attempt. Retention follows persistence time.
     yield* sql`

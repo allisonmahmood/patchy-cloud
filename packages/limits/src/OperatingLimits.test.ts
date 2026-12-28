@@ -116,6 +116,34 @@ it.layer(services)("operating limits", (it) => {
     })
   );
 
+  it.effect(
+    "answers a company's limits from one read, and shows another host's change within half a second",
+    () =>
+      Effect.gen(function* () {
+        const here = yield* OperatingLimits.OperatingLimits;
+        const other = yield* OperatingLimits.make;
+        const { companyId } = yield* createCompany("limits-remembered");
+        const rate = { companyId, limitId: "company.admission.rate" } as const;
+        const before = yield* here.get(rate);
+        yield* other.setOverride({ ...rate, value: 7, actor: "operator" });
+        assert.strictEqual((yield* other.get(rate)).value, 7);
+        assert.strictEqual((yield* here.get(rate)).value, before.value);
+        yield* TestClock.adjust("500 millis");
+        assert.strictEqual((yield* here.get(rate)).value, 7);
+        // A change always reads what is stored, not what this host remembers.
+        yield* other.setOverride({ ...rate, value: 8, actor: "operator" });
+        yield* here.setOverride({ ...rate, value: 9, actor: "operator" });
+        assert.deepStrictEqual(
+          (yield* here.history(rate)).map((change) => [change.oldValue, change.newValue]),
+          [
+            [before.value, 7],
+            [7, 8],
+            [8, 9]
+          ]
+        );
+      })
+  );
+
   it.effect("rejects invalid batch IDs before resolving the company", () =>
     Effect.gen(function* () {
       const limits = yield* OperatingLimits.OperatingLimits;
