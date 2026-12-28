@@ -1517,9 +1517,12 @@ it.layer(services)("pages in memory", (it) => {
   };
   /** A development handshake's verified return, carrying a fresh session for the dev user. */
   const handshakeReturn = () => {
+    // Read before the session is signed: Clerk starts another handshake for a session older than
+    // its sign-in, which one signed just before the second turned would be.
+    const signedInAt = Math.floor(Date.now() / 1_000);
     const directives = [
       `__session=${signSession()}; Path=/; SameSite=Lax`,
-      `__client_uat=${Math.floor(Date.now() / 1_000)}; Path=/; SameSite=Lax`,
+      `__client_uat=${signedInAt}; Path=/; SameSite=Lax`,
       "__clerk_db_jwt=offline-browser; Path=/; SameSite=Lax"
     ];
     return { directives, handshake: signHandshake(directives) };
@@ -1883,9 +1886,10 @@ it.layer(services)("pages in memory", (it) => {
         // A verified return for someone outside the company ends on the public page, through
         // the same cleanup hop.
         const elsewhere = yield* outsider("public-returning");
+        const signedInAt = Math.floor(Date.now() / 1_000);
         const directives = [
           `__session=${signSession(elsewhere.claims)}; Path=/; SameSite=Lax`,
-          `__client_uat=${Math.floor(Date.now() / 1_000)}; Path=/; SameSite=Lax`,
+          `__client_uat=${signedInAt}; Path=/; SameSite=Lax`,
           "__clerk_db_jwt=offline-browser; Path=/; SameSite=Lax"
         ];
         const theirs = yield* visit(
