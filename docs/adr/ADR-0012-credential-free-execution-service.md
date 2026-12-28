@@ -266,7 +266,7 @@ touch route, so a touch for another release's task is skipped without a request,
 and that task's release is remembered rather than asked of ECS again.
 
 A host keeps the version of each connected, active tier 2 document loaded. A
-document is active from its first stream until `execution.document.idle` (ten
+document is active from its first stream until `execution.document.idle` (three
 minutes by default, per company) passes without a change to its logical desired
 set or an admitted `server.call` from its viewer for that version on that host.
 Reconnects, reauthentication, reconciliation and re-runs caused by other people's
@@ -647,13 +647,15 @@ both slots readable.
    first; refuse `busy` if none is idle. Reap at ten minutes idle, where an
    active document's touch counts as use, and kill a process at 512 MiB RSS.
    Dormant patches spawn nothing.
-3. **Idle release counts all work.** Release follows 30 minutes, 10 on a small
-   task, with no active tier 2 documents and no work in flight. Retries, nested calls after document
+3. **Idle release counts all work.** Release follows two minutes
+   with no active tier 2 documents and no work in flight: coming back costs a
+   ready spare and one version load, well under the cover's two seconds, so a
+   longer hold mostly reserves a box for someone who has left. Retries, nested calls after document
    departure and transaction cleanup count. A worker agent's call keeps the task
    a minute after it settles, on a clock of its own that never touches the
-   documents' 30 minutes; release waits for both. Fence new admissions before stopping;
+   documents' two minutes; release waits for both. Fence new admissions before stopping;
    an open racing release binds fresh. Hidden documents do not retain a task, and
-   neither does an open one nobody has used for ten minutes.
+   neither does an open one nobody has used for three minutes.
 4. **The controller is host code over the platform database.** Atomic claims and
    a database uniqueness constraint give a company one admission-serving binding.
    Ambiguous bind acknowledgements retry by task identity and binding epoch,

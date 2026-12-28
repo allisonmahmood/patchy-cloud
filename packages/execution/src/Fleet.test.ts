@@ -15,6 +15,7 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import { registry } from "@patchy/limits/registry";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -36,6 +37,8 @@ import * as ActiveMembersTest from "./test/activeMembers.js";
 import * as MemoryTasks from "./test/memoryTasks.js";
 import { NodeCryptography } from "@patchy/core";
 
+/** How long a company's task outlives its last document or page call. */
+const documentsIdle = registry["execution.company.idle"].default;
 const callbackUrl = "http://127.0.0.1:32127/callback";
 const source = `let count = 0; export default { async fetch(request) {
   const input = await request.json();
@@ -480,7 +483,7 @@ it.layer(services)("host fleet controller", (it) => {
           provider.list,
           (tasks) => tasks.find((task) => task.taskId === bound.taskId)?.state
         );
-        yield* TestClock.adjust(30 * 60_000);
+        yield* TestClock.adjust(documentsIdle);
         yield* left.housekeeping();
         assert.strictEqual(yield* state, "running");
         const admission = yield* right.lifecycle.acquire(companyId, bundle.patchId, "page");
@@ -490,7 +493,7 @@ it.layer(services)("host fleet controller", (it) => {
         assert.strictEqual(yield* state, "running");
         yield* admission.release;
         yield* left.housekeeping();
-        yield* TestClock.adjust(30 * 60_000 - 1);
+        yield* TestClock.adjust(documentsIdle - 1);
         yield* left.housekeeping();
         assert.strictEqual(
           (yield* provider.list).find((task) => task.taskId === admission.binding.taskId)?.state,
@@ -738,7 +741,7 @@ it.layer(services)("host fleet controller", (it) => {
       yield* Scope.close(document, Exit.void);
       yield* left.housekeeping();
       yield* admission.release;
-      yield* TestClock.adjust(30 * 60_000 - 1);
+      yield* TestClock.adjust(documentsIdle - 1);
       yield* left.housekeeping();
       assert.strictEqual(yield* state, "running");
       yield* TestClock.adjust(1);
@@ -788,7 +791,7 @@ it.layer(services)("host fleet controller", (it) => {
           WHERE task_id = ${admission.binding.taskId}`;
         yield* left.housekeeping();
         assert.strictEqual(yield* state, "running");
-        yield* TestClock.adjust(30 * 60_000 - 1);
+        yield* TestClock.adjust(documentsIdle - 1);
         yield* left.housekeeping();
         assert.strictEqual(yield* state, "running");
         yield* TestClock.adjust(1);
@@ -886,7 +889,7 @@ it.layer(services)("host fleet controller", (it) => {
       yield* Scope.close(document, Exit.void);
       yield* Scope.close(held, Exit.void);
       yield* left.housekeeping();
-      yield* TestClock.adjust(30 * 60_000 - 1);
+      yield* TestClock.adjust(documentsIdle - 1);
       yield* left.housekeeping();
       assert.strictEqual(yield* state, "running");
       yield* TestClock.adjust(1);
@@ -3512,13 +3515,12 @@ it.layer(services)("small boxes for one-member companies", (it) => {
               provider.list,
               (tasks) => tasks.find((task) => task.taskId === taskId)?.state
             );
-          // The tail follows the box: ten minutes on the small one, thirty on the full one.
+          // Each box keeps its own size's window.
           yield* left.housekeeping();
-          yield* TestClock.adjust(10 * 60_000);
+          yield* TestClock.adjust(registry["execution.company.smallIdle"].default);
           yield* left.housekeeping();
           assert.strictEqual(yield* state(small.binding.taskId), "stopped");
-          assert.strictEqual(yield* state(fallback.binding.taskId), "running");
-          yield* TestClock.adjust(20 * 60_000);
+          yield* TestClock.adjust(documentsIdle - registry["execution.company.smallIdle"].default);
           yield* left.housekeeping();
           assert.strictEqual(yield* state(fallback.binding.taskId), "stopped");
           const bindings = captured.records.flatMap((event) =>

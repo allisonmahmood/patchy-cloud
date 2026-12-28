@@ -1743,7 +1743,7 @@ export const registry = {
   },
   "execution.company.idle": {
     kind: "operating",
-    default: 1800000,
+    default: 120000,
     unit: "milliseconds",
     scope: "company",
     measure:
@@ -1753,7 +1753,7 @@ export const registry = {
   },
   "execution.company.smallIdle": {
     kind: "operating",
-    default: 600000,
+    default: 120000,
     unit: "milliseconds",
     scope: "company",
     measure:
@@ -1783,7 +1783,7 @@ export const registry = {
   },
   "execution.document.idle": {
     kind: "operating",
-    default: 600000,
+    default: 180000,
     unit: "milliseconds",
     scope: "company",
     measure:

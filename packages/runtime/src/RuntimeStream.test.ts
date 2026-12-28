@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { registry } from "@patchy/limits/registry";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -43,6 +44,8 @@ import * as Subscriptions from "./Subscriptions.js";
 import * as Wakes from "./Wakes.js";
 import { me } from "./me.js";
 
+/** How long a connected document nobody uses keeps its holds. */
+const documentIdle = registry["execution.document.idle"].default;
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(RuntimeStreamFrame));
 const text = new TextDecoder();
 const frame = (chunks: readonly Uint8Array[]) => decode(text.decode(chunks[0]).slice(6).trim());
@@ -1396,7 +1399,7 @@ it.layer(layer)("document activity", (it) => {
         assert.deepStrictEqual(yield* document.next, { type: "ready" });
         yield* host.settle({ company: 1, versions: 1 });
         assert.deepStrictEqual(host.fleet.warmed, [true]);
-        yield* TestClock.adjust(10 * 60_000 - 1);
+        yield* TestClock.adjust(documentIdle - 1);
         assert.deepInclude(host.fleet, { company: 1, versions: 1 });
         yield* TestClock.adjust(1);
         yield* host.settle({ company: 0, versions: 0 });
@@ -1411,7 +1414,7 @@ it.layer(layer)("document activity", (it) => {
         assert.deepInclude(summary, { idled: 1, reactivated: 0 });
         assert.deepInclude(
           summary.limits?.find((limit) => limit.limitId === "execution.document.idle"),
-          { value: 600_000, peak: 600_000 }
+          { value: documentIdle, peak: documentIdle }
         );
         assert.deepInclude(host.fleet, { company: 0, versions: 0, connects: 1 });
       }).pipe(Effect.scoped)

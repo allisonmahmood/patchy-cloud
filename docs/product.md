@@ -645,14 +645,14 @@ your company's integrations, and every write is logged for your company's admins
 
 Patchy admits new work while a viewer has the patch open or their agent is
 calling it. Already-admitted work finishes after departure. An open patch keeps
-its company's task only while its viewer is using it: after ten minutes with no
+its company's task only while its viewer is using it: after three minutes with no
 calls and no change to what it subscribes to, the tab lets go, though its screen
 stays usable and live updates still arrive. The company task is released after
-thirty minutes with no active tier 2 documents and no admitted work, including
-retries, nested calls and cleanup (ten minutes on a small box), so the next
+two minutes with no active tier 2 documents and no admitted work, including
+retries, nested calls and cleanup, so the next
 action after that may wait for the company to start again. An agent's call is
 admitted as its person and keeps the company task for a minute after it settles,
-on a clock of its own that never touches the thirty-minute one; the task is
+on a clock of its own that never touches the two-minute one; the task is
 released once both have run out ([Bounds](#bounds)). Bringing a whole app would
 be a second runtime with different limits; it is not supported.
 
@@ -2562,7 +2562,7 @@ Calls already admitted finish, and each company callback inside them rechecks th
 
 Limits are starting values in the limits registry. Every per-person and per-company operating row takes a company override and is tuned from PostHog.
 
-**The cost promise.** An agent's call starts its company's server if needed and keeps it for a minute after the call settles, nested work and cleanup included (`execution.company.agentIdle`, 60 s). A person's tab keeps it while they use it and for thirty minutes after (ten on a small box), and agent work never touches that clock. The task is released when no document holds it, no admitted work is in flight and both clocks have run out. An agent calling less than once a minute pays about a second to start each time; one calling more often keeps the server running, like a tab someone is using. No polling interval is imposed. With nobody's tab open, a company whose agents call every five minutes costs about $10 a month in task time, every fifteen minutes about $3.40 and hourly about $0.85; calling every minute or more often keeps it running, about $36. These figures are for a full box; a small box has half its CPU. Agents take spares like anyone. A person landing on Home or All patches readies their company's server and the three tier 2 tools they open most, in the background, so the first open is quick: it holds the server for three minutes (`execution.prewarm.window`) without starting either clock, and takes a spare only while another stays ready. A server it started that nobody used in that time is released at once.
+**The cost promise.** An agent's call starts its company's server if needed and keeps it for a minute after the call settles, nested work and cleanup included (`execution.company.agentIdle`, 60 s). A person's tab keeps it while they use it and for two minutes after, and agent work never touches that clock. The task is released when no document holds it, no admitted work is in flight and both clocks have run out. An agent calling less than once a minute pays about a second to start each time; one calling more often keeps the server running, like a tab someone is using. No polling interval is imposed. With nobody's tab open, a company whose agents call every five minutes costs about $10 a month in task time, every fifteen minutes about $3.40 and hourly about $0.85; calling every minute or more often keeps it running, about $36. These figures are for a full box; a small box has half its CPU. Agents take spares like anyone. A person landing on Home or All patches readies their company's server and the three tier 2 tools they open most, in the background, so the first open is quick: it holds the server for three minutes (`execution.prewarm.window`) without starting either clock, and takes a spare only while another stays ready. A server it started that nobody used in that time is released at once.
 
 Tier 2's admission rule is: **Patchy admits new work while a viewer has the patch open or their agent is calling it.** Already-admitted work finishes after departure.
 

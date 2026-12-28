@@ -81,7 +81,7 @@ How much of Fargate a company task has, decided each time its company claims one
 _Avoid_: tier (the runtime tiers), plan, account kind
 
 **Small box**:
-A company task at half a vCPU with the full box's memory, for a company with exactly one active member while the fleet's small-boxes switch is on; it is off by default. Guests never count. A team never gets one, a one-member company takes a full spare when no small one is ready, and a small box is released ten minutes after its last tab lets go rather than thirty.
+A company task at half a vCPU with the full box's memory, for a company with exactly one active member while the fleet's small-boxes switch is on; it is off by default. Guests never count. A team never gets one, a one-member company takes a full spare when no small one is ready.
 _Avoid_: solo account, individual plan, personal workspace
 
 **Spare**:
@@ -93,7 +93,7 @@ Assigning a spare to one company, and ending that assignment after fencing admis
 _Avoid_: publish, process load, connection checkout
 
 **Agent idle**:
-The minute after an agent's last call settles for which a company task stays bound when no document holds it; a person's tab holds it while they use it and for thirty minutes after (ten on a small box), on a clock agent work never touches.
+The minute after an agent's last call settles for which a company task stays bound when no document holds it; a person's tab holds it while they use it and for two minutes after, on a clock agent work never touches.
 _Avoid_: keep-alive, polling window, wake (Runtime's post-commit hint)
 
 **Housekeeping lease**:
