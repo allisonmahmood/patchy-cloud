@@ -1,0 +1,1359 @@
+<!doctype html>
+<!-- Throwaway UI prototype for #1804. Question: does reviewing an artifact, publishing it,
+     and opening it in a private cloud explain Patchy? One candidate, per the user's brief. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
+    />
+    <title>Build it. Put it live. — Patchy demo</title>
+    <style>
+      :root {
+        --paper: #fffdf4;
+        --surface: #fffefa;
+        --ink: #12110f;
+        --text: #36332d;
+        --muted: #5e5950;
+        --line: #d9d7cf;
+        --blue: #1263e6;
+        --green: #2f6a17;
+        --green-bg: #eff9e8;
+        --amber: #fff7e4;
+        --red: #9a1d0c;
+        --radius: 10px;
+        --lift: 2px 2px 0 var(--ink);
+        font-family:
+          Inter,
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+        color: var(--ink);
+        background: var(--paper);
+        font-size: 15px;
+        line-height: 1.5;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background:
+          linear-gradient(125deg, #eaf2ff66, transparent 48%, #e2f2d966),
+          linear-gradient(#12110f05 1px, transparent 1px),
+          linear-gradient(90deg, #12110f05 1px, transparent 1px);
+        background-size:
+          auto,
+          24px 24px,
+          24px 24px;
+        min-height: 100vh;
+      }
+      button,
+      input,
+      textarea,
+      select {
+        font: inherit;
+      }
+      button,
+      a,
+      input,
+      textarea,
+      select,
+      summary {
+        -webkit-tap-highlight-color: transparent;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      button,
+      a {
+        touch-action: manipulation;
+      }
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible,
+      select:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 4px;
+      }
+      button {
+        min-height: 42px;
+        border: 1px solid var(--ink);
+        border-radius: 6px;
+        background: var(--surface);
+        padding: 9px 15px;
+        color: var(--ink);
+        font-weight: 600;
+      }
+      button.primary {
+        background: var(--blue);
+        color: white;
+        box-shadow: var(--lift);
+      }
+      button.quiet {
+        border-color: transparent;
+        background: transparent;
+        box-shadow: none;
+      }
+      button.small {
+        min-height: 34px;
+        padding: 5px 10px;
+        font-size: 13px;
+      }
+      a {
+        color: #093b92;
+        text-underline-offset: 3px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(30px, 4vw, 43px);
+        line-height: 1.13;
+        letter-spacing: -1.6px;
+        font-weight: 800;
+        max-width: 660px;
+      }
+      h2 {
+        font-size: 25px;
+        line-height: 1.22;
+        letter-spacing: -0.7px;
+      }
+      h3 {
+        font-size: 16px;
+      }
+      p {
+        color: var(--text);
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .meta {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .mono,
+      code {
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12px;
+      }
+      .eyebrow {
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        display: inline-block;
+        border-radius: 50%;
+        background: var(--green);
+      }
+      .site-head {
+        max-width: 1240px;
+        margin: auto;
+        padding: 24px 30px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+      }
+      .brand {
+        font-size: 21px;
+        font-weight: 800;
+        letter-spacing: -0.7px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .glyph {
+        display: grid;
+        place-items: center;
+        background: #ffbf35;
+        border: 1px solid var(--ink);
+        border-radius: 6px;
+        width: 32px;
+        height: 32px;
+        box-shadow: var(--lift);
+        font-size: 23px;
+        font-weight: 800;
+      }
+      .head-right {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+      }
+      .prototype-tag {
+        font-size: 12px;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 4px 8px;
+        background: var(--surface);
+      }
+      main {
+        max-width: 1180px;
+        margin: 8px auto 0;
+        padding: 0 24px 48px;
+      }
+      .hero {
+        display: flex;
+        justify-content: space-between;
+        gap: 30px;
+        align-items: flex-end;
+        margin: 30px 0 28px;
+      }
+      .hero p {
+        max-width: 440px;
+        line-height: 1.6;
+        margin-top: 16px;
+      }
+      .session-note {
+        max-width: 225px;
+        font-size: 13px;
+        padding-left: 18px;
+        border-left: 2px solid #ffbf35;
+        color: var(--muted);
+      }
+      .journey {
+        display: flex;
+        gap: 0;
+        list-style: none;
+        padding: 0;
+        margin: 0 0 22px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface);
+        overflow: hidden;
+      }
+      .journey li {
+        flex: 1;
+      }
+      .journey button {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        width: 100%;
+        height: 70px;
+        text-align: left;
+        padding: 12px 22px;
+        border: 0;
+        border-right: 1px solid var(--line);
+        border-radius: 0;
+        background: transparent;
+        font-weight: 600;
+      }
+      .journey li:last-child button {
+        border-right: 0;
+      }
+      .journey button[aria-current="step"] {
+        background: #ffeec4;
+      }
+      .step-number {
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        border: 1px solid var(--ink);
+        border-radius: 50%;
+        width: 26px;
+        height: 26px;
+        font-size: 12px;
+      }
+      .journey .meta {
+        display: block;
+        font-weight: 400;
+      }
+      .workspace {
+        border: 1px solid var(--ink);
+        border-radius: 12px;
+        background: var(--surface);
+        overflow: hidden;
+        box-shadow: 4px 4px 0 #12110f0d;
+        min-height: 490px;
+      }
+      .workspace-top {
+        padding: 14px 22px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 14px;
+        background: #f6f4eb;
+      }
+      .workspace-name {
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .avatar {
+        width: 25px;
+        height: 25px;
+        background: #cfe4ff;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        display: inline-grid;
+        place-items: center;
+        font-weight: 700;
+        font-size: 11px;
+      }
+      .workspace-body {
+        padding: 30px;
+      }
+      .split {
+        display: grid;
+        grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.75fr);
+        gap: 36px;
+      }
+      .stack {
+        display: grid;
+        gap: 20px;
+      }
+      .lede {
+        margin: 10px 0 24px;
+        color: var(--muted);
+        max-width: 540px;
+      }
+      .field {
+        display: grid;
+        gap: 7px;
+        margin: 0 0 18px;
+      }
+      .field label {
+        font-weight: 600;
+        font-size: 13px;
+      }
+      input,
+      textarea,
+      select {
+        width: 100%;
+        padding: 10px 12px;
+        min-height: 42px;
+        background: white;
+        color: var(--ink);
+        border: 1px solid #94938d;
+        border-radius: 6px;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 116px;
+        line-height: 1.6;
+      }
+      .template-prompt {
+        background: #fffaea;
+        border: 1px solid #f0d49a;
+        padding: 14px 16px;
+        border-radius: 7px;
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .artifact {
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        align-self: start;
+        overflow: hidden;
+      }
+      .artifact-head {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding: 20px;
+        background: #f6f4eb;
+        border-bottom: 1px solid var(--line);
+      }
+      .file-icon {
+        display: grid;
+        place-items: center;
+        width: 42px;
+        height: 48px;
+        background: white;
+        border: 1px solid var(--ink);
+        border-radius: 5px;
+        font:
+          700 13px ui-monospace,
+          monospace;
+      }
+      .artifact-body {
+        padding: 20px;
+      }
+      .fact {
+        display: flex;
+        justify-content: space-between;
+        gap: 18px;
+        margin-bottom: 12px;
+        font-size: 13px;
+      }
+      .fact:last-child {
+        margin-bottom: 0;
+      }
+      .checklist {
+        list-style: none;
+        padding: 0;
+        margin: 22px 0 0;
+        display: grid;
+        gap: 12px;
+        font-size: 13px;
+      }
+      .checklist li {
+        display: flex;
+        gap: 9px;
+      }
+      .tick {
+        color: var(--green);
+        font-weight: 700;
+      }
+      .notice {
+        padding: 14px 16px;
+        border: 1px solid #f0d49a;
+        border-radius: 6px;
+        background: var(--amber);
+        font-size: 14px;
+        margin-bottom: 20px;
+      }
+      .notice.error {
+        color: var(--red);
+        background: #fdf0eb;
+        border-color: #efc2b4;
+      }
+      .notice.success {
+        color: var(--green);
+        background: var(--green-bg);
+        border-color: #c7e3b5;
+      }
+      .notice p {
+        color: inherit;
+      }
+      .status {
+        border: 1px solid #c7e3b5;
+        border-radius: 5px;
+        background: var(--green-bg);
+        color: var(--green);
+        font-size: 12px;
+        padding: 3px 8px;
+        white-space: nowrap;
+      }
+      .status.draft {
+        background: #fff7e4;
+        border-color: #f0d49a;
+        color: #8a5300;
+      }
+      .package-label {
+        font-size: 12px;
+        border: 1px solid var(--line);
+        padding: 3px 7px;
+        border-radius: 4px;
+        background: white;
+        white-space: nowrap;
+      }
+      .summary-card {
+        padding: 22px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #fffaea;
+        margin-bottom: 24px;
+      }
+      .summary-card h3 {
+        margin-bottom: 8px;
+      }
+      .destination {
+        border: 1px solid var(--ink);
+        border-radius: 8px;
+        padding: 18px;
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        margin-bottom: 24px;
+        background: #eaf5ff66;
+      }
+      .destination .glyph {
+        background: #cdeebb;
+        box-shadow: none;
+        font-size: 18px;
+      }
+      .rule {
+        border: 0;
+        border-top: 1px solid var(--line);
+        margin: 24px 0;
+      }
+      .cloud {
+        display: grid;
+        grid-template-columns: 190px minmax(0, 1fr);
+        min-height: 430px;
+      }
+      .rail {
+        border-right: 1px solid var(--line);
+        background: #fffaea;
+        padding: 24px 15px;
+      }
+      .rail button {
+        width: 100%;
+        text-align: left;
+        margin-bottom: 7px;
+        border-color: transparent;
+        background: transparent;
+        font-weight: 500;
+      }
+      .rail button.selected {
+        background: #ffeec4;
+        border-color: #f0d49a;
+      }
+      .rail .meta {
+        padding: 12px 10px;
+      }
+      .cloud-content {
+        padding: 28px;
+        min-width: 0;
+      }
+      .page-title {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 18px;
+        margin-bottom: 24px;
+      }
+      .page-title p {
+        margin-top: 8px;
+      }
+      .tool-row {
+        border: 1px solid var(--line);
+        padding: 20px;
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+      }
+      .tool-row h3 {
+        margin-bottom: 6px;
+      }
+      .tool-mark {
+        width: 46px;
+        height: 46px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--ink);
+        border-radius: 8px;
+        background: #cfe4ff;
+        font-weight: 700;
+        font-size: 21px;
+      }
+      .tool-row-title {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+      }
+      .address {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 14px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: #f6f4eb;
+        padding: 13px 15px;
+        margin: 20px 0;
+        overflow-wrap: anywhere;
+      }
+      .address a {
+        font:
+          13px ui-monospace,
+          monospace;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+        margin-bottom: 22px;
+      }
+      .stat {
+        border-left: 2px solid var(--line);
+        padding: 3px 0 3px 14px;
+      }
+      .stat strong {
+        display: block;
+        font-size: 25px;
+        line-height: 1.3;
+        letter-spacing: -0.8px;
+      }
+      .stat span {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .toolbar {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        margin-bottom: 18px;
+        flex-wrap: wrap;
+      }
+      .toolbar label {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .toolbar select {
+        width: auto;
+        min-width: 155px;
+      }
+      .table-wrap {
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        font-size: 13px;
+      }
+      th {
+        padding: 12px 14px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 500;
+        background: #f6f4eb;
+        white-space: nowrap;
+      }
+      td {
+        padding: 14px;
+        border-top: 1px solid var(--line);
+        vertical-align: middle;
+      }
+      td:first-child {
+        font-weight: 600;
+        min-width: 160px;
+      }
+      .cost {
+        white-space: nowrap;
+      }
+      td select {
+        min-width: 122px;
+        padding: 6px 9px;
+        min-height: 34px;
+        font-size: 12px;
+      }
+      .department {
+        display: block;
+        font-size: 12px;
+        color: var(--muted);
+        font-weight: 400;
+      }
+      .empty {
+        text-align: center;
+        padding: 35px;
+        color: var(--muted);
+      }
+      details.add-request {
+        border: 1px solid var(--line);
+        padding: 15px 18px;
+        border-radius: 7px;
+        margin-top: 18px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .form-grid {
+        display: grid;
+        grid-template-columns: 2fr 1fr 1fr;
+        gap: 12px;
+        margin-top: 20px;
+      }
+      .form-grid .field {
+        margin-bottom: 14px;
+      }
+      .personas {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 14px 18px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        margin-top: 24px;
+        background: #f6f4eb;
+      }
+      .personas .meta {
+        margin-right: auto;
+      }
+      .personas button[aria-pressed="true"] {
+        background: var(--ink);
+        color: var(--paper);
+      }
+      .access-door {
+        text-align: center;
+        padding: 52px 20px;
+      }
+      .door-icon {
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--ink);
+        border-radius: 12px;
+        background: #fff7e4;
+        font-size: 27px;
+        width: 64px;
+        height: 64px;
+        margin: 0 auto 22px;
+        box-shadow: var(--lift);
+      }
+      .access-door p {
+        max-width: 410px;
+        margin: 12px auto 25px;
+      }
+      .version-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .version-list li {
+        border-top: 1px solid var(--line);
+        padding: 18px 0;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+      }
+      .version-list li:first-child {
+        border-top: 0;
+      }
+      .version-list h3 {
+        margin-bottom: 4px;
+      }
+      .bottom-note {
+        display: flex;
+        gap: 24px;
+        justify-content: space-between;
+        padding: 18px 2px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .prototype-controls {
+        border-top: 1px solid var(--line);
+        padding-top: 18px;
+        margin-top: 8px;
+        font-size: 12px;
+      }
+      .prototype-controls summary {
+        font-size: 12px;
+        color: var(--muted);
+        font-weight: 400;
+      }
+      .controls-body {
+        display: grid;
+        gap: 15px;
+        margin-top: 18px;
+      }
+      .controls-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .check input {
+        width: auto;
+        min-height: 0;
+      }
+      .inspector {
+        white-space: pre-wrap;
+        background: #f6f4eb;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 14px;
+        margin: 0;
+        font:
+          12px/1.7 ui-monospace,
+          monospace;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+      @media (hover: hover) {
+        button:not(:disabled):hover {
+          background: #f6f4eb;
+        }
+        button.primary:not(:disabled):hover {
+          background: #0f56c9;
+        }
+        .rail button:hover {
+          background: #ffeec4;
+        }
+        .personas button[aria-pressed="true"]:hover {
+          background: var(--ink);
+        }
+      }
+      @media (max-width: 760px) {
+        .site-head {
+          padding: 20px;
+        }
+        .hero {
+          display: block;
+          margin-top: 22px;
+        }
+        .session-note {
+          max-width: none;
+          margin-top: 22px;
+        }
+        .journey button {
+          padding: 12px;
+          gap: 8px;
+          font-size: 13px;
+          height: 66px;
+        }
+        .journey .meta {
+          font-size: 11px;
+        }
+        .split {
+          grid-template-columns: 1fr;
+          gap: 24px;
+        }
+        .workspace-body {
+          padding: 22px;
+        }
+        .artifact {
+          width: 100%;
+        }
+        .cloud {
+          grid-template-columns: 1fr;
+        }
+        .rail {
+          display: flex;
+          gap: 5px;
+          padding: 10px;
+          border-right: 0;
+          border-bottom: 1px solid var(--line);
+        }
+        .rail button {
+          width: auto;
+          margin: 0;
+          font-size: 13px;
+        }
+        .rail .meta {
+          display: none;
+        }
+        .cloud-content {
+          padding: 22px;
+        }
+        .page-title {
+          flex-wrap: wrap;
+        }
+        .form-grid {
+          grid-template-columns: 1fr;
+        }
+        .bottom-note {
+          flex-direction: column;
+          gap: 8px;
+        }
+        .tool-row {
+          align-items: flex-start;
+          flex-direction: column;
+        }
+        .prototype-tag {
+          display: none;
+        }
+        main {
+          padding: 0 16px 30px;
+        }
+        .workspace-top {
+          padding: 12px 16px;
+        }
+        .workspace-name {
+          font-size: 12px;
+        }
+        .personas .meta {
+          width: 100%;
+        }
+        .stats {
+          gap: 8px;
+        }
+        .stat {
+          padding-left: 10px;
+        }
+        .stat strong {
+          font-size: 22px;
+        }
+      }
+      @media (max-width: 420px) {
+        .journey button {
+          align-items: flex-start;
+          gap: 6px;
+          padding: 11px 8px;
+        }
+        .step-number {
+          width: 21px;
+          height: 21px;
+          font-size: 10px;
+        }
+        .journey .meta {
+          display: none;
+        }
+        .workspace-body,
+        .cloud-content {
+          padding: 18px;
+        }
+        .head-right {
+          gap: 0;
+        }
+        .page-title h2 {
+          font-size: 23px;
+        }
+        .address {
+          flex-wrap: wrap;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="site-head">
+      <div class="brand">
+        <span class="glyph" aria-hidden="true">p</span>Patchy<span class="prototype-tag"
+          >Interactive demo</span
+        >
+      </div>
+      <div class="head-right">
+        <span class="meta">No account needed</span
+        ><button id="reset" class="quiet small">Start over</button>
+      </div>
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="headline">
+        <div>
+          <div class="eyebrow"><span class="dot"></span>Your idea, at your team’s fingertips</div>
+          <h1 id="headline">Build it. Put it live.<br />Let your team use it.</h1>
+          <p>
+            Take a small tool from an idea to a place in your company’s cloud. Then open it as
+            someone on your team.
+          </p>
+        </div>
+        <aside class="session-note">
+          A private practice run.<br />Sample company, sample data.<br />Nothing is saved to Patchy.
+        </aside>
+      </section>
+      <nav aria-label="Demo journey"><ol class="journey" id="journey"></ol></nav>
+      <section class="workspace" aria-label="Interactive company cloud demonstration">
+        <div class="workspace-top">
+          <div class="workspace-name">
+            <span class="avatar">B</span>Brightline <span class="muted">/ Demo company</span>
+          </div>
+          <span class="package-label" id="session-label">Private session</span>
+        </div>
+        <div id="content"></div>
+      </section>
+      <div class="bottom-note">
+        <span>Prototype B · Temporary tier 1 publication</span
+        ><span>Build, publishing, and access checks are simulated. Tool interactions work.</span>
+      </div>
+      <details class="prototype-controls">
+        <summary>Prototype controls and state</summary>
+        <div class="controls-body">
+          <p class="meta">
+            Review controls, outside the product experience. No requests leave this page.
+          </p>
+          <div class="controls-row">
+            <label class="check"
+              ><input id="fail-publish" type="checkbox" />Fail the next publication</label
+            ><button id="expire" class="small">Expire session now</button
+            ><button id="show-history" class="small">Inspect versions</button>
+          </div>
+          <pre id="state" class="inspector"></pre>
+        </div>
+      </details>
+      <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+    </main>
+    <script>
+      const initialRows = () => [
+        {
+          id: 1,
+          item: "A second monitor",
+          owner: "Maya",
+          department: "Design",
+          cost: 240,
+          status: "Waiting"
+        },
+        {
+          id: 2,
+          item: "A standing desk",
+          owner: "Jordan",
+          department: "Sales",
+          cost: 480,
+          status: "Waiting"
+        },
+        {
+          id: 3,
+          item: "Noise-cancelling headphones",
+          owner: "Rae",
+          department: "Engineering",
+          cost: 180,
+          status: "Approved"
+        }
+      ];
+      let session, expiryTimer;
+      const content = document.querySelector("#content");
+      const escape = (value) =>
+        String(value).replace(
+          /[&<>"']/g,
+          (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]
+        );
+      const money = (amount) =>
+        new Intl.NumberFormat("en-US", {
+          style: "currency",
+          currency: "USD",
+          maximumFractionDigits: 0
+        }).format(amount);
+      function announce(message) {
+        document.querySelector("#announcement").textContent = message;
+      }
+      function fresh() {
+        clearTimeout(expiryTimer);
+        session = {
+          view: "build",
+          draft: null,
+          versions: [],
+          published: null,
+          rows: initialRows(),
+          persona: "owner",
+          filter: "All",
+          department: "All",
+          expired: false,
+          message: null,
+          failNext: false,
+          nextId: 4
+        };
+        document.querySelector("#fail-publish").checked = false;
+        expiryTimer = setTimeout(expire, 15 * 60 * 1000);
+        history.replaceState(null, "", location.pathname + location.search + "#build");
+        render();
+      }
+      function expire() {
+        session.expired = true;
+        session.message = null;
+        render();
+        announce("This demo session has ended. Start a fresh demo to try again.");
+      }
+      function navigate(view) {
+        if (session.expired) return;
+        session.view = view;
+        session.message = null;
+        history.replaceState(
+          null,
+          "",
+          location.pathname +
+            location.search +
+            "#" +
+            (view === "tool" ? "cloud/equipment-requests" : view)
+        );
+        render();
+        content.querySelector("h2")?.focus();
+      }
+      function state() {
+        const { view, draft, versions, published, persona, rows, expired, failNext } = session;
+        document.querySelector("#state").textContent = JSON.stringify(
+          {
+            phase: view,
+            draftRevision: draft?.revision ?? null,
+            publishedVersion: published?.number ?? null,
+            versions: versions.map((v) => ({
+              number: v.number,
+              departmentFilter: v.departmentFilter
+            })),
+            samplePersona: persona,
+            requests: rows.length,
+            expired,
+            failNextPublication: failNext,
+            storage: "memory only",
+            build: "simulated",
+            publication: "simulated",
+            authorization: "simulated"
+          },
+          null,
+          2
+        );
+      }
+      function message() {
+        return session.message
+          ? `<div class="notice ${session.message.kind}" role="${session.message.kind === "error" ? "alert" : "status"}">${escape(session.message.text)}</div>`
+          : "";
+      }
+      function render() {
+        const step = session.view === "build" ? 1 : session.view === "publish" ? 2 : 3;
+        document.querySelector("#journey").innerHTML = [
+          ["build", "Build a tool", "One small idea"],
+          ["publish", "Put it live", "Review & publish"],
+          ["cloud", "Use it together", "Your private cloud"]
+        ]
+          .map(
+            ([view, title, sub], i) =>
+              `<li><button data-nav="${view}" ${step === i + 1 ? 'aria-current="step"' : ""} ${(i === 1 && !session.draft) || (i === 2 && !session.published) || session.expired ? "disabled" : ""}><span class="step-number">${step > i + 1 ? "✓" : i + 1}</span><span>${title}<span class="meta">${sub}</span></span></button></li>`
+          )
+          .join("");
+        document.querySelector("#session-label").textContent = session.expired
+          ? "Session ended"
+          : "Private session · 15-minute demo";
+        if (session.expired) {
+          content.innerHTML = `<div class="access-door"><div class="door-icon" aria-hidden="true">↗</div><h2 tabindex="-1">That was your practice cloud.</h2><p>This demo session has ended. Its address no longer opens a tool here. Start fresh to build another one.</p><button class="primary" data-action="reset">Start a fresh demo</button><p class="meta">This prototype keeps data in this tab’s memory only. It is not a production deletion or security demonstration.</p></div>`;
+          state();
+          return;
+        }
+        if (session.view === "build") renderBuild();
+        else if (session.view === "publish") renderPublish();
+        else renderCloud();
+        state();
+      }
+      function artifact() {
+        return `<aside class="artifact"><div class="artifact-head"><div class="file-icon" aria-hidden="true">&lt;/&gt;</div><div><strong>${session.draft ? "Ready to publish" : "A small, self-contained page"}</strong><div class="meta">Tier 1 · Frontend only</div></div></div><div class="artifact-body"><div class="fact"><span class="muted">File</span><code>index.html</code></div><div class="fact"><span class="muted">Bundle</span><span>HTML + styles + script</span></div><div class="fact"><span class="muted">Data</span><span>Sample requests</span></div><div class="fact"><span class="muted">Draft revision</span><span>${session.draft ? "r" + session.draft.revision : "Not built yet"}</span></div><ul class="checklist"><li><span class="tick">✓</span>No account or setup</li><li><span class="tick">✓</span>No external connections</li><li><span class="tick">✓</span>Private to this demo session</li></ul></div></aside>`;
+      }
+      function renderBuild() {
+        const draft = session.draft;
+        content.innerHTML = `<div class="workspace-body"><div class="split"><div><div class="eyebrow">01 / Build</div><h2 tabindex="-1">Start with something useful.</h2><p class="lede">Imagine asking your agent for a tool. We’ll prepare a small equipment-request tracker for this practice run.</p>${message()}<form id="build-form"><div class="field"><label for="tool-name">What should we call it?</label><input id="tool-name" name="name" maxlength="60" value="${escape(draft?.title ?? "Equipment requests")}" required /></div><div class="field"><label for="brief">Your request</label><textarea id="brief" name="brief" maxlength="500" required>Build an equipment request tracker with the item, owner, cost, and approval status.</textarea><span class="meta">This mock supports one equipment-request tracker. No live model is connected.</span></div><div class="actions"><button class="${draft ? "" : "primary"}" type="submit">${draft ? "Rebuild draft" : "Build the tool"}</button>${draft ? '<button class="primary" type="button" data-nav="publish">Review & publish →</button>' : ""}</div></form>${draft ? `<hr class="rule"/><h3>A working draft, not live yet.</h3><p class="meta" style="margin:8px 0 15px">r${draft.revision} · ${draft.departmentFilter ? "Includes department filtering" : "Item, owner, cost, and status"}. Changes stay in the draft until you publish.</p><div class="template-prompt">${escape(draft.title)}<br/><span class="meta">${session.rows.length} sample requests · ${session.rows.filter((r) => r.status === "Waiting").length} waiting</span></div><div class="actions" style="margin-top:16px"><button class="small" data-action="toggle-department">${draft.departmentFilter ? "Remove department filter" : "Add a department filter"}</button></div>` : ""}</div>${artifact()}</div></div>`;
+      }
+      function renderPublish() {
+        const draft = session.draft;
+        if (!draft) {
+          session.view = "build";
+          render();
+          return;
+        }
+        content.innerHTML = `<div class="workspace-body"><div class="split"><div><div class="eyebrow">02 / Deploy</div><h2 tabindex="-1">Give your tool a home.</h2><p class="lede">Publishing makes a specific version available to your company. You can keep building without changing what everyone is using.</p>${message()}<div class="destination"><span class="glyph" aria-hidden="true">B</span><div><strong>Brightline’s private cloud</strong><div class="meta">Demo destination · Company access</div></div></div><div class="summary-card"><h3>${escape(draft.title)}</h3><p class="meta">Draft r${draft.revision} ${draft.departmentFilter ? "· Department filter included" : ""}</p><hr class="rule"/><div class="fact"><span class="muted">Who can open it</span><strong>People at Brightline</strong></div><div class="fact"><span class="muted">Who cannot</span><span>People outside the company</span></div><div class="fact"><span class="muted">This publication</span><span>Version ${session.versions.length + 1}</span></div></div><div class="actions"><button class="primary" data-action="publish">${session.published ? "Publish an update" : "Publish to private cloud"} →</button><button class="quiet" data-nav="build">Back to draft</button></div><p class="meta" style="margin-top:18px">This is a simulated publication. Nothing is uploaded, and no real cloud account is created.</p></div>${artifact()}</div></div>`;
+      }
+      function renderCloud() {
+        const live = session.published;
+        if (!live) {
+          session.view = "build";
+          render();
+          return;
+        }
+        const view = session.view;
+        let inner = "";
+        if (view === "tool") inner = renderTool(live);
+        else if (view === "versions")
+          inner = `<div class="page-title"><div><div class="eyebrow">Publication history</div><h2 tabindex="-1">A version you can go back to.</h2><p class="meta">Switching versions changes the tool, not its sample requests.</p></div><button class="quiet small" data-nav="cloud">Back to cloud</button></div>${message()}<ul class="version-list">${[
+            ...session.versions
+          ]
+            .reverse()
+            .map(
+              (v) =>
+                `<li><div><h3>Version ${v.number} ${live.number === v.number ? '<span class="status">Live</span>' : ""}</h3><div class="meta">${escape(v.title)} · ${v.departmentFilter ? "Department filter" : "Basic tracker"} · Draft r${v.revision}</div></div>${live.number === v.number ? "" : `<button class="small" data-rollback="${v.number}">Use this version</button>`}</li>`
+            )
+            .join(
+              ""
+            )}</ul><p class="meta" style="margin-top:25px">Version history and rollback are simulated in this tab. Real company publication is outside this mock.</p>`;
+        else
+          inner = `<div class="eyebrow"><span class="dot"></span>03 / Your private cloud</div><div class="page-title"><div><h2 tabindex="-1">One place for your team’s tools.</h2><p class="muted">You built it. Now people at Brightline can open it.</p></div><button class="small" data-nav="build">Edit your tool</button></div>${message()}<div class="tool-row"><div class="tool-row-title"><div class="tool-mark" aria-hidden="true">↗</div><div><h3>${escape(live.title)}</h3><div class="meta">Version ${live.number} · Published by you</div><div class="meta">Company only · Temporary demo</div></div></div><button class="primary" data-nav="tool">Open tool →</button></div><div class="address"><div><div class="meta">Your temporary demo address</div><a href="#cloud/equipment-requests" data-nav="tool">demo / brightline / equipment-requests</a></div><span class="status">Live in demo</span></div><p class="meta">This local demo address works only in this tab. It is not a public link or a real Patchy publication.</p><hr class="rule"/><h3>Make it your company’s.</h3><p class="muted" style="margin:8px 0 15px">In Patchy, your own agent builds and publishes tools. Your company gets a private place to use them together.</p><a href="https://accounts.patchyhq.com/waitlist" rel="noreferrer">Join the Patchy beta →</a>`;
+        content.innerHTML = `<div class="cloud"><aside class="rail" aria-label="Demo workspace"><div class="meta">Brightline</div><button class="${view === "cloud" ? "selected" : ""}" data-nav="cloud">⌂ &nbsp; Your cloud</button><button class="${view === "tool" ? "selected" : ""}" data-nav="tool">↗ &nbsp; Your tool</button><button class="${view === "versions" ? "selected" : ""}" data-nav="versions">↶ &nbsp; Versions</button><div class="meta" style="margin-top:28px">One company.<br/>One place to open things.</div></aside><div class="cloud-content">${inner}</div></div>`;
+      }
+      function renderTool(live) {
+        const personas = `<div class="personas"><span class="meta">Try access as a sample person</span>${[
+          ["owner", "You · Owner"],
+          ["teammate", "Sam · Colleague"],
+          ["outsider", "Alex · Outside Brightline"]
+        ]
+          .map(
+            ([id, label]) =>
+              `<button class="small" data-persona="${id}" aria-pressed="${session.persona === id}">${label}</button>`
+          )
+          .join("")}</div>`;
+        if (session.persona === "outsider")
+          return `<div class="access-door"><div class="door-icon" aria-hidden="true">⌁</div><h2 tabindex="-1">This tool is for Brightline.</h2><p>Alex is outside the company and cannot open this tool. A link alone does not give someone access.</p><button data-persona="teammate" class="primary">Open as Sam at Brightline</button><p class="meta">Sample-person simulation. This prototype does not authenticate anyone.</p></div>${personas}`;
+        const rows = session.rows.filter(
+          (r) =>
+            (session.filter === "All" || r.status === session.filter) &&
+            (!live.departmentFilter ||
+              session.department === "All" ||
+              r.department === session.department)
+        );
+        return `<div class="page-title"><div><div class="eyebrow"><span class="dot"></span>Brightline / Company only</div><h2 tabindex="-1">${escape(live.title)}</h2><p class="meta">Live version ${live.number} · ${session.persona === "owner" ? "You are the owner" : "Sam can use this tool as a colleague"}</p></div>${session.persona === "owner" ? '<button class="small" data-nav="build">Edit draft</button>' : ""}</div>${message()}<div class="stats"><div class="stat"><strong>${session.rows.filter((r) => r.status === "Waiting").length}</strong><span>waiting for approval</span></div><div class="stat"><strong>${money(session.rows.filter((r) => r.status === "Waiting").reduce((a, r) => a + r.cost, 0))}</strong><span>requested</span></div><div class="stat"><strong>${session.rows.filter((r) => r.status === "Approved").length}</strong><span>approved</span></div></div><div class="toolbar"><label for="status-filter">Show</label><select id="status-filter">${["All", "Waiting", "Approved", "Declined"].map((s) => `<option ${session.filter === s ? "selected" : ""} value="${s}">${s === "All" ? "All requests" : s}</option>`).join("")}</select>${live.departmentFilter ? `<label for="department-filter">Department</label><select id="department-filter">${["All", "Design", "Sales", "Engineering"].map((s) => `<option ${session.department === s ? "selected" : ""}>${s}</option>`).join("")}</select>` : ""}</div><div class="table-wrap"><table><caption class="sr-only">Sample equipment requests</caption><thead><tr><th scope="col">Request</th><th scope="col">Owner</th><th scope="col">Cost</th><th scope="col">Status</th></tr></thead><tbody>${rows.length ? rows.map((r) => `<tr><td>${escape(r.item)}${live.departmentFilter ? `<span class="department">${escape(r.department)}</span>` : ""}</td><td>${escape(r.owner)}</td><td class="cost">${money(r.cost)}</td><td><select aria-label="Status of ${escape(r.item)}" data-status="${r.id}">${["Waiting", "Approved", "Declined"].map((s) => `<option ${s === r.status ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("") : '<tr><td colspan="4" class="empty">No requests match these filters.</td></tr>'}</tbody></table></div><details class="add-request"><summary>Add an equipment request</summary><form id="request-form"><div class="form-grid"><div class="field"><label for="request-item">Item</label><input id="request-item" name="item" maxlength="80" placeholder="A desk lamp" required/></div><div class="field"><label for="request-cost">Cost in USD</label><input id="request-cost" name="cost" type="number" min="1" max="10000" step="1" value="65" required/></div><div class="field"><label for="request-department">Department</label><select id="request-department" name="department"><option>Design</option><option>Sales</option><option>Engineering</option></select></div></div><button type="submit" class="primary small">Add request</button></form></details><p class="meta" style="margin-top:16px">Try adding a request or changing an approval. These sample-data interactions work, and stay in this tab.</p>${personas}`;
+      }
+      content.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (session.expired) return;
+        const data = new FormData(event.target);
+        if (event.target.id === "build-form") {
+          const brief = String(data.get("brief")).toLowerCase();
+          if (
+            !/equipment|request|tracker/.test(brief) ||
+            /integration|salesforce|database|crm|webhook|email|payment|upload/.test(brief)
+          ) {
+            session.message = {
+              kind: "error",
+              text: "This practice run supports an equipment-request tracker with sample data. Try the example request. No tool was changed."
+            };
+            render();
+            return;
+          }
+          session.draft = {
+            title: String(data.get("name")).trim() || "Equipment requests",
+            revision: (session.draft?.revision ?? 0) + 1,
+            departmentFilter: session.draft?.departmentFilter ?? false
+          };
+          session.message = {
+            kind: "success",
+            text: "Your draft is ready. Review the package, then publish it to the demo cloud."
+          };
+          render();
+          announce("Draft prepared. Review and publish is available.");
+        }
+        if (event.target.id === "request-form") {
+          const item = String(data.get("item")).trim();
+          const cost = Number(data.get("cost"));
+          if (!item || !Number.isInteger(cost) || cost < 1 || cost > 10000) return;
+          session.rows.push({
+            id: session.nextId++,
+            item,
+            owner: session.persona === "teammate" ? "Sam" : "You",
+            department: String(data.get("department")),
+            cost,
+            status: "Waiting"
+          });
+          session.filter = "All";
+          session.department = "All";
+          session.message = { kind: "success", text: "Request added to the demo tool." };
+          render();
+          announce("Equipment request added.");
+        }
+      });
+      document.addEventListener("click", (event) => {
+        const button = event.target.closest("button,a");
+        if (!button) return;
+        if (button.dataset.action === "reset" || button.id === "reset") {
+          fresh();
+          announce("Fresh demo started.");
+          return;
+        }
+        if (button.dataset.nav) {
+          event.preventDefault();
+          navigate(button.dataset.nav);
+          return;
+        }
+        if (session.expired) return;
+        if (button.dataset.action === "toggle-department") {
+          session.draft = {
+            ...session.draft,
+            revision: session.draft.revision + 1,
+            departmentFilter: !session.draft.departmentFilter
+          };
+          session.message = {
+            kind: "success",
+            text: "Draft updated. The currently published version is unchanged."
+          };
+          render();
+          return;
+        }
+        if (button.dataset.action === "publish") {
+          if (session.failNext) {
+            session.failNext = false;
+            document.querySelector("#fail-publish").checked = false;
+            session.message = {
+              kind: "error",
+              text: "Publication could not complete. Your draft is safe, and the live version is unchanged. Try publishing again."
+            };
+            render();
+            return;
+          }
+          const version = { ...session.draft, number: session.versions.length + 1 };
+          session.versions.push(version);
+          session.published = version;
+          session.view = "cloud";
+          session.persona = "owner";
+          session.message = {
+            kind: "success",
+            text: `Version ${version.number} is live in your demo cloud. Open it below.`
+          };
+          history.replaceState(null, "", location.pathname + location.search + "#cloud");
+          render();
+          announce("Published to the demo cloud. Open tool is available.");
+          return;
+        }
+        if (button.dataset.persona) {
+          session.persona = button.dataset.persona;
+          session.message = null;
+          render();
+          return;
+        }
+        if (button.dataset.rollback) {
+          session.published = session.versions.find(
+            (v) => v.number === Number(button.dataset.rollback)
+          );
+          session.message = {
+            kind: "success",
+            text: `Version ${session.published.number} is live again. Sample requests have not changed.`
+          };
+          render();
+          announce(session.message.text);
+          return;
+        }
+        if (button.id === "expire") expire();
+        if (button.id === "show-history" && session.published) navigate("versions");
+      });
+      document.addEventListener("change", (event) => {
+        if (event.target.id === "fail-publish") {
+          session.failNext = event.target.checked;
+          state();
+          return;
+        }
+        if (session.expired) return;
+        if (event.target.id === "status-filter") {
+          session.filter = event.target.value;
+          render();
+          document.querySelector("#status-filter").focus();
+        }
+        if (event.target.id === "department-filter") {
+          session.department = event.target.value;
+          render();
+          document.querySelector("#department-filter")?.focus();
+        }
+        if (event.target.dataset.status) {
+          const id = Number(event.target.dataset.status);
+          const row = session.rows.find((r) => r.id === id);
+          row.status = event.target.value;
+          session.message = null;
+          render();
+          document.querySelector(`[data-status="${id}"]`)?.focus();
+          announce(`${row.item} is now ${row.status}.`);
+        }
+      });
+      window.addEventListener("hashchange", () => {
+        if (session.expired) return;
+        const route = location.hash.slice(1);
+        const view = route === "cloud/equipment-requests" ? "tool" : route;
+        if (["build", "publish", "cloud", "versions", "tool"].includes(view)) navigate(view);
+      });
+      fresh();
+    </script>
+  </body>
+</html>
