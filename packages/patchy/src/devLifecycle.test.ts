@@ -692,6 +692,22 @@ it.live(
   { timeout: 45_000 }
 );
 
+/**
+ * Preloaded into `patchy refresh`: anything it removes from `patchy/_generated` stays gone for a
+ * second, long enough for the running session to build without it. Vite never watches a file its
+ * last build didn't find, so a refresh that leaves such a gap strands the page (#903).
+ */
+const slowRemovals = `data:text/javascript,${encodeURIComponent(`
+import { createRequire, syncBuiltinESMExports } from "node:module";
+const fs = createRequire("/")("node:fs/promises");
+const { rm } = fs;
+fs.rm = async (target, options) => {
+  await rm(target, options);
+  if (String(target).includes("_generated")) await new Promise((done) => setTimeout(done, 1000));
+};
+syncBuiltinESMExports();
+`)}`;
+
 it.live(
   "refresh brings a new look into a running session, which serves it without a restart",
   () =>
@@ -722,6 +738,8 @@ it.live(
       Object.assign(cloudLook, { revision: 2, css: "body { --lifecycle-look: look-two; }\n" });
       const running = yield* subprocess(
         [
+          "--import",
+          slowRemovals,
           path.join(root, "node_modules/patchy/dist/index.js"),
           "refresh",
           "--json",

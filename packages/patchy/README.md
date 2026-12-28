@@ -871,6 +871,7 @@ CLI's refresh does too. A failed install relays pnpm's reason:
 pnpm 11's first `ERR_PNPM_` line, or pnpm 12's error code and causes.
 Refresh alone updates the pins and generated server module list after init;
 dev and publish do not repair them. It removes stale generated context files.
+A running `patchy dev` rebuilds its page once a refresh is done.
 The CLI writes `manifest.json` from local config execution; the server never
 returns that file. Server paths are checked against the managed roots. Existing
 fixtures, app source and agent instructions are not overwritten.
