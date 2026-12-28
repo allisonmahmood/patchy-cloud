@@ -113,7 +113,7 @@ async function treeFiles(root: string, prefix = ""): Promise<Map<string, Buffer>
  * never again watches a file that one build found missing, and generated files are missing for a
  * moment while a refresh replaces them.
  */
-export const refreshedFile = (root: string) => path.join(root, ".patchy/dev/refreshed");
+export const refreshedFile = (root: string) => safePath(root, ".patchy/dev/refreshed");
 
 /** A repo-local backup and staged set. Only this object owns rollback and activation. */
 export class ManagedProject {
@@ -400,8 +400,8 @@ export class ManagedProject {
         for (const orphan of this.orphans) await fs.rm(orphan, { recursive: true, force: true });
     } finally {
       // Only a session that has run here made the file, and `r+` never creates it.
-      await fs
-        .writeFile(refreshedFile(this.root), `${Date.now()}`, { flag: "r+" })
+      await refreshedFile(this.root)
+        .then((file) => fs.writeFile(file, `${Date.now()}`, { flag: "r+" }))
         .catch(() => undefined);
       await release(this.lock.slot, this.lock.nonce);
     }

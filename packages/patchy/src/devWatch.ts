@@ -32,7 +32,8 @@ export const watch = Effect.fn("Dev.watch")(function* (
   yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
-        await writeFile(refreshedFile(root), "");
+        const refreshed = await refreshedFile(root);
+        await writeFile(refreshed, "");
         const loaded = await runToolchain(root, toolchain, {
           clearScreen: false,
           build: {
@@ -45,7 +46,7 @@ export const watch = Effect.fn("Dev.watch")(function* (
               name: "patchy-dev-completed-bundle",
               enforce: "post",
               buildStart() {
-                this.addWatchFile(refreshedFile(root));
+                this.addWatchFile(refreshed);
               },
               writeBundle(_options, bundle) {
                 const output = bundle["index.html"];
