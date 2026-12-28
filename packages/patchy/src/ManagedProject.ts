@@ -401,7 +401,7 @@ export class ManagedProject {
     } finally {
       // Only a session that has run here made the file, and `r+` never creates it.
       await refreshedFile(this.root)
-        .then((file) => fs.writeFile(file, `${Date.now()}`, { flag: "r+" }))
+        .then((file) => fs.writeFile(file, this.lock.nonce, { flag: "r+" }))
         .catch(() => undefined);
       await release(this.lock.slot, this.lock.nonce);
     }
