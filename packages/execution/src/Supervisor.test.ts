@@ -1444,7 +1444,7 @@ it.live(
 );
 
 it.live(
-  "probes an idle process about once a second and a process with a call in flight every tick",
+  "probes an idle process every ten seconds and one with a call in flight every tick",
   () =>
     Effect.gen(function* () {
       const reached = Promise.withResolvers<void>();
@@ -1467,8 +1467,10 @@ it.live(
         operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
       }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
       const loaded = yield* bind(supervisor, "ver_watched");
+      // One more as it goes idle, for the memory loading left.
+      yield* Effect.sleep(1_000);
       probes = 0;
-      yield* Effect.sleep(3_000);
+      yield* Effect.sleep(10_500);
       const idle = probes;
       const running = yield* supervisor
         .invoke(invocation(loaded, host.url, "callback"))
@@ -1480,9 +1482,9 @@ it.live(
       held!.setHeader("content-type", "application/json");
       held!.end(JSON.stringify({ ok: true, value: "released" }));
       yield* Fiber.join(running);
-      // A probe a second over 120 idle ticks; nearly one a tick over 80 busy ones.
-      expect(idle).toBeGreaterThanOrEqual(2);
-      expect(idle).toBeLessThanOrEqual(4);
+      // One in ten seconds of idle ticks; nearly one a tick over 80 busy ones.
+      expect(idle).toBeGreaterThanOrEqual(1);
+      expect(idle).toBeLessThanOrEqual(2);
       expect(busy).toBeGreaterThan(40);
     }).pipe(
       Effect.scoped,
@@ -1762,6 +1764,7 @@ it.live(
  */
 const healthAnswers = Effect.fnUntraced(function* (answer: number | "never" | "failed") {
   let out = 0;
+  let now = answer;
   const workers = (yield* WorkerHttp.WorkerHttp).pipe(
     HttpClient.transform((response, request) =>
       request.url.endsWith("/healthz")
@@ -1769,10 +1772,10 @@ const healthAnswers = Effect.fnUntraced(function* (answer: number | "never" | "f
             out++;
             return response.pipe(
               Effect.tap(() =>
-                answer === "never" ? Effect.never : Effect.sleep(answer === "failed" ? 0 : answer)
+                now === "never" ? Effect.never : Effect.sleep(now === "failed" ? 0 : now)
               ),
               Effect.map((received) =>
-                answer === "failed"
+                now === "failed"
                   ? HttpClientResponse.fromWeb(request, new Response(null, { status: 500 }))
                   : received
               ),
@@ -1782,7 +1785,14 @@ const healthAnswers = Effect.fnUntraced(function* (answer: number | "never" | "f
         : response
     )
   );
-  return { workers, out: () => out };
+  return {
+    workers,
+    out: () => out,
+    /** Answers this way from here on. */
+    become: (next: number | "never" | "failed") => {
+      now = next;
+    }
+  };
 });
 /** Starts a call that works for `ms`, and returns it once the guest is running it. */
 const working = Effect.fnUntraced(function* (ms: number, answer: number | "never" | "failed") {
@@ -1861,6 +1871,49 @@ it.live.each([
         failure: { reason: "process_killed" }
       });
       expect(health.out()).toBe(0);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
+);
+
+it.live(
+  "keeps checking a process its last call left unanswered, so one bad answer doesn't end it",
+  () =>
+    Effect.gen(function* () {
+      const { supervisor, loaded, call, health } = yield* working(600, "failed");
+      expect(yield* Fiber.join(call)).toMatchObject(stillWorking);
+      health.become(0);
+      yield* Effect.sleep(registry["execution.stall"].default + 1_000);
+      expect(yield* supervisor.stats({ bindingEpoch: 1 })).toMatchObject({
+        reports: [],
+        processes: [{ processGeneration: loaded.processGeneration }]
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  20_000
+);
+
+it.live(
+  "counts the memory a call left behind as soon as it ends",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: largeAggregate
+      });
+      const loaded = yield* bind(supervisor, "ver_growing");
+      yield* Effect.sleep(1_000);
+      const before = (yield* supervisor.stats({ bindingEpoch: 1 })).processes[0]!.rssBytes;
+      const bytes = 64 * 1024 ** 2;
+      yield* supervisor.invoke(invocation(loaded, host.url, "grow", { args: { bytes } }));
+      yield* Effect.sleep(1_000);
+      const after = (yield* supervisor.stats({ bindingEpoch: 1 })).processes[0]!.rssBytes;
+      expect(after - before).toBeGreaterThan(bytes * 0.9);
     }).pipe(
       Effect.scoped,
       Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])

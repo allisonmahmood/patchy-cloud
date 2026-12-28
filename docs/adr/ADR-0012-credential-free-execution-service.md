@@ -160,9 +160,9 @@ the epoch and generation on forwarded callbacks. A process kill removes its
 callback routes before reaping, so late calls cannot reach the host.
 
 The watchdog samples and probes a loading process, or one with a call in flight,
-every 250 ms. A ready process with none is sampled and probed once its last good
-probe is a second old, so a long idle window stays cheap, and one that stops
-answering is watched every tick again. It kills at the caller's absolute
+every 250 ms. A ready process with none is sampled and probed as its last call
+ends, then once its last good probe is ten seconds old, so an idle box stays
+cheap, and one that stops answering is watched every tick again. It kills at the caller's absolute
 deadline plus one second, when a health probe has gone six seconds without a
 good answer, or at 512 MiB RSS. It keeps one probe out at a time and waits for
 its answer however late: on a busy box the supervisor can take a second or two to
