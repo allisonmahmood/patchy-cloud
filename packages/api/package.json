@@ -31,6 +31,11 @@
       "types": "./dist/handlers.d.ts",
       "import": "./dist/handlers.js"
     },
+    "./handler-check": {
+      "development": "./src/handlerCheck.ts",
+      "types": "./dist/handlerCheck.d.ts",
+      "import": "./dist/handlerCheck.js"
+    },
     "./canonical-args": {
       "development": "./src/canonicalArgs.ts",
       "types": "./dist/canonicalArgs.d.ts",

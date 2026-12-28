@@ -148,6 +148,8 @@
                   "!@patchy/api/handlers",
                   "!@patchy/api/guest",
                   "!@patchy/api/canonical-args",
+                  "!@patchy/api/guest-wire",
+                  "!@patchy/api/handler-check",
                   "!@patchy/api/query-config",
                   "!@patchy/api/file-config",
                   "!@patchy/api/csv-config",

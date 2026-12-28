@@ -4,12 +4,16 @@ import {
   Manifest,
   handlerArgsSchema,
   handlerValueSchema,
-  type HandlerDescriptor
+  HandlerDescriptor
 } from "@patchy/api";
 import { build } from "esbuild";
 import * as Schema from "effect/Schema";
 import { defineConfig, files, t, table } from "./config.js";
-import { extractHandlerDescriptors, foldAgentArea } from "./handlerDescriptors.js";
+import {
+  decodeHandlerDescriptor,
+  extractHandlerDescriptors,
+  foldAgentArea
+} from "./handlerDescriptors.js";
 import { InvalidManifestError } from "./invalidManifestError.js";
 import { bindServer, HandlerError, isHandlerError, query } from "./server.js";
 import type * as Server from "./server.js";
@@ -310,6 +314,58 @@ it("validates structural handler descriptors without invoking callbacks or seria
     assert.propertyVal(error, "code", "invalid_manifest");
     assert.propertyVal(error, "exitCode", 1);
   }
+});
+
+it("keeps the contract a handler was defined with when its lists change afterwards", () => {
+  const errors = ["not_found"];
+  const values: [string, ...string[]] = ["lead", "won"];
+  const fields = { stage: t.enum(values) };
+  const find = query({
+    args: fields,
+    result: t.object(fields),
+    errors,
+    handler: () => ({ stage: "lead" })
+  });
+  const defined = JSON.stringify(find);
+  errors.push("too_late");
+  values.push("lost");
+  assert.strictEqual(JSON.stringify(find), defined);
+});
+
+it("keeps what a contract holds, as its schema does, whatever its parts would write themselves as", () => {
+  const modes = Object.assign(["mail", "pickup"], {
+    toJSON: () => ["post"],
+    [Symbol.iterator]: () => ["box"].values()
+  });
+  const text = { kind: "text" };
+  const base = { kind: "query", args: {}, result: text };
+  const schema = Schema.decodeUnknownSync(HandlerDescriptor, { onExcessProperty: "error" });
+  for (const value of [
+    { ...base, args: { method: { kind: "enum", values: modes } }, errors: modes },
+    { ...base, args: { toJSON: text, ["__proto__"]: text } },
+    { ...base, args: JSON.parse('{"__proto__":{"kind":"text"}}') as unknown },
+    { ...base, args: new Date(0) },
+    { ...base, result: { kind: "object", fields: Object(1) as unknown } },
+    { ...base, result: Object.create({ kind: "row", table: "leads" }) as unknown },
+    { ...base, args: { note: Object.assign(Object.create({ optional: true }), text) } }
+  ])
+    assert.deepStrictEqual(decodeHandlerDescriptor(value), schema(value));
+});
+
+it("refuses a value schema that refers to itself, naming the problem", () => {
+  const node: { kind: "object"; fields: Record<string, unknown> } = { kind: "object", fields: {} };
+  node.fields.self = node;
+  const handler = {
+    kind: "query",
+    descriptor: { ...descriptor, kind: "query", result: node },
+    handler: () => null,
+    toJSON: () => null
+  };
+  const error = assert.throws(
+    () => extractHandlerDescriptors({ leads: { list: handler } }),
+    InvalidManifestError
+  );
+  assert.include(String(error), "refers to itself");
 });
 
 it("refuses table modifiers and misplaced handler schemas at builder time", () => {

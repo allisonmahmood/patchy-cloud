@@ -5,6 +5,7 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Guest from "./guest.js";
 import * as GuestWire from "./guestWire.js";
+import { limitRefusal } from "./limits.js";
 import { runtimeCodes } from "./runtimeCodes.js";
 
 const strict = { onExcessProperty: "error" } as const;
@@ -141,5 +142,58 @@ describe("the guest wire's checks agree with its schemas", () => {
       expect(isCallback({ op: "x", args })).toBe(true);
       expect(GuestWire.isCallback({ op: "x", args })).toBe(false);
     }
+  });
+
+  it.effect("on a callback's answers, files included", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownExit(Guest.CallbackReply, strict);
+      const file = { ok: true, body: { bytes: new Uint8Array(2), contentType: "text/plain" } };
+      const valid = yield* Arbitrary.sampleEffect(Arbitrary.schema(Guest.CallbackReply), {
+        count: 60,
+        seed: 1
+      });
+      const values = [
+        ...[file, ...valid].flatMap((at) =>
+          variants(at, ["ok", "body", "value", "details"], [...odd, ...cloned, holed, file.body])
+        ),
+        ...variants(file.body, ["bytes", "contentType", "name"], [...odd, ...cloned]).map(
+          (body) => ({ ok: true, body })
+        )
+      ];
+      for (const [index, value] of values.entries())
+        // As with arguments, the schema reads a Date's keys as details; the check wants JSON.
+        expect(GuestWire.isCallbackReply(value), `case ${index}`).toBe(
+          Exit.isSuccess(decode(value)) && !("details" in value && isOddArguments(value.details))
+        );
+    })
+  );
+
+  it("on the limits it writes out", () => {
+    expect(GuestWire.callbackFileLimit).toEqual(limitRefusal("tier2.callbacks.fileBytes"));
+    expect(GuestWire.modelIngressLimit).toEqual(limitRefusal("models.ingress.bytes"));
+  });
+
+  it("on what JSON can hold", () => {
+    const isJson = Schema.is(Schema.Json);
+    class Row {
+      a = 1;
+    }
+    const inheriting = (from: object | null) => Object.assign(Object.create(from), { a: 1 });
+    const made = [
+      new Row(),
+      Object.create(null),
+      () => 1,
+      Symbol("a"),
+      holed,
+      cyclic,
+      // A record of defaults behind a record, and what another realm's plain object looks like.
+      inheriting(Object.create(null)),
+      inheriting({}),
+      inheriting(inheriting(null)),
+      { [Symbol("hidden")]: 1n, a: 1 }
+    ];
+    for (const value of [...odd, ...cloned, ...made])
+      for (const at of [value, [value], { a: value }, { a: [{ b: value }] }])
+        expect(GuestWire.isJson(at)).toBe(isJson(at));
   });
 });

@@ -1,18 +1,12 @@
 import {
-  HandlerDescriptor,
-  HandlerModuleName,
-  HandlerName,
+  copyDescriptor,
+  descriptorProblem,
+  isHandlerName,
+  isModuleName,
   serverAgentModuleFix
-} from "@patchy/api/handlers";
-import * as Schema from "effect/Schema";
-import * as Struct from "effect/Struct";
+} from "@patchy/api/handler-check";
+import type { HandlerDescriptor } from "@patchy/api/handlers";
 import { InvalidManifestError } from "./invalidManifestError.js";
-
-const decodeDescriptor = Schema.decodeUnknownSync(HandlerDescriptor, {
-  onExcessProperty: "error"
-});
-const isModuleName = Schema.is(HandlerModuleName);
-const isHandlerName = Schema.is(HandlerName);
 
 /** The refusal for `server/agent.ts`, whose handlers would clash with the agent area's names. */
 export const serverAgentModule = `server/agent.ts: ${serverAgentModuleFix}`;
@@ -21,12 +15,18 @@ export const serverAgentModule = `server/agent.ts: ${serverAgentModuleFix}`;
 export const duplicateAgentTool = (name: string, first: string, second: string) =>
   `${name} is exported by agent/${first}.ts and agent/${second}.ts; each tool needs its own name.`;
 
+/** One handler's contract, copied before it is checked, so what was checked is what is kept. */
 export function decodeHandlerDescriptor(value: unknown): HandlerDescriptor {
+  let descriptor: unknown;
+  let problem: string | undefined;
   try {
-    return decodeDescriptor(value);
-  } catch (error) {
-    throw new InvalidManifestError(error instanceof Error ? error.message : String(error));
+    descriptor = copyDescriptor(value);
+    problem = descriptorProblem(descriptor);
+  } catch {
+    problem = "A value schema refers to itself, or nests too deeply.";
   }
+  if (problem !== undefined) throw new InvalidManifestError(problem);
+  return descriptor as HandlerDescriptor;
 }
 
 const isExports = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -102,9 +102,16 @@ export function extractHandlerDescriptors(
         throw new InvalidManifestError(
           `Server export "${module}.${name}" does not match its descriptor kind.`
         );
-      descriptors[`${module}.${name}`] = agentTool
-        ? { ...Struct.omit(descriptor, ["guest"]), agentTool: true }
-        : descriptor;
+      if (!agentTool) {
+        descriptors[`${module}.${name}`] = descriptor;
+        continue;
+      }
+      const tool: { -readonly [Key in keyof HandlerDescriptor]: HandlerDescriptor[Key] } = {
+        ...descriptor,
+        agentTool: true
+      };
+      delete tool.guest;
+      descriptors[`${module}.${name}`] = tool;
     }
   };
   for (const [module, exports] of Object.entries(modules)) {

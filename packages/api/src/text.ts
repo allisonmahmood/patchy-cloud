@@ -14,3 +14,4 @@ export const isFileName = (value: string): boolean =>
 /** A media type without control characters. */
 export const isContentType = (value: string): boolean =>
   /^[a-zA-Z0-9!#$%&'*+.^_`|~-]+\/[a-zA-Z0-9!#$%&'*+.^_`|~-]+(?:;[\x20-\x7e]+)?$/.test(value);
+export const contentTypeProblem = "Content-Type must be a media type without control characters.";
