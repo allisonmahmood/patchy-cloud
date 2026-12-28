@@ -1,11 +1,28 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // Real files exercise command ownership across an author's later saves.
-import promises, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
+import type * as Fs from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ManagedProject, ProjectLocked } from "./ManagedProject.js";
+
+// A transaction has no layer to swap, so this mock only looks: `run` after each removal and rename.
+const afterStep = vi.hoisted((): { run?: () => Promise<void> } => ({}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof Fs>();
+  return {
+    ...fs,
+    rm: async (...args: Parameters<typeof fs.rm>) => {
+      await fs.rm(...args);
+      await afterStep.run?.();
+    },
+    rename: async (...args: Parameters<typeof fs.rename>) => {
+      await fs.rename(...args);
+      await afterStep.run?.();
+    }
+  };
+});
 
 const directories: string[] = [];
 const originalPackage = '{\n  "devDependencies": { "patchy": "old-release" }\n}\n';
@@ -147,29 +164,18 @@ it("never leaves a replaced file missing, activating or rolling back", async () 
   await writeFile(look, "old look");
   await writeFile(join(root, "patchy/_generated/logo.svg"), "old logo");
   const seen: string[] = [];
-  const { rm: remove, rename } = promises;
-  const steps = {
-    rm: async (...args: Parameters<typeof remove>) => {
-      await remove(...args);
-      seen.push(await readFile(look, "utf8"));
-    },
-    rename: async (...args: Parameters<typeof rename>) => {
-      await rename(...args);
-      seen.push(await readFile(look, "utf8"));
-    }
-  };
   const transaction = await ManagedProject.begin(root);
+  afterStep.run = async () => {
+    seen.push(await readFile(look, "utf8"));
+  };
   try {
-    Object.assign(promises, steps);
-    syncBuiltinESMExports();
     await transaction.activate(
       [{ path: "patchy/_generated/look.css", contents: "new look" }],
       "{}"
     );
     await transaction.finish(false);
   } finally {
-    Object.assign(promises, { rm: remove, rename });
-    syncBuiltinESMExports();
+    delete afterStep.run;
   }
   expect(new Set(seen)).toEqual(new Set(["new look", "old look"]));
   expect(await bytes(dirname(look))).toEqual({
