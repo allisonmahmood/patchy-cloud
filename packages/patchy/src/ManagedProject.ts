@@ -95,68 +95,54 @@ export const removedSkillNotice = (name: string) => {
     : `Removed the ${name} skill, which is now patchy-${called}. Update AGENTS.md if it names the old one.`;
 };
 
-async function treeFiles(root: string, prefix = ""): Promise<Map<string, Buffer>> {
-  const files = new Map<string, Buffer>();
-  if (!(await info(root))) return files;
-  for (const name of await fs.readdir(root)) {
-    const target = path.join(root, name);
-    const relative = prefix ? `${prefix}/${name}` : name;
+/** What `root` holds, parents first: a file's contents, or `null` for a folder. */
+async function treeEntries(root: string, prefix = ""): Promise<Map<string, Buffer | null>> {
+  const entries = new Map<string, Buffer | null>();
+  for (const name of await fs.readdir(path.join(root, prefix))) {
+    const relative = `${prefix}${name}`;
+    const target = path.join(root, relative);
     if ((await fs.lstat(target)).isDirectory()) {
-      for (const entry of await treeFiles(target, relative)) files.set(...entry);
-    } else files.set(relative, await fs.readFile(target));
+      entries.set(relative, null);
+      for (const entry of await treeEntries(root, `${relative}/`)) entries.set(...entry);
+    } else entries.set(relative, await fs.readFile(target));
   }
-  return files;
-}
-
-/** Remove what stands in the way of the file `name` in `root`: a folder there, or a file above it. */
-async function makeWay(root: string, name: string): Promise<void> {
-  const parts = name.split("/");
-  for (let depth = 1; depth <= parts.length; depth++) {
-    const target = path.join(root, ...parts.slice(0, depth));
-    const found = await info(target);
-    if (!found) return;
-    if (found.isDirectory() === (depth === parts.length)) {
-      await fs.rm(target, { recursive: true });
-      return;
-    }
-  }
-}
-
-/** Remove every file of `root` that isn't in `files`, and every folder left without one. */
-async function prune(root: string, files: readonly string[], prefix = ""): Promise<void> {
-  for (const entry of await fs.readdir(path.join(root, prefix), { withFileTypes: true })) {
-    const name = `${prefix}${entry.name}`;
-    const kept = entry.isDirectory()
-      ? files.some((file) => file.startsWith(`${name}/`))
-      : files.includes(name);
-    if (!kept) await fs.rm(path.join(root, name), { recursive: true });
-    else if (entry.isDirectory()) await prune(root, files, `${name}/`);
-  }
+  return entries;
 }
 
 /**
- * Make `target` hold exactly `source`'s files, and answer the names that differed. Each changed file
- * is moved over the one it replaces, so none is ever missing: a running `patchy dev` rebuilds the
- * moment a file its page reads changes, and one absent from that build is never watched again.
+ * Make the folder `target` hold exactly what `source` does, or remove it when there is no `source`,
+ * and answer the files that differed. Each changed file is moved over the one it replaces, so none
+ * is ever missing: a running `patchy dev` rebuilds the moment a file its page reads changes, and one
+ * absent from that build is never watched again. Empty folders count: a skill's folder keeps it.
  */
 async function replaceTree(source: string, target: string): Promise<string[]> {
-  const before = await treeFiles(target);
-  const after = await treeFiles(source);
+  const before = (await info(target)) ? await treeEntries(target) : new Map<string, null>();
+  const wanted = Boolean(await info(source));
+  const after = wanted ? await treeEntries(source) : new Map<string, null>();
   const changed = [...new Set([...before.keys(), ...after.keys()])].filter((name) => {
     const old = before.get(name);
     const next = after.get(name);
-    return !old || !next || !old.equals(next);
+    return old && next ? !old.equals(next) : Boolean(old || next);
   });
-  for (const name of changed) {
-    if (!after.has(name)) continue;
-    const file = path.join(target, name);
-    await makeWay(target, name);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.rename(path.join(source, name), file);
+  if (!wanted) {
+    await fs.rm(target, { recursive: true, force: true });
+    return changed;
   }
+  // Nothing can move over a folder, or into a file, so what changes kind leaves first.
+  for (const [name, old] of before) {
+    const next = after.get(name);
+    if (next === undefined || (old === null) === (next === null)) continue;
+    await fs.rm(path.join(target, name), { recursive: true });
+    for (const inside of before.keys()) if (inside.startsWith(`${name}/`)) before.delete(inside);
+  }
+  await fs.mkdir(target, { recursive: true });
+  for (const [name, next] of after)
+    if (next === null) await fs.mkdir(path.join(target, name), { recursive: true });
+    else if (changed.includes(name))
+      await fs.rename(path.join(source, name), path.join(target, name));
   // Removals come last: until the new files are in place, the old ones can still name these.
-  if (after.size === 0) await fs.rm(target, { recursive: true, force: true });
-  else await prune(target, [...after.keys()]);
+  for (const name of before.keys())
+    if (!after.has(name)) await fs.rm(path.join(target, name), { recursive: true, force: true });
   return changed;
 }
 
