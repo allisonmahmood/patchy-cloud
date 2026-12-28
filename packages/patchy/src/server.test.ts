@@ -328,6 +328,22 @@ it("keeps the contract a handler was defined with when its lists change afterwar
   assert.strictEqual(JSON.stringify(find), defined);
 });
 
+it("refuses a value schema that refers to itself, naming the problem", () => {
+  const node: { kind: "object"; fields: Record<string, unknown> } = { kind: "object", fields: {} };
+  node.fields.self = node;
+  const handler = {
+    kind: "query",
+    descriptor: { ...descriptor, kind: "query", result: node },
+    handler: () => null,
+    toJSON: () => null
+  };
+  const error = assert.throws(
+    () => extractHandlerDescriptors({ leads: { list: handler } }),
+    InvalidManifestError
+  );
+  assert.include(String(error), "refers to itself");
+});
+
 it("refuses table modifiers and misplaced handler schemas at builder time", () => {
   for (const field of [
     t.ref("leads"),

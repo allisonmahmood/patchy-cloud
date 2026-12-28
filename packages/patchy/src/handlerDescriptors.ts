@@ -15,7 +15,12 @@ export const duplicateAgentTool = (name: string, first: string, second: string) 
   `${name} is exported by agent/${first}.ts and agent/${second}.ts; each tool needs its own name.`;
 
 export function decodeHandlerDescriptor(value: unknown): HandlerDescriptor {
-  const problem = descriptorProblem(value);
+  let problem: string | undefined;
+  try {
+    problem = descriptorProblem(value);
+  } catch {
+    problem = "A value schema refers to itself, or nests too deeply.";
+  }
   if (problem !== undefined) throw new InvalidManifestError(problem);
   // A copy: the lists and fields a builder was given stay the author's to change.
   return JSON.parse(JSON.stringify(value)) as HandlerDescriptor;

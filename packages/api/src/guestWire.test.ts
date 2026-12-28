@@ -153,14 +153,17 @@ describe("the guest wire's checks agree with its schemas", () => {
         seed: 1
       });
       const values = [
-        ...[file, ...valid].flatMap((at) => variants(at, ["ok", "body"], [...odd, file.body])),
+        ...[file, ...valid].flatMap((at) =>
+          variants(at, ["ok", "body", "value", "details"], [...odd, ...cloned, holed, file.body])
+        ),
         ...variants(file.body, ["bytes", "contentType", "name"], [...odd, ...cloned]).map(
           (body) => ({ ok: true, body })
         )
       ];
       for (const [index, value] of values.entries())
+        // As with arguments, the schema reads a Date's keys as details; the check wants JSON.
         expect(GuestWire.isCallbackReply(value), `case ${index}`).toBe(
-          Exit.isSuccess(decode(value))
+          Exit.isSuccess(decode(value)) && !("details" in value && isOddArguments(value.details))
         );
     })
   );

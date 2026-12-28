@@ -325,9 +325,11 @@ export function createGuest(
         // RPC adds disposal metadata to the envelope; it is not part of the wire data.
         const { [Symbol.dispose]: dispose, ...wire } = received as Record<PropertyKey, unknown>;
         const reply: unknown = wire;
-        const valid = GuestWire.isCallbackReply(reply);
-        if (typeof dispose === "function") dispose.call(received);
-        if (!valid) throw new Error("Invalid callback reply.");
+        try {
+          if (!GuestWire.isCallbackReply(reply)) throw new Error("Invalid callback reply.");
+        } finally {
+          if (typeof dispose === "function") dispose.call(received);
+        }
         if (!reply.ok) {
           const error =
             decodeHandlerError(reply) ?? decodeError(reply, op) ?? new Error("Callback refused.");
