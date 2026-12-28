@@ -1221,7 +1221,7 @@ it.effect("sends a full snapshot when an unchanged read overlaps a replace that 
 );
 
 const board = (...values: readonly string[]) => ({
-  rows: values.map((value, index) => ({ id: String(index), value: value.padEnd(40, ".") })) as [
+  rows: values.map((value, index) => ({ id: String(index), value: value.padEnd(80, ".") })) as [
     { id: string; value: string }
   ],
   cursor: null

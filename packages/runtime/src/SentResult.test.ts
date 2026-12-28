@@ -20,7 +20,8 @@ const received = (previous: Schema.Json, next: Schema.Json) => {
   return applyChanges(previous, frame);
 };
 
-const row = (id: number, value = "same") => ({ id, value, note: "x".repeat(40) });
+const many = <A>(count: number, make: () => A) => Array.from({ length: count }, make);
+const row = (id: number, value = "same") => ({ id, value, note: "x".repeat(80) });
 const rows = Array.from({ length: 10 }, (_, id) => row(id));
 const cases: Readonly<Record<string, readonly [previous: Schema.Json, next: Schema.Json]>> = {
   "one row edited": [
@@ -52,7 +53,6 @@ it("rebuilds any result it tells as changes, exactly", () => {
     seed = (seed * 48_271) % 2_147_483_647;
     return seed % count;
   };
-  const many = <A>(count: number, make: () => A) => Array.from({ length: count }, make);
   const scalars = ["", "é", "[0,1]", "__proto__", 0, -1.5, 1e21, true, false, null];
   const value = (depth: number): Schema.Json =>
     depth === 0 || below(3) === 0
@@ -66,7 +66,9 @@ it("rebuilds any result it tells as changes, exactly", () => {
   let told = 0;
   for (let round = 0; round < 5_000; round++) {
     // Both results draw on the same items, so much of the new one is often in the old one.
-    const pool = many(1 + below(12), () => value(2));
+    const pool = many(1 + below(12), () =>
+      below(4) === 0 ? value(2) : [value(2), "x".repeat(below(200))]
+    );
     const list = () => many(below(24), () => pool[below(pool.length)]!);
     const whole = below(4) === 0;
     const build = (): Schema.Json =>
@@ -85,7 +87,16 @@ it("rebuilds any result it tells as changes, exactly", () => {
     told++;
     assert.strictEqual(JSON.stringify(result), JSON.stringify(next), `round ${round}`);
   }
-  assert.isAbove(told, 1_000);
+  // Enough of them were told as changes to mean something.
+  assert.isAbove(told, 500);
+});
+
+it("tells the whole of a list too long, or of items too small, to match one by one", () => {
+  for (const list of [many(5_001, () => row(1)), many(5_000, () => 1.5)]) {
+    const described = describeResult({ points: [...list, 1] }, sent({ points: list }), sha256);
+    assert.isUndefined(described.changes);
+    assert.strictEqual(described.sent.items.size, 0);
+  }
 });
 
 it("tells the whole result when changes would save less than half", () => {

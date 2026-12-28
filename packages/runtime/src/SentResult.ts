@@ -13,8 +13,10 @@ export interface SentResult {
 
 /** 132 bits of a SHA-256 in base64, so two different items never pass for the same one. */
 const digestLength = 22;
-/** Past this many items a list is mostly small values, dearer to digest one by one than to send. */
+/** A list is matched item by item up to this many, so one result never holds the host up. */
 const maximumItems = 5_000;
+/** And from this many bytes an item on average: smaller ones cost more to digest than to send. */
+const minimumItemBytes = 64;
 
 const encoder = new TextEncoder();
 
@@ -32,19 +34,18 @@ export const describeResult = (
   readonly sent: SentResult;
   readonly changes: ResultChanges | undefined;
 } => {
-  const lists = new Map(
-    // An object can't take `__proto__` as a field by assignment, so that one stays whole.
-    [...listsOf(result)].filter(
-      ([field, items]) => items.length <= maximumItems && field !== "__proto__"
-    )
-  );
-  const rest = withLists(result, new Map([...lists.keys()].map((field) => [field, []])));
-  const restJson = JSON.stringify(rest);
-  let bytes = encoder.encode(restJson).byteLength;
+  let bytes = 0;
   let heldBytes = 0;
   const kept = new Map<string, string>();
   const changed: Record<string, readonly ListPiece[]> = {};
-  for (const [field, items] of lists) {
+  for (const [field, items] of listsOf(result)) {
+    // An object can't take `__proto__` as a field by assignment, so that one stays whole.
+    if (items.length > maximumItems || field === "__proto__") continue;
+    const encoded = items.map((item) => encoder.encode(JSON.stringify(item)));
+    // With the commas between them.
+    const listBytes = encoded.reduce((sum, json) => sum + json.byteLength + 1, -1);
+    if (listBytes < items.length * minimumItemBytes) continue;
+    bytes += listBytes;
     const before = previous?.items.get(field) ?? "";
     const held = new Map<string, number>();
     for (let at = 0; at * digestLength < before.length; at++)
@@ -53,21 +54,17 @@ export const describeResult = (
     const pieces: ListPiece[] = [];
     let run: [from: number, count: number] | undefined;
     let added: Schema.Json[] | undefined;
-    for (const item of items) {
-      const json = encoder.encode(JSON.stringify(item));
-      // With the comma after it, which the last one doesn't have.
-      const size = json.byteLength + (digests.length + 1 < items.length ? 1 : 0);
+    for (const [index, json] of encoded.entries()) {
       const digest = sha256(json).slice(0, digestLength);
-      const at = held.get(digest);
-      bytes += size;
       digests.push(digest);
+      const at = held.get(digest);
       if (at === undefined) {
         run = undefined;
         if (added === undefined) pieces.push({ items: (added = []) });
-        added.push(item);
+        added.push(items[index]!);
         continue;
       }
-      heldBytes += size;
+      heldBytes += json.byteLength;
       added = undefined;
       if (run !== undefined && run[0] + run[1] === at) run[1]++;
       else pieces.push((run = [at, 1]));
@@ -75,6 +72,9 @@ export const describeResult = (
     kept.set(field, digests.join(""));
     changed[field] = pieces;
   }
+  const rest = withLists(result, new Map([...kept.keys()].map((field) => [field, []])));
+  const restJson = JSON.stringify(rest);
+  bytes += encoder.encode(restJson).byteLength;
   return {
     bytes,
     sent: { digest: sha256(restJson + JSON.stringify([...kept])), items: kept },
