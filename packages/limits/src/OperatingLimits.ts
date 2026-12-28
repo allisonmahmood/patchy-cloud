@@ -1,8 +1,10 @@
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -76,10 +78,11 @@ const decodeSet = Schema.decodeUnknownEffect(
   Schema.Struct({ ...Change.fields, value: DeploymentConfig.LimitValue })
 );
 const decodeSetting = Schema.decodeUnknownEffect(DeploymentConfig.LimitSetting);
-const ReadRequest = Schema.Struct({
-  companyId: Schema.String,
-  limitIds: Schema.Array(Schema.String)
-});
+/**
+ * How long a host answers from the overrides it last read for a company, in milliseconds from when
+ * it asked for them. One call asks for limits at three to five places within a few milliseconds.
+ */
+const remembered = 500;
 class State extends Schema.Class<State>("Limits.State")({
   overrides: Schema.Record(Schema.String, DeploymentConfig.LimitValue),
   overrideRevision: Schema.String
@@ -129,9 +132,9 @@ export const make = Effect.gen(function* () {
   );
   const deploymentRevision = yield* deployment.revision;
   const readState = SqlSchema.findOneOption({
-    Request: ReadRequest,
+    Request: Schema.String,
     Result: State,
-    execute: ({ companyId, limitIds }) => sql`
+    execute: (companyId) => sql`
       SELECT COALESCE(
         jsonb_object_agg(o.limit_id, o.value) FILTER (WHERE o.limit_id IS NOT NULL),
         '{}'::jsonb
@@ -139,7 +142,6 @@ export const make = Effect.gen(function* () {
       FROM companies c
       LEFT JOIN limits_revisions r ON r.company_id = c.id
       LEFT JOIN limits_overrides o ON o.company_id = c.id
-        AND ${limitIds.length === 0 ? sql`false` : sql`o.limit_id IN ${sql.in(limitIds)}`}
       WHERE c.id = ${companyId}
       GROUP BY c.id, r.revision`
   });
@@ -173,18 +175,47 @@ export const make = Effect.gen(function* () {
     }
     return managedId;
   });
-  const getMany = Effect.fn("OperatingLimits.getMany")(function* <
+  const load = (companyId: string) =>
+    readState(companyId).pipe(Effect.catchTags({ SchemaError: Effect.die }));
+  // Every override a company has, so whatever a call asks next is already here. A company that
+  // isn't there yet, or a failed read, is asked again.
+  const states = yield* Cache.makeWith(
+    Effect.fnUntraced(function* (companyId: string) {
+      const askedAt = yield* Clock.currentTimeMillis;
+      const state = yield* load(companyId);
+      return { state, askedAt, tookMs: (yield* Clock.currentTimeMillis) - askedAt };
+    }),
+    {
+      capacity: 4096,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && Option.isSome(exit.value.state)
+          ? Math.max(0, remembered - exit.value.tookMs)
+          : 0
+    }
+  );
+  const recent = Effect.fnUntraced(function* (companyId: string) {
+    // A transaction sees changes nobody else may until it commits, so it reads for itself.
+    if (Option.isSome(yield* Effect.serviceOption(sql.transactionService)))
+      return yield* load(companyId);
+    const since = yield* Clock.currentTimeMillis;
+    const { state, askedAt } = yield* Cache.get(states, companyId);
+    // Only joining a read that was already slow gives neither a fresh answer nor a recent one.
+    return askedAt >= since || (yield* Clock.currentTimeMillis) - askedAt <= remembered
+      ? state
+      : yield* load(companyId);
+  });
+  const resolve = Effect.fn("OperatingLimits.resolve")(function* <
     const Limits extends Readonly<Record<string, string>>
-  >(input: { readonly companyId: string; readonly limits: Limits }) {
+  >(
+    input: { readonly companyId: string; readonly limits: Limits },
+    read: Effect.Effect<Option.Option<State>, SqlError>
+  ) {
     const entries: Array<[string, DeploymentConfig.ManagedOperatingLimitId]> = [];
     for (const [key, limitId] of Object.entries(input.limits)) {
       entries.push([key, yield* validateLimit(limitId, false)]);
     }
     // Every requested value and the company revision share one statement snapshot.
-    const state = yield* readState({
-      companyId: input.companyId,
-      limitIds: entries.map(([, limitId]) => limitId)
-    }).pipe(Effect.catchTags({ SchemaError: Effect.die }));
+    const state = yield* read;
     if (Option.isNone(state)) return yield* new CompanyNotFound({ companyId: input.companyId });
     const configRevision = new ConfigRevision({
       deploymentRevision,
@@ -223,6 +254,12 @@ export const make = Effect.gen(function* () {
     }
     return Object.fromEntries(effective) as { readonly [Key in keyof Limits]: EffectiveLimit };
   });
+  const getMany = Effect.fn("OperatingLimits.getMany")(
+    <const Limits extends Readonly<Record<string, string>>>(input: {
+      readonly companyId: string;
+      readonly limits: Limits;
+    }) => resolve(input, recent(input.companyId))
+  );
   const get = Effect.fn("OperatingLimits.get")(function* (input: LimitRef) {
     const result = yield* getMany({
       companyId: input.companyId,
@@ -244,7 +281,11 @@ export const make = Effect.gen(function* () {
       );
     // The company lock serializes the first override, updates and removals.
     yield* sql`SELECT id FROM companies WHERE id = ${input.companyId} FOR UPDATE`;
-    const previous = yield* get(input);
+    // Read under that lock, never remembered.
+    const { limit: previous } = yield* resolve(
+      { companyId: input.companyId, limits: { limit: input.limitId } },
+      load(input.companyId)
+    );
     if (previous.overrideValue === validated.value) return previous;
     const { revision } = yield* nextRevision(input.companyId).pipe(
       Effect.catchTags({ SchemaError: Effect.die, NoSuchElementError: Effect.die })
@@ -278,6 +319,11 @@ export const make = Effect.gen(function* () {
       })
     });
   }, sql.withTransaction);
+  // This host sees a change as soon as it commits; every other within `remembered`.
+  const changed = (input: typeof Change.Type, remove: boolean) =>
+    change(input, remove).pipe(
+      Effect.tap(sql.afterCommit(Cache.invalidate(states, input.companyId)))
+    );
   const history = Effect.fn("OperatingLimits.history")(function* (input: LimitRef) {
     yield* get(input);
     return yield* readHistory(input).pipe(Effect.catchTags({ SchemaError: Effect.die }));
@@ -286,8 +332,8 @@ export const make = Effect.gen(function* () {
   return OperatingLimits.of({
     get,
     getMany,
-    setOverride: (input) => change(input, false),
-    removeOverride: (input) => change({ ...input, value: null }, true),
+    setOverride: (input) => changed(input, false),
+    removeOverride: (input) => changed({ ...input, value: null }, true),
     history
   });
 });

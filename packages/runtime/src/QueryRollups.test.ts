@@ -265,7 +265,15 @@ it.layer(Testing.layer())("QueryRollups", (it) => {
       yield* sql`UPDATE runtime_query_rollup_runs
         SET applied_at = statement_timestamp() - INTERVAL '59 minutes'
         WHERE run_id = ${retained.runId}`;
+      // A host prunes at most once a minute.
+      yield* TestClock.adjust("59 seconds");
       yield* rollups.record(fresh);
+      assert.strictEqual(
+        (yield* sql`SELECT run_id FROM runtime_query_rollup_runs WHERE run_id = ${expired.runId}`)
+          .length,
+        1
+      );
+      yield* TestClock.adjust("1 second");
       yield* rollups.record(retained);
       yield* rollups.record(fresh);
       assert.deepStrictEqual(
