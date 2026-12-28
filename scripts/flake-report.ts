@@ -5,14 +5,22 @@
  * `github-actions` reporter and Playwright's `github` reporter leave on a job.
  *
  *   node scripts/flake-report.ts            print the report
- *   node scripts/flake-report.ts --publish  print it, rewrite the open issue labelled
- *                                           `flake-report` with it, and comment there
+ *   node scripts/flake-report.ts --publish  print it, rewrite the open "Weekly CI flake
+ *                                           report" issue with it, and comment there
  *                                           when a flaky test is new to its list
  *
  * Needs GITHUB_TOKEN and GITHUB_REPOSITORY (`owner/name`). The flake report
  * workflow (.github/workflows/flake-report.yml) publishes every Monday.
  */
 import { setTimeout as sleep } from "node:timers/promises";
+
+/** The fields read from a workflow run. */
+export interface Run {
+  readonly id: number;
+  readonly run_attempt: number;
+  readonly conclusion: string | null;
+  readonly head_sha: string;
+}
 
 /** The fields read from a workflow job. A job's id is also its check run's. */
 export interface Job {
@@ -41,6 +49,16 @@ export interface Failure {
   readonly job: Job;
   readonly annotations: ReadonlyArray<Annotation>;
 }
+
+/**
+ * The runs whose jobs the report reads. A run that passed on its first attempt holds no failure, so
+ * its jobs are read only when another run of its commit might: a pass there still counts as one.
+ */
+export const runsToRead = (runs: ReadonlyArray<Run>) => {
+  const passedAtOnce = (run: Run) => run.conclusion === "success" && run.run_attempt === 1;
+  const suspect = new Set(runs.filter((run) => !passedAtOnce(run)).map((run) => run.head_sha));
+  return runs.filter((run) => suspect.has(run.head_sha));
+};
 
 /**
  * Each job execution once, and the failed ones. Rerunning a run's failed jobs
@@ -155,7 +173,7 @@ export const summarize = (all: ReadonlyArray<Job>, failures: ReadonlyArray<Failu
         b.failures - a.failures ||
         a.title.localeCompare(b.title)
     );
-  return { executions: all.length, failed: failures.length, tests, unclassified, capped };
+  return { failed: failures.length, tests, unclassified, capped };
 };
 
 export type Summary = ReturnType<typeof summarize>;
@@ -187,7 +205,7 @@ export const render = (
     .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
     .map(([name, count]) => `${name} ${count}`);
   return [
-    `CI runs created ${minute(window.since)} to ${minute(window.until)} UTC: ${plural(window.runs, "run")}, ${plural(summary.executions, "job execution")}, ${summary.failed} failed.`,
+    `CI runs created ${minute(window.since)} to ${minute(window.until)} UTC: ${plural(window.runs, "run")}, ${plural(summary.failed, "failed job")}.`,
     "",
     "### Flaky tests",
     "",
@@ -252,30 +270,38 @@ export const newFlakyTests = (summary: Summary, previousBody: string) =>
 const token = process.env.GITHUB_TOKEN;
 const repo = process.env.GITHUB_REPOSITORY;
 const label = "flake-report";
-// GITHUB_TOKEN allows 1,000 requests an hour per repository; a week took 315.
+const title = "Weekly CI flake report";
+// GITHUB_TOKEN allows 1,000 requests an hour per repository; a busy week took 315.
 const maxRequests = 800;
 let requests = 0;
 
 /**
- * One GitHub API request, sequential and spaced so a week's report stays within
- * budget. Reads stop at the budget and a read GitHub fails with a 5xx is tried
- * up to three times; the few writes go through once.
+ * One GitHub API request and its body, sequential and spaced so a week's report stays within
+ * budget. Reads stop at the budget, and a read that GitHub fails with a 5xx or drops partway is
+ * tried up to three times; the few writes go through once.
  */
 const request = async (path: string, init?: { readonly method: string; readonly body: object }) => {
   for (let attempt = 1; ; attempt++) {
     if (++requests > maxRequests && init === undefined)
       throw new Error(`Stopped reading after ${maxRequests} GitHub API requests.`);
     await sleep(attempt === 1 ? 100 : 10_000);
-    const response = await fetch(new URL(path, "https://api.github.com"), {
-      method: init?.method ?? "GET",
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${token}`,
-        "x-github-api-version": "2022-11-28"
-      },
-      ...(init && { body: JSON.stringify(init.body) })
-    });
-    if (response.status < 500 || init !== undefined || attempt === 3) return response;
+    const last = init !== undefined || attempt === 3;
+    try {
+      const response = await fetch(new URL(path, "https://api.github.com"), {
+        method: init?.method ?? "GET",
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `Bearer ${token}`,
+          "x-github-api-version": "2022-11-28"
+        },
+        ...(init && { body: JSON.stringify(init.body) })
+      });
+      const { ok, status, headers } = response;
+      const text = await response.text();
+      if (status < 500 || last) return { ok, status, headers, text };
+    } catch (cause) {
+      if (last) throw cause;
+    }
   }
 };
 
@@ -284,10 +310,10 @@ const call = async <T>(path: string, init?: { readonly method: string; readonly 
   const response = await request(path, init);
   if (!response.ok)
     throw new Error(
-      `GitHub answered ${response.status} to ${init?.method ?? "GET"} ${path}: ${await response.text()}`
+      `GitHub answered ${response.status} to ${init?.method ?? "GET"} ${path}: ${response.text}`
     );
   const next = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get("link") ?? "")?.[1];
-  return { body: (await response.json()) as T, next };
+  return { body: JSON.parse(response.text) as T, next };
 };
 
 /** Every item of a paginated list whose pages wrap their items under `key`. */
@@ -296,17 +322,21 @@ const list = async <T>(path: string, key: string): Promise<ReadonlyArray<T>> => 
   return [...(body[key] ?? []), ...(next === undefined ? [] : await list<T>(next, key))];
 };
 
-/** Rewrites the open `flake-report` issue, creating the label and issue the first time. */
+/**
+ * Rewrites the report's own open issue, creating the label and issue the first time. The title tells
+ * it from an issue about one flake that someone gave the same label.
+ */
 const publish = async (summary: Summary, body: string) => {
   const { body: open } = await call<
     ReadonlyArray<{
       readonly number: number;
+      readonly title: string;
       readonly body: string | null;
       readonly pull_request?: object;
     }>
   >(`/repos/${repo}/issues?labels=${label}&state=open&per_page=100`);
   // The issues API lists pull requests too.
-  const issue = open.find((item) => item.pull_request === undefined);
+  const issue = open.find((item) => item.pull_request === undefined && item.title === title);
   if (issue === undefined) {
     const created = await request(`/repos/${repo}/labels`, {
       method: "POST",
@@ -317,7 +347,7 @@ const publish = async (summary: Summary, body: string) => {
       throw new Error(`GitHub answered ${created.status} creating the ${label} label.`);
     const { body: opened } = await call<{ readonly html_url: string }>(`/repos/${repo}/issues`, {
       method: "POST",
-      body: { title: "Weekly CI flake report", body, labels: [label] }
+      body: { title, body, labels: [label] }
     });
     console.log(`\nOpened ${opened.html_url}`);
     return;
@@ -354,15 +384,17 @@ if (import.meta.main) {
   const since = new Date(until.getTime() - 7 * 24 * 60 * 60 * 1000);
   const second = (date: Date) => date.toISOString().replace(/\.\d+Z$/, "Z");
   // Bounded at both ends, so a run created while listing cannot shift the pages.
-  const runs = await list<{ readonly id: number }>(
+  const runs = await list<Run>(
     `/repos/${repo}/actions/workflows/ci.yml/runs?per_page=100&created=${second(since)}..${second(until)}`,
     "workflow_runs"
   );
   const jobs: Array<Job> = [];
-  for (const run of runs)
+  // GitHub takes about 90 ms a job here and answers 502 past ten seconds, which a page of 100
+  // reached on every run rerun often enough to fill one.
+  for (const run of runsToRead(runs))
     jobs.push(
       ...(await list<Job>(
-        `/repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`,
+        `/repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=30`,
         "jobs"
       ))
     );
